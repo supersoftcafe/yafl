@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from codegen.application_files import ApplicationFile, each_function
+from codegen.application_files import ApplicationFile, each_function, scan_each_file_to_list
 from codegen.param import GlobalFunction, VirtualFunction, StackVariable, StructField, NewStruct, RValue
 from codegen.ops import Call, Move
 from codegen.ir import Function
@@ -79,6 +79,7 @@ def __optimize_function_calls(func: Function, slots: dict[str, list[str]]) -> Fu
 # - If an indirect fun_t call's value traces to a single known function
 def discover_global_function_calls(files: list[ApplicationFile]) -> list[ApplicationFile]:
     # Slot name -> implementing function names, across every file's objects.
-    all_slots = [slot for file in files for entity in file.application.objects.values() for slot in entity.functions]
+    all_slots = scan_each_file_to_list(files, lambda application: [
+        slot for entity in application.objects.values() for slot in entity.functions])
     slots = group_by_key(all_slots, lambda slot: slot[0], lambda group: [function for _, function in group])
     return each_function(files, lambda function: __optimize_function_calls(function, slots))

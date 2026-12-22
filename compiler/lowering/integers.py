@@ -6,7 +6,7 @@ import pyast.statement as s
 import pyast.expression as e
 
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, scan_each_file
+from pyast.source_files import SourceFile, each_file, scan_each_file_to_set
 import pyast.typespec as t
 import pyast.rewrite as rw
 
@@ -30,7 +30,7 @@ def fix_global_integers(files: list[SourceFile]) -> list[SourceFile]:
         for x in statements:
             x.search_and_replace(g.ResolverRoot([]), find_integer_literal)
         return all_integer_literals
-    all_integer_literals = set().union(*scan_each_file(files, find_all_integer_literals))
+    all_integer_literals = scan_each_file_to_set(files, find_all_integer_literals)
     if not all_integer_literals:
         return files
 

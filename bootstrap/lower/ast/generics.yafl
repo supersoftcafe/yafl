@@ -751,8 +751,8 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
   # witness-let requests.
   let resolver = rootResolverOfFiles(files, None)
   let constraints = fold(scanEachFile(files, _collectConcreteConstraints), seenConstraints, putAllIfAbsent)
-  let providers = powerFlatMap(files, (file) => _genericInstanceProviders(file.statements, resolver))
-  let interfaces = powerFlatMap(files, (file) => _concreteInstanceInterfaces(file.statements, resolver))
+  let providers = scanEachFileToList(files, (statements) => _genericInstanceProviders(statements, resolver))
+  let interfaces = scanEachFileToList(files, (statements) => _concreteInstanceInterfaces(statements, resolver))
   let requested = with found(data = _mergeRefs(found.data,
       _genericInstanceRefs(providers, constraints, monoRefs, interfaces)))
   if isEmpty(requested.data) && isEmpty(requested.types)
@@ -1051,4 +1051,4 @@ fun reportUnresolvedGenericCalls(files: List<SourceFile>): Set<Diagnostic>
     ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
         |> (concrete) => walkStatements(concrete, resolver, noErrs(), walk).state
 
-  ret fold(scanEachFile(files, unresolvedIn), noErrs(), (errors, found) => union(errors, found))
+  ret scanEachFileToSet(files, unresolvedIn)

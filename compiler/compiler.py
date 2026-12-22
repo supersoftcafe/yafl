@@ -89,7 +89,7 @@ import pyast.typespec as t
 import pyast.rewrite as rw
 import pyast.hints as hints
 from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
-                                scan_each_file)
+                                scan_each_file_to_list)
 from dataclasses import dataclass, fields
 from typing import Callable
 
@@ -540,7 +540,7 @@ def __collect_diagnostics(files: list[SourceFile],
     driver and the bootstrap check contract, so the two cannot drift."""
     def reported(check: Callable[[list[s.Statement]], list[Error]]) -> list[Error]:
         """What `check` reports of each file, in file order."""
-        return [error for errors in scan_each_file(files, check) for error in errors]
+        return scan_each_file_to_list(files, check)
 
     # A non-generic parameter left untyped after convergence is uninferable —
     # surface it (with call-site clues) before the check phase, where it would

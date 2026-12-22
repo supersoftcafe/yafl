@@ -37,7 +37,8 @@ from typing import Any
 import pyast.expression as e
 import pyast.match as m
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, each_file_reporting, root_resolver_of_files, scan_each_file
+from pyast.source_files import (SourceFile, each_file, each_file_reporting, root_resolver_of_files,
+                                scan_each_file_to_list, scan_each_file_to_set)
 import pyast.statement as s
 import pyast.typespec as t
 
@@ -237,15 +238,14 @@ def _find_class_member_names(statements: list[s.Statement]) -> set[str]:
 def _build_catalog(files: list[SourceFile], optimization_level: int) -> dict[str, s.FunctionStatement]:
     """Map of inlinable function name → FunctionStatement, each file's found
     on its own. Excludes any function that is part of a call-graph cycle."""
-    class_members = set().union(*scan_each_file(files, _find_class_member_names))
+    class_members = scan_each_file_to_set(files, _find_class_member_names)
 
-    def candidates_in(statements: list[s.Statement]) -> dict[str, s.FunctionStatement]:
-        return {statement.name: statement for statement in statements
+    def candidates_in(statements: list[s.Statement]) -> list[s.FunctionStatement]:
+        return [statement for statement in statements
                 if isinstance(statement, s.FunctionStatement)
-                and _is_inlinable_function(statement, class_members, optimization_level)}
+                and _is_inlinable_function(statement, class_members, optimization_level)]
 
-    candidates = {name: function for found in scan_each_file(files, candidates_in)
-                  for name, function in found.items()}
+    candidates = {function.name: function for function in scan_each_file_to_list(files, candidates_in)}
 
     # Prune cycles (including self-recursion). Build call graph over
     # candidates and keep only functions whose reachable call set doesn't

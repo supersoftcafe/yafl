@@ -118,7 +118,7 @@ def promote_to_stack(files: list[ApplicationFile]) -> list[ApplicationFile]:
                 continue
             new_ops.append(op.replace_params(rewrite))
 
-        kept = tuple((name, kind) for name, kind in function.stack_vars.fields if name not in promoted)
+        kept = tuple((name, field_type) for name, field_type in function.stack_vars.fields if name not in promoted)
         extra = tuple((f"{name}${field}", field_type)
                       for name, payload in promoted.items() for field, field_type in payload)
         return dataclasses.replace(function, ops=tuple(new_ops), stack_vars=t.Struct(kept + extra))

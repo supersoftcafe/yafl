@@ -76,6 +76,18 @@ def scan_each_file(files: list[ApplicationFile], scan: Callable[[Application], R
     return [scan(file.application) for file in files]
 
 
+def scan_each_file_to_list(files: list[ApplicationFile], scan: Callable[[Application], list[R]]) -> list[R]:
+    """scan_each_file for a scan that lists what it finds: one list, file by
+    file."""
+    return [item for found in scan_each_file(files, scan) for item in found]
+
+
+def scan_each_file_to_set(files: list[ApplicationFile], scan: Callable[[Application], set[R]]) -> set[R]:
+    """scan_each_file for a scan that finds a set: everything found in any
+    file."""
+    return set().union(*scan_each_file(files, scan))
+
+
 def each_function(files: list[ApplicationFile], work: Callable[[Function], Function]) -> list[ApplicationFile]:
     """Each function of each file through `work`, keeping its name and place."""
     return each_file(files, lambda application: dataclasses.replace(

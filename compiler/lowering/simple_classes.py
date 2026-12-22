@@ -28,7 +28,7 @@ import pyast.expression as e
 import pyast.typespec as t
 import pyast.resolver as g
 from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
-                                scan_each_file)
+                                scan_each_file, scan_each_file_to_list)
 
 from langtools import checked_cast
 from pyast.statement import ImportGroup
@@ -267,7 +267,7 @@ def __exclude_union_collisions(
             statement.search_and_replace(resolver, _collect)
         return found
 
-    unions = [union for found in scan_each_file(files, unions_in) for union in found]
+    unions = scan_each_file_to_list(files, unions_in)
     classes = dict(simple_classes)
     specs = dict(simple_tuple_specs)
     changed = True

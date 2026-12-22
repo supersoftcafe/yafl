@@ -10,7 +10,7 @@ import pyast.expression as e
 
 import pyast.resolver as g
 from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
-                                scan_each_file)
+                                scan_each_file, scan_each_file_to_list)
 import pyast.typespec as t
 
 from langtools import checked_cast
@@ -867,12 +867,10 @@ def __convert_generics_iterative(files: list[SourceFile]) -> "tuple[list[SourceF
         for constraints in scan_each_file(files, __collect_concrete_constraints):
             for key, constraint in constraints.items():
                 seen_constraints.setdefault(key, constraint)
-        providers = [provider for found in scan_each_file(
-                         files, lambda statements: __generic_instance_providers(statements, resolver))
-                     for provider in found]
-        interfaces = [interface for found in scan_each_file(
-                          files, lambda statements: __concrete_instance_interfaces(statements, resolver))
-                      for interface in found]
+        providers = scan_each_file_to_list(
+            files, lambda statements: __generic_instance_providers(statements, resolver))
+        interfaces = scan_each_file_to_list(
+            files, lambda statements: __concrete_instance_interfaces(statements, resolver))
         data_refs = __merge_refs(data_refs, __generic_instance_refs(providers, seen_constraints, seen_mono_refs,
                                                                     interfaces))
 
@@ -1214,7 +1212,7 @@ def report_unresolved_generic_calls(files: list[SourceFile]) -> "list":
             statement.search_and_replace(resolver, scan)
         return errors
 
-    return [error for errors in scan_each_file(files, unresolved_in) for error in errors]
+    return scan_each_file_to_list(files, unresolved_in)
 
 
 def convert_generic_to_concrete(files: list[SourceFile]) -> "tuple[list[SourceFile], list]":

@@ -31,7 +31,7 @@ import pyast.statement as s
 import pyast.typespec as t
 import pyast.resolver as g
 import pyast.rewrite as rw
-from pyast.source_files import SourceFile, scan_each_file
+from pyast.source_files import SourceFile, scan_each_file_to_list
 
 
 # An obligation is (root binding name, field-path to a linear leaf).
@@ -54,7 +54,7 @@ def check_linearity(files: list[SourceFile], resolver: g.Resolver) -> list[Error
         checker.check_instantiations(statements)
         return checker.errors
 
-    return [error for errors in scan_each_file(files, errors_in) for error in errors]
+    return scan_each_file_to_list(files, errors_in)
 
 
 # ─── linearity of types ──────────────────────────────────────────────────

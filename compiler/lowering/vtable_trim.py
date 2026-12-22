@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from codegen.application_files import ApplicationFile, each_file, scan_each_file
+from codegen.application_files import ApplicationFile, each_file, scan_each_file_to_set
 from codegen.gen import Application
 from codegen.param import VirtualFunction
 
@@ -25,7 +25,7 @@ def trim_unused_vtable_slots(files: list[ApplicationFile]) -> list[ApplicationFi
         inits = [global_.init for global_ in application.globals.values() if global_.init is not None]
         return {part.name for value in params + inits for part in value.flatten() if isinstance(part, VirtualFunction)}
 
-    used = set().union(*scan_each_file(files, dispatched_in))
+    used = scan_each_file_to_set(files, dispatched_in)
 
     def trimmed(application: Application) -> Application:
         return dataclasses.replace(application, objects={

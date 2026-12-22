@@ -76,13 +76,13 @@ fun _followed(walk: _FileWalk, fileOf: Dict<String, Int>): _FileWalk
   fun metBy(names: References): References
     ret fold(names.globals, noReferences, (met, name) => match(appGlobal(application, name))
           (global: Global) => union(met, globalReferences(global))
-          () => met)
+          () => _heldByNoFile<References>(name))
         |> (fromGlobals) => fold(names.objects, fromGlobals, (met, name) => match(appObject(application, name))
           (object: Object) => union(met, objectReferences(object))
-          () => met)
+          () => _heldByNoFile<References>(name))
         |> (fromObjects) => fold(names.functions, fromObjects, (met, name) => match(appFunction(application, name))
           (function: Function) => union(met, functionReferences(function))
-          () => met)
+          () => _heldByNoFile<References>(name))
 
   # Those of `names` that the file holds.
   fun held(names: References): References
@@ -100,13 +100,17 @@ fun _followed(walk: _FileWalk, fileOf: Dict<String, Int>): _FileWalk
 
   ret follow(walk.arriving, walk.reached, noReferences)
 
-# `names` split by the position of the file that holds each. Unreachable for a
-# name no file holds: Python raises KeyError.
+# A reference to a name that no file holds is a broken program: stop here,
+# naming it, rather than leave the C compiler to find it (Python's KeyError).
+fun _heldByNoFile<T>(name: String): T
+  ret abort<T>($"compiler bug: `{name}` is referenced, but no file holds it")
+
+# `names` split by the position of the file that holds each.
 fun _byFile(names: References, fileOf: Dict<String, Int>): Dict<Int, References>
   fun added(byFile: Dict<Int, References>, name: String, one: References): Dict<Int, References>
     ret match(get(fileOf, name))
       (position: Int) => put(byFile, position, union(get(byFile, position) ?? noReferences, one))
-      () => byFile
+      () => _heldByNoFile<Dict<Int, References>>(name)
 
   ret fold(names.globals, Dict<Int, References>(),
       (byFile, name) => added(byFile, name, References(add(Set<String>(), name), Set(), Set())))

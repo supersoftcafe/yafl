@@ -224,14 +224,14 @@ fun _findClassMemberNames(statements: List<Statement>): Set<String>
 # The inlinable functions by name, each file's found on its own, less any on
 # a call-graph cycle (self recursion included).
 fun _buildCatalog(files: List<SourceFile>): Dict<String, FunctionStatement>
-  let classMembers = fold(scanEachFile(files, _findClassMemberNames), Set<String>(), (all, one) => union(all, one))
+  let classMembers = scanEachFileToSet(files, _findClassMemberNames)
 
   fun candidatesIn(statements: List<Statement>): List<FunctionStatement>
     ret flatMap(statements, (statement) => match(statement)
       (function: FunctionStatement) if _isInlinableFunction(function, classMembers) => listOf(function)
       () => List())
 
-  let candidates = powerFlatMap(files, (file) => candidatesIn(file.statements))
+  let candidates = scanEachFileToList(files, candidatesIn)
       |> (functions) => fold(functions, Dict<String, FunctionStatement>(),
           (byName, function) => put(byName, function.name, function))
   let names = keys(candidates)

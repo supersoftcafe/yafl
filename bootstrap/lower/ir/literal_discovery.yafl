@@ -13,10 +13,11 @@
 #
 # A settled global is a constant for every initialiser and call that reads it
 # (#169), so both stages run again while globals settle (_literalPasses
-# in create_c_code.yafl): the program's globals are evaluated as a whole, each
-# seeing what the earlier ones built. A runtime operation in the code itself
-# on constants (str_concat_n for an interpolation, str_ascii and str_wchar for
-# String(Int)) folds too, not only a call (_foldInvoke).
+# in create_c_code.yafl). Each file is worked on by itself, against the program
+# as the round began: what one file folds or settles, the others see from the
+# next round on. A runtime operation in the code itself on constants
+# (str_concat_n for an interpolation, str_ascii and str_wchar for String(Int))
+# folds too, not only a call (_foldInvoke).
 #
 # Fills: a run may late-write an empty field of a [shareable] static — an
 # append linking onto a list global's last node — so lists built from list
@@ -28,7 +29,10 @@
 #     such an object as the static (emit's HeapRef case);
 #   * the constructions the code now builds hold that static, not the run's
 #     object (_applyShapes, _asStatics), so a later run reaching it through
-#     them fills the static, as at run time.
+#     them fills the static, as at run time;
+#   * when two files fill the same static, the earlier file's folds stand, and
+#     the later file's wait for the next round, which sees the fill
+#     (foldLiteralCalls).
 #
 # A call that aborts, has an effect, runs out of budget, reaches an operation
 # the interpreter does not model, or makes too much data stays where it is:
@@ -2121,7 +2125,7 @@ fun settleGlobals(files: List<ApplicationFile>): List<ApplicationFile>
           (constant: Emitted) => listOf((name = stub.name, constant = constant))
           () => List())
 
-  let found = powerFlatMap(files, (file) => settledIn(file.application))
+  let found = scanEachFileToList(files, settledIn)
   if isEmpty(found)
     ret files
   let settled = fold(found, Dict<String, RValue>(), (constants, one) => put(constants, one.name, one.constant.param))

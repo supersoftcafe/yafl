@@ -17,11 +17,11 @@ pairs, repeated:
     now just a constant is that constant.
 
 A settled global is a constant for every initialiser and call that reads it
-(#169), so both stages run again while globals settle (compiler.py): the
-program's globals are evaluated as a whole, each seeing what the earlier ones
-built. A runtime operation in the code itself on constants (str_concat_n for
-an interpolation, str_ascii and str_wchar for String(Int)) folds too, not
-only a call (`fold_invoke`).
+(#169), so both stages run again while globals settle (compiler.py). Each file
+is worked on by itself, against the program as the round began: what one file
+folds or settles, the others see from the next round on. A runtime operation in
+the code itself on constants (str_concat_n for an interpolation, str_ascii and
+str_wchar for String(Int)) folds too, not only a call (`fold_invoke`).
 
 Fills: a run may late-write an empty field of a [shareable] static — an
 append linking onto a list global's last node — so lists built from list
@@ -35,7 +35,10 @@ globals share their nodes. A fill's life, in order:
     an object as the static (`Builder.object`);
   * the constructions the code now builds hold that static, not the run's
     object (`_Stage1.commit_into`, `_as_statics`), so a later run reaching it
-    through them fills the static, as at run time.
+    through them fills the static, as at run time;
+  * when two files fill the same static, the earlier file's folds stand, and
+    the later file's wait for the next round, which sees the fill
+    (`fold_literal_calls`).
 
 A call that aborts, has an effect (an `[impure]` or foreign-impure call, a
 write to a global or a static), runs out of budget, reaches an operation the

@@ -14,7 +14,8 @@ anything) takes the files and returns them, with its report: it builds what it
 reads of the program itself, and runs its per-file work with each_file,
 each_file_reporting or each_file_with. What it gathers from the whole program
 (every string literal, every instantiation) it finds in each file on its own,
-with scan_each_file, and joins in file order.
+with scan_each_file, and joins in file order; scan_each_file_to_list and
+scan_each_file_to_set do both.
 """
 from __future__ import annotations
 
@@ -71,6 +72,18 @@ def scan_each_file(files: list[SourceFile], scan: Callable[[list[s.Statement]], 
     """What `scan` finds in each file's statements, in file order: for work
     that reads the files and makes nothing, such as a check."""
     return [scan(file.statements) for file in files]
+
+
+def scan_each_file_to_list(files: list[SourceFile], scan: Callable[[list[s.Statement]], list[R]]) -> list[R]:
+    """scan_each_file for a scan that lists what it finds: one list, file by
+    file."""
+    return [item for found in scan_each_file(files, scan) for item in found]
+
+
+def scan_each_file_to_set(files: list[SourceFile], scan: Callable[[list[s.Statement]], set[R]]) -> set[R]:
+    """scan_each_file for a scan that finds a set: everything found in any
+    file."""
+    return set().union(*scan_each_file(files, scan))
 
 
 def root_resolver_of_files(files: list[SourceFile], base: g.ResolverRoot | None = None) -> g.ResolverRoot:

@@ -4,7 +4,7 @@ import pyast.statement as s
 import pyast.typespec as t
 import pyast.resolver as g
 import pyast.rewrite as rw
-from pyast.source_files import SourceFile, program_statements, scan_each_file
+from pyast.source_files import SourceFile, program_statements, scan_each_file_to_list
 
 
 def collect_discriminator_ids(files: list[SourceFile]) -> dict[str, int]:
@@ -59,8 +59,7 @@ def collect_discriminator_ids(files: list[SourceFile]) -> dict[str, int]:
                 and stmt._enum_spec is not None and stmt.name in breakers:
             for leaf in stmt._enum_spec.all_leaf_names:
                 assign(f"enumleaf({t.enum_leaf_object_name(stmt.name, leaf)})")
-    for variants in scan_each_file(files, variants_in):
-        for uid in variants:
-            assign(uid)
+    for uid in scan_each_file_to_list(files, variants_in):
+        assign(uid)
 
     return ids
