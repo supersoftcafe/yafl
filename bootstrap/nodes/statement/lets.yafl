@@ -240,16 +240,15 @@ fun letGlobalCodegen(l: BindingStatement, resolver: Resolver): LetCodegenOut
       () => NullPointer() # unreachable: [lazy] requires an initialiser
     let init = NewStruct(listOf(NamedValue("flag", NullPointer()), NamedValue("closure", closure),
         NamedValue("value", ZeroOf(xtype))))
-    ret Global(l.name, DataPointerType(false), init, stubClassName(xtype), None, None)
+    ret Global(l.name, DataPointerType(false), init, stubClassName(xtype))
 
   # Neither lazy nor static: lower_lazy_lets did not promote it, so the
   # initialiser is a single pure value.
   fun plain(): Global
     let xtype = specGenerateOpt(l.declaredType, resolver)
     ret match(l.defaultValue)
-      (value: Expression) => Global(l.name, xtype, mustResult(genExprTo(value, resolver, l.declaredType)), None, None,
-          None)
-      () => Global(l.name, xtype, None, None, None, None)
+      (value: Expression) => Global(l.name, xtype, mustResult(genExprTo(value, resolver, l.declaredType)), None)
+      () => Global(l.name, xtype, None, None)
 
   if isDeferredInit(l)
     ret LetCodegenOut(listOf(lazy()), List())
@@ -282,7 +281,7 @@ fun staticGlobalPlan(l: BindingStatement, resolver: Resolver, chasing: List<Stri
   fun finished(out: StaticInitialiser): List<Global>|None
     ret match(out.value)
       (value: RValue) if _isStaticLeaf(value) => append(out.globals,
-          Global(l.name, specGenerateOpt(l.declaredType, resolver), value, None, None, None))
+          Global(l.name, specGenerateOpt(l.declaredType, resolver), value, None))
       (value) => None
 
   if contains(chasing, l.name)
@@ -341,7 +340,7 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
         (ok = true, i = 0, pairs = List<NamedValue>(), globals = List<Global>()), field)
     if !done.ok
       ret _notStatic
-    let global = Global(hint, DataPointerType(false), NewStruct(done.pairs), cls.name, None, None)
+    let global = Global(hint, DataPointerType(false), NewStruct(done.pairs), cls.name)
     ret StaticInitialiser(StaticObjectReference(hint), append(done.globals, global))
 
   fun construction(name: String, arguments: TupleExpression): StaticInitialiser

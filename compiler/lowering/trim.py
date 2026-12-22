@@ -151,8 +151,6 @@ def address_taken_functions(app: Application) -> frozenset[str]:
             else:
                 taken |= op_references(op).functions
     for gl in app.globals.values():
-        if gl.lazy_init_function:
-            taken.add(gl.lazy_init_function)
         if gl.init:
             taken |= rparam_references(gl.init).functions
     return frozenset(taken)

@@ -179,12 +179,6 @@ fun addressTakenFunctions(app: Application): Set<String>
           |> (withRegister) => referenced(withRegister, global.object)
       () => union(taken, opReferences(op).functions)
 
-  fun takenByGlobal(taken: Set<String>, global: Global): Set<String>
-    let withInitFunction = match(global.lazyInitFunction)
-      (name: String) => add(taken, name)
-      () => taken
-    ret referenced(withInitFunction, global.init)
-
   # The functions an optional value references, added.
   fun referenced(taken: Set<String>, value: RValue|None): Set<String>
     ret match(value)
@@ -192,4 +186,4 @@ fun addressTakenFunctions(app: Application): Set<String>
       () => taken
 
   let fromOps = fold(appFunctions(app), Set<String>(), (taken, function) => fold(function.operations, taken, takenByOp))
-  ret fold(appGlobals(app), fromOps, takenByGlobal)
+  ret fold(appGlobals(app), fromOps, (taken, global) => referenced(taken, global.init))

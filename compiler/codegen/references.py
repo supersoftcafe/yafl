@@ -147,10 +147,8 @@ def op_references(op: Operation) -> References:
 
 def global_references(g: Global) -> References:
     rp = rparam_references(g.init) if g.init else References()
-    lf = References(functions=frozenset({g.lazy_init_function})) if g.lazy_init_function else References()
-    lv = References(globals=frozenset({g.lazy_init_flag})) if g.lazy_init_flag else References()
     on = References(objects=frozenset({g.object_name})) if g.object_name else References()
-    return rp | lf | lv | on
+    return rp | on
 
 def object_references(o: Object) -> References:
     return References(functions=frozenset(rn for vn, rn in o.functions), objects=frozenset(o.extends))

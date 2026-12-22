@@ -244,8 +244,6 @@ class _Graph:
         c.emit((gv.type, name.startswith("$strings::")))
         c.emit(gv.init)
         c.emit(gv.object_name, OBJ)
-        c.emit(gv.lazy_init_function, FUN)
-        c.emit(gv.lazy_init_flag, GLB)
         return c
 
 
@@ -453,9 +451,7 @@ class _Renamer:
         return dataclasses.replace(
             gv,
             init=self.value(gv.init),
-            object_name=self.name(gv.object_name, OBJ),
-            lazy_init_function=self.name(gv.lazy_init_function, FUN),
-            lazy_init_flag=self.name(gv.lazy_init_flag, GLB))
+            object_name=self.name(gv.object_name, OBJ))
 
     def name(self, s: str | None, kind: str) -> str | None:
         return None if s is None else self.renames[kind].get(s, s)

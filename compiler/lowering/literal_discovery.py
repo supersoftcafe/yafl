@@ -502,10 +502,10 @@ class Machine:
         if g is None:
             raise Stop(OPAQUE)
         if g.object_name is not None:
-            if g.object_name.startswith(_STUB_PREFIX) or g.lazy_init_function or g.init is None:
+            if g.object_name.startswith(_STUB_PREFIX) or g.init is None:
                 raise Stop(OPAQUE)
             return Ref(name)
-        if g.lazy_init_function or g.init is None:
+        if g.init is None:
             raise Stop(OPAQUE)
         if isinstance(g.init, (String, Float)) or (isinstance(g.init, Integer) and g.init.precision == 0):
             return Atom(g.init, name)

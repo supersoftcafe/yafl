@@ -363,8 +363,7 @@ the rest of the program takes the files, and sees the others as they stood when
 the pass, or its round, began. What it makes from a file's entities is that
 file's: a function's statics and its state machine go where the function is.
 Only a question about the whole program at once is asked of the program view
-(`on_program`): sync inference, representation dedup, and which globals the
-static rounds find used once.
+(`on_program`): sync inference and representation dedup.
 
 Files are told apart by their position, never their name: a library's unit and
 the program's file can share one (`test.yafl`). Each entity's name is in one

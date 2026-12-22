@@ -563,7 +563,6 @@ fun _homed(init: RValue): Bool
 
 fun globalValue(app: Application, name: String): Value|Stop
   ret match(appGlobal(app, name))
-    (:Global(lazyInitFunction = :String)) => Stop(opaque)
     (:Global(objectName = objectName: String, init = :RValue)) if !_isStubName(objectName) => StaticRef(name)
     (:Global(objectName = :String)) => Stop(opaque)
     (:Global(init = init: RValue)) => _homed(init) ? Atom(init, name) : _constant(app, init)
@@ -1340,7 +1339,7 @@ fun emit(app: Application, state: RunState, emitter: Emitter, value: Value, valu
     (:IntValue, _) => Stop(opaque)
     (atom: Atom, _) if inStatic => Emitted(emitter, atom.param)
     (:Atom(home = home: String), _) => Emitted(emitter,
-        GlobalVariable((appGlobal(app, home) ?? Global("", VoidType(), None, None, None, None)).type, home))
+        GlobalVariable((appGlobal(app, home) ?? Global("", VoidType(), None, None)).type, home))
     # A bigint or a string literal needs a global for code to read it from.
     (atom: Atom, _) => match(atom.param)
       (integer: IntegerConstant(precision = *0)) => _literal(emitter, integer)
@@ -1380,7 +1379,7 @@ fun _literal(emitter: Emitter, param: IntegerConstant|StringConstant): Emitted
   if contains(emitter.literals, name)
     ret Emitted(emitter, read)
 
-  let global = Global(name, getType(param), param, None, None, None)
+  let global = Global(name, getType(param), param, None)
   ret Emitted(with emitter(literals = add(emitter.literals, name), globals = append(emitter.globals, global)), read)
 
 fun _refOf(name: String, inStatic: Bool): RValue
@@ -1422,7 +1421,7 @@ fun _staticOf(app: Application, state: RunState, initial: Emitter, id: Int, heap
       ?> (done: _EmittedValues) => _namedGlobal(done, name, heapObject.className)
 
 fun _namedGlobal(done: _EmittedValues, name: String, className: String): _Named
-  let global = Global(name, DataPointerType(false), NewStruct(done.values), className, None, None)
+  let global = Global(name, DataPointerType(false), NewStruct(done.values), className)
   ret _Named(with done.emitter(globals = append(done.emitter.globals, global)), name)
 
 fun _staticField(app: Application, state: RunState, emitter: Emitter, heapObject: _HeapObject,

@@ -319,8 +319,7 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
         # (bounded).
         #
         # Stage 2, static init: a construction of literals becomes a static
-        # global, then single-use static globals fold into their lazy-init
-        # targets, and a global whose initialiser is now a constant settles.
+        # global, and a global whose initialiser is now a constant settles.
         # A settled global is a constant for every initialiser and call that
         # reads it (#169), so both stages run again while globals settle
         # (bounded).

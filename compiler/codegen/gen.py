@@ -356,11 +356,7 @@ class _FileEmitter:
     def __gen_global(self, name: str, global_: Global):
         self.__forwards.append(global_.to_c_prototype(self.__type_cache))
         self.__variables.append(global_.to_c_implement(self.__type_cache))
-        if not global_.object_name and global_.lazy_init_function is not None:
-            # Old-style lazy global: the value lives directly in the
-            # global's slot.  Register the slot itself.
-            self.__gc_roots.extend(global_.type.get_pointer_paths(global_.to_c_name()))
-        elif global_.object_name and global_.init is not None:
+        if global_.object_name and global_.init is not None:
             # Static class-instance global (`[lazy]` global lowers here):
             # the actual storage is `<name>_data`, a static struct whose
             # individual fields hold heap pointers the GC must trace.
@@ -375,10 +371,10 @@ class _FileEmitter:
             # static initialisation — they alone put thousands of dead
             # roots into EVERY cycle's scan (measured: 29% of a
             # self-compile in the root callback). NOTE: pruning ALL
-            # frozen statics (no lazy hook) broke the runtime — some
+            # frozen statics broke the runtime — some
             # non-string static does hold a heap pointer; tracked
             # separately before widening this.
-            if global_.lazy_init_function is None and name.startswith("$strings::"):
+            if name.startswith("$strings::"):
                 return
             owner = self.__objects.get(global_.object_name)
             if owner is not None and len(owner.fields.fields) > 1:
