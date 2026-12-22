@@ -270,7 +270,8 @@ class [final] _Fold(staticName: String, functionName: String, targetName: String
 fun convertStaticObjectsPass(files: List<ApplicationFile>): List<ApplicationFile>
   ret promoteStaticObjects(files)
       |> (promoted) => settleGlobals(promoted)
-      |> (settled) => onProgram(settled, (application) => removedUnusedStuff(inlineSingleUseGlobals(application)))
+      |> (settled) => onProgram(settled, inlineSingleUseGlobals)
+      |> (inlined) => removedUnusedStuff(inlined)
 
 
 # ── flat-struct global inits ────────────────────────────────────────────────
@@ -294,13 +295,15 @@ fun _resolvedConstants(value: RValue, app: Application, emitter: Emitter): Emitt
 class [final] _ResolvedFields(emitter: Emitter, values: List<NamedValue>)
 
 # Resolve GlobalVariable refs in flat-struct global inits to their constants.
-fun resolveFlatStructGlobalInits(app: Application): Application
+fun resolveFlatStructGlobalInits(files: List<ApplicationFile>): List<ApplicationFile>
+  let program = programApplication(files)
+
   fun resolved(global: Global): Global
     ret match(global)
       (:Global(objectName = :None, lazyInitFunction = :None, init = init: NewStruct)) => match(_resolvedConstants(init,
-          app, newEmitter(Dict(), 0, staticNameStart(_promotedPrefix, global.name))))
+          program, newEmitter(Dict(), 0, staticNameStart(_promotedPrefix, global.name))))
         (out: Emitted) => with global(init = out.param)
         (:Stop) => global
       () => global
 
-  ret appOf(appFunctions(app), appObjects(app), map(appGlobals(app), resolved))
+  ret eachFile(files, (application) => appWithGlobals(application, map(appGlobals(application), resolved)))

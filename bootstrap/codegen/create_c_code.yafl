@@ -106,7 +106,7 @@ fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: In
       None, boxedLeaves, mergedMembersTable(indexed))
 
   # Each statement's IR is built on a task of its own, into an application of
-  # its own, and the parts merged in statement order: each kind (objects,
+  # its own, and a file's parts merged in statement order: each kind (objects,
   # globals, functions) then lies in the order one walk over the statements
   # would give it, a name met again keeping its first place.
   fun merged(app: Application, part: Application): Application
@@ -122,7 +122,7 @@ fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: In
 
   let program = ApplicationFile(programFile, appPutFunction(emptyApp, _createEntryPoint(mainName)))
   # [future] functions open with the runtime's future_yield.
-  let built = timed("codegen", "ir_build", () => append(map(files, codegenFile), program))
+  let built = timed("codegen", "ir_build", () => append(powerMap(files, codegenFile), program))
       |> (codegen) => _withLazyMachinery(codegen, statements, resolver)
       |> (codegen) => addFutureEntries(codegen)
   # SSA, control flow and Phis validated right after AST lowering.
@@ -130,21 +130,19 @@ fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: In
   if !isEmpty(afterLowering)
     ret (parts = List(), errors = afterLowering)
   let devirtualised = timed("codegen", "trim+devirt",
-      () => onProgram(built, removedUnusedStuff)
-          |> (trimmed) => makeGlobalsEager(trimmed)
-          |> (eager) => onProgram(eager, discoverGlobalFunctionCalls))
+      () => built |> removedUnusedStuff |> makeGlobalsEager |> discoverGlobalFunctionCalls)
   # -O2 inlines small functions, -O3 also [inline(always)] ones. Under
   # --profile the IR inliner is off: its rounds are the only passes that
   # ERASE whole functions, and a profile must attribute counts and time to
   # the functions the source declares.
   let optimised = optimisationLevel > 0
-      ? (onProgram(devirtualised, trimUnusedVtableSlots)
+      ? (trimUnusedVtableSlots(devirtualised)
           |> (trimmed) => (optimisationLevel >= 2 && !profile
               ? _inlineRounds(trimmed, 0, None, optimisationLevel >= 3, optimiser.threshold)
               : trimmed)
           |> (inlined) => _optimiseLevelOne(inlined, optimiser))
       : devirtualised
-  let folded = timed("codegen", "staticinit", () => onProgram(optimised, resolveFlatStructGlobalInits))
+  let folded = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(optimised))
       |> (resolved) => timed("codegen", "sync_inference", () => onProgram(resolved, inferSync))
       |> (inferred) => timed("codegen", "fold_fixpoint",
           () => optimisationLevel >= 1 ? _foldRounds(inferred, 0, None)
@@ -160,13 +158,13 @@ fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: In
   if !isEmpty(beforePhis)
     ret (parts = List(), errors = beforePhis)
   let lowered = timed("codegen", "phi_removal", () => eachFile(folded, removePhis))
-      |> (removed) => (optimisationLevel >= 1 ? onProgram(removed, promoteToStack) : removed)
-      |> (promoted) => timed("codegen", "async_lower", () => onProgram(lowerAsync(promoted), removedUnusedStuff))
+      |> (removed) => (optimisationLevel >= 1 ? promoteToStack(removed) : removed)
+      |> (promoted) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(promoted)))
       # Reads of a [pinnable] object follow relocation first: it is immutable
       # except inside a late pin, so a pointer taken before a relocation would
       # see the pre-write copy. Last, so every ObjectField the pipeline can
       # produce is already in place.
-      |> (tasks) => timed("codegen", "pinnable_reads", () => onProgram(tasks, resolvePinnableReads))
+      |> (tasks) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(tasks))
       # Barrier elision, last of all: a store into an object that no safe point
       # has been able to reach since its own allocation owes neither SATB
       # shading nor a relocation resolve. Here because async lowering emits the
@@ -176,8 +174,7 @@ fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: In
           () => eachFile(reads, (application) => markFastStores(application, optimisationLevel >= 1)))
       # Positional object field names, then the one per-function cleanup
       # chain, so the merge below finds more equal code.
-      |> (stores) => timed("codegen", "canonicalise",
-          () => onProgram(stores, (application) => canonicalise(application, profile)))
+      |> (stores) => timed("codegen", "canonicalise", () => canonicalise(stores, profile))
       |> (canonical) => timed("codegen", "cleanup", () => eachFile(canonical, cleanFunctions))
       # Merge entities with identical representation (one instantiation's code
       # under another's names). Last, so every function was optimised alone.
@@ -262,20 +259,18 @@ fun [tail] _inlineRounds(files: List<ApplicationFile>, round: Int, previous: Lis
     inlineAlways: Bool, cutoff: Int): List<ApplicationFile>
   if round >= 16
     ret files
-  let inlined = onProgram(files, (application) => discoverGlobalFunctionCalls(application)
+  let inlined = discoverGlobalFunctionCalls(files)
       |> (found) => inlineSmallFunctions(found, inlineAlways, round, cutoff)
-      |> (small) => removedUnusedStuff(small))
+      |> (small) => removedUnusedStuff(small)
   ret _sameShape(previous, inlined) ? inlined : _inlineRounds(inlined, round + 1, inlined, inlineAlways, cutoff)
 
 # -O1 and up: bounds-check elimination, dead stores, literal discovery and
 # static objects, dead stores again.
 fun _optimiseLevelOne(files: List<ApplicationFile>, optimiser: OptimiserOptions): List<ApplicationFile>
   ret timed("o1", "bounds_elim", () => eachFile(files, eliminateProvableBoundsChecks))
-      |> (bounded) => timed("o1", "deadstores.1",
-          () => onProgram(eachFile(bounded, eliminateDeadStores), removedUnusedStuff))
+      |> (bounded) => timed("o1", "deadstores.1", () => removedUnusedStuff(eachFile(bounded, eliminateDeadStores)))
       |> (stored) => _literalPasses(stored, optimiser, 0)
-      |> (literals) => timed("o1", "deadstores.2",
-          () => onProgram(eachFile(literals, eliminateDeadStores), removedUnusedStuff))
+      |> (literals) => timed("o1", "deadstores.2", () => removedUnusedStuff(eachFile(literals, eliminateDeadStores)))
 
 # Literal discovery (#159), stage 1: a call whose arguments are literals is
 # run and becomes the constructions of its value, after inlining, so the
@@ -286,12 +281,12 @@ fun _optimiseLevelOne(files: List<ApplicationFile>, optimiser: OptimiserOptions)
 # while globals settle.
 fun [tail] _literalPasses(files: List<ApplicationFile>, optimiser: OptimiserOptions,
     pass: Int): List<ApplicationFile>
-  let lazy = lazyGlobals(programApplication(files))
+  let lazy = lazyGlobals(files)
   let called = optimiser.literalDiscovery
       ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(files, optimiser.stepBudget, 0))
       : files
   let promoted = timed("o1", $"static_rounds.{pass}", () => _staticRounds(called, 0))
-  ret optimiser.literalDiscovery && pass + 1 < _literalPassLimit && lazyGlobals(programApplication(promoted)) < lazy
+  ret optimiser.literalDiscovery && pass + 1 < _literalPassLimit && lazyGlobals(promoted) < lazy
       ? _literalPasses(promoted, optimiser, pass + 1)
       : promoted
 
@@ -300,8 +295,8 @@ fun [tail] _literalPasses(files: List<ApplicationFile>, optimiser: OptimiserOpti
 # a constant for another call, so again until neither happens.
 fun [tail] _literalRounds(files: List<ApplicationFile>, budget: Int, round: Int): List<ApplicationFile>
   let called = foldLiteralCalls(files, budget)
-  let branches = resolveConstantBranches(onProgram(called.files, removedUnusedStuff))
-  ret (branches.decided || called.looped) && round + 1 < _literalRoundLimit
+  let branches = resolveConstantBranches(removedUnusedStuff(called.files))
+  ret (branches.decided || called.again) && round + 1 < _literalRoundLimit
       ? _literalRounds(branches.files, budget, round + 1)
       : branches.files
 
@@ -322,7 +317,7 @@ fun [tail] _foldRounds(files: List<ApplicationFile>, round: Int,
   let folded = eachFile(files, threadBranches)
       |> (threaded) => eachFile(threaded, propagateCopies)
       |> (propagated) => eachFile(propagated, foldStructReads)
-      |> (structs) => onProgram(structs, resolveKnownDiscriminators)
+      |> (structs) => resolveKnownDiscriminators(structs)
       |> (discriminators) => eachFile(discriminators, resolveKnownTags)
       |> (tags) => eachFile(tags, flattenStringAppends)
       |> (strings) => eachFile(strings, eliminateDeadStores)

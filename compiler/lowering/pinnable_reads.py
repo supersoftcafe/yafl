@@ -41,14 +41,14 @@ from __future__ import annotations
 import dataclasses
 
 import codegen.typedecl as t
-from codegen.gen import Application
+from codegen.application_files import ApplicationFile, each_function
 from codegen.param import ArrayElement, NewStruct, ObjectField, RValue, RuntimeInvoke
 
 
-def resolve_pinnable_reads(app: Application) -> Application:
-    pinnable = {name for name, obj in app.objects.items() if obj.is_pinnable}
+def resolve_pinnable_reads(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    pinnable = {name for file in files for name, entity in file.application.objects.items() if entity.is_pinnable}
     if not pinnable:
-        return app
+        return files
 
     def already_resolved(pointer: RValue) -> bool:
         return (isinstance(pointer, RuntimeInvoke)
@@ -79,7 +79,5 @@ def resolve_pinnable_reads(app: Application) -> Application:
             return dataclasses.replace(p, pointer=wrap(p.pointer))
         return p
 
-    new_functions = {name: dataclasses.replace(fn, ops=tuple(
-                         op.replace_params(rewrite) for op in fn.ops))
-                     for name, fn in app.functions.items()}
-    return dataclasses.replace(app, functions=new_functions)
+    return each_function(files, lambda function: dataclasses.replace(
+        function, ops=tuple(op.replace_params(rewrite) for op in function.ops)))

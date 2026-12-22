@@ -43,8 +43,8 @@ let _opaqueMark = "<foreign>"
 # order by `__start__`, which the program's own file holds, before main. Which
 # globals are eager depends on every file's reads.
 fun makeGlobalsEager(files: List<ApplicationFile>): List<ApplicationFile>
-  let app = programApplication(files)
-  let order = _eagerOrder(app)
+  let program = programApplication(files)
+  let order = _eagerOrder(program)
   let eager = Set(order)
 
   # A non-tail `lazy_fetch$T(stub)` of an eager global, with its register.
@@ -55,71 +55,66 @@ fun makeGlobalsEager(files: List<ApplicationFile>): List<ApplicationFile>
           _Fetch(stub, function.name, register)
       () => None
 
-  fun resultOf(function: String): CType
-    ret match(appFunction(app, function))
-      (known: Function) => known.result
-      () => VoidType()
-
-  fun stubClass(stub: String): String
-    ret match(appGlobal(app, stub))
-      (:Global(objectName = name: String)) => name
-      () => ""
-
   # The read of an eager global: a plain load of the stub's value.
   fun loaded(op: Operation): Operation
     ret match(fetchOf(op))
       (fetch: _Fetch) => MoveOperation(Dict(), fetch.register,
-          ObjectField(resultOf(fetch.function), fetch.stub, stubClass(fetch.stub.name), "value", None, false, false),
+          ObjectField(_resultOf(program, fetch.function), fetch.stub, _stubClass(program, fetch.stub.name), "value",
+              None, false, false),
           false)
       () => op
 
-  fun rewritten(done: Application, function: Function): Application
-    ret any(function.operations, (op) => !(fetchOf(op) is None))
-        ? appPutFunction(done, with function(operations = map(function.operations, loaded)))
-        : done
-
-  # `__start__`: force each eager global in order, then main.
-  fun startFunction(mainName: String): Function
-    fun forced(forces: List<_Force>, stub: String, index: Int): List<_Force>
-      let className = stubClass(stub)
-      let fetchName = _fetchPrefix + slice(className, length(_stubPrefix), length(className))
-      let type = resultOf(fetchName)
-      let variable = StackVariable(type, $"$init{index}")
-      let fetch = GlobalFunction(fetchName, GlobalVariable(DataPointerType(false), stub), false, None, false, false)
-      ret append(forces,
-          _Force(variable.name, type, CallOperation(Dict(), fetch, NewStruct(List()), variable, false, true, None)))
-
-    let main = appFunctionNamed(app, mainName)
-    let forces = fold(order, (forces = List<_Force>(), index = 0),
-        (acc, stub) => (forces = forced(acc.forces, stub, acc.index), index = acc.index + 1)).forces
-    let result = StackVariable(main.result, "$result")
-    let callMain = CallOperation(Dict(), GlobalFunction(mainName, None, false, None, false, false), NewStruct(List()),
-        result, false, false, None)
-    let ops = fold(forces, Array<Operation>(), (acc, force) => push<Operation>(acc, force.call))
-        |> (calls) => push<Operation>(push<Operation>(calls, callMain), ReturnOperation(Dict(), result))
-    let variables = concat(map(forces, (force) => StructMember(force.name, force.type)),
-        listOf(StructMember("$result", main.result)))
-    ret Function(startName, StructType(listOf(StructMember("this", DataPointerType(false)))), main.result,
-        StructType(variables), ops, "initialise eager globals, then main", None, false, false, false, InlineAuto())
-
-  # The entry point's first op calls main; it calls `__start__` instead.
-  fun retargeted(entry: Function): Function
-    ret match(head(entry.operations))
+  # The entry point's first op calls main; it calls `__start__` in its place.
+  fun retargeted(entryPoint: Function): Function
+    ret match(head(entryPoint.operations))
       (call: CallOperation) => with call(function = GlobalFunction(startName, None, false, None, false, false))
-          |> (first) => Array<Operation>(size(entry.operations),
-              (index: Int) => index == 0 ? first : entry.operations[index])
-          |> (ops) => with entry(operations = ops)
-      () => entry
+          |> (first) => Array<Operation>(size(entryPoint.operations),
+              (index: Int) => index == 0 ? first : entryPoint.operations[index])
+          |> (ops) => with entryPoint(operations = ops)
+      () => entryPoint
 
   if isEmpty(order)
     ret files
-  let functions = fold(appFunctions(app), app, rewritten)
-  let entry = appFunctionNamed(functions, "__entrypoint__")
-  let mainName = match(head(entry.operations))
+  let mainName = match(head(appFunctionNamed(program, "__entrypoint__").operations))
     (:CallOperation(function = main: GlobalFunction)) => main.name
     () => ""
-  ret withProgram(files, appPutFunction(functions, retargeted(entry)), Dict())
-      |> (rewrittenFiles) => addedToProgram(rewrittenFiles, listOf(startFunction(mainName)), List(), List())
+  ret eachFunction(files, (function) => function.name == "__entrypoint__" ? retargeted(function)
+      : with function(operations = map(function.operations, loaded)))
+      |> (rewritten) => addedToProgram(rewritten, listOf(_startFunction(program, order, mainName)), List(), List())
+
+fun _resultOf(program: Application, function: String): CType
+  ret match(appFunction(program, function))
+    (known: Function) => known.result
+    () => VoidType()
+
+fun _stubClass(program: Application, stub: String): String
+  ret match(appGlobal(program, stub))
+    (:Global(objectName = name: String)) => name
+    () => ""
+
+# `__start__`: force each eager global in order, then main.
+fun _startFunction(program: Application, order: List<String>, mainName: String): Function
+  fun forced(forces: List<_Force>, stub: String, index: Int): List<_Force>
+    let className = _stubClass(program, stub)
+    let fetchName = _fetchPrefix + slice(className, length(_stubPrefix), length(className))
+    let type = _resultOf(program, fetchName)
+    let variable = StackVariable(type, $"$init{index}")
+    let fetch = GlobalFunction(fetchName, GlobalVariable(DataPointerType(false), stub), false, None, false, false)
+    ret append(forces,
+        _Force(variable.name, type, CallOperation(Dict(), fetch, NewStruct(List()), variable, false, true, None)))
+
+  let main = appFunctionNamed(program, mainName)
+  let forces = fold(order, (forces = List<_Force>(), index = 0),
+      (soFar, stub) => (forces = forced(soFar.forces, stub, soFar.index), index = soFar.index + 1)).forces
+  let result = StackVariable(main.result, "$result")
+  let callMain = CallOperation(Dict(), GlobalFunction(mainName, None, false, None, false, false), NewStruct(List()),
+      result, false, false, None)
+  let ops = fold(forces, Array<Operation>(), (calls, force) => push<Operation>(calls, force.call))
+      |> (calls) => push<Operation>(push<Operation>(calls, callMain), ReturnOperation(Dict(), result))
+  let variables = concat(map(forces, (force) => StructMember(force.name, force.type)),
+      listOf(StructMember("$result", main.result)))
+  ret Function(startName, StructType(listOf(StructMember("this", DataPointerType(false)))), main.result,
+      StructType(variables), ops, "initialise eager globals, then main", None, false, false, false, InlineAuto())
 
 # A fetch of an eager global: the stub, the fetch function and the register.
 class [final] _Fetch(stub: GlobalVariable, function: String, register: RValue)

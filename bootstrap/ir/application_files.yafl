@@ -12,9 +12,11 @@
 # (bootstrap/ast/source_files.yafl). One that needs nothing but a file's own
 # entities takes its application, and the driver runs it over the files with
 # eachFile. One that reads anything of the rest of the program (a callee's
-# body, an object's fields) takes the files and returns them: it builds the
-# program view it reads with programApplication, and puts what it made in the
-# file it belongs to.
+# body, an object's fields) or reports something takes the files and returns
+# them: it builds what it reads of the program itself, and works file by file,
+# each file seeing the others as they stood when the pass, or its round, began.
+# A pass that needs the whole program at once (sync inference, representation
+# dedup) takes the program view, and the driver runs it with onProgram.
 namespace Bootstrap::Ir::ApplicationFiles
 
 import System
@@ -58,68 +60,42 @@ fun eachFileReporting<R>(files: List<ApplicationFile>,
   ret (files = map(done, (one: (file: ApplicationFile, report: R)) => one.file),
       reports = map(done, (one: (file: ApplicationFile, report: R)) => one.report))
 
-# Each function of each file through `work`, keeping its name and place.
+# Each file with its counterpart in `extras`, one per file in file order,
+# through `work`, the files on tasks of their own: the results in file order.
+fun eachFileWith<X, R>(files: List<ApplicationFile>, extras: List<X>, work: (:ApplicationFile, :X): R): List<R>
+  ret zipMap(files, extras, (file: ApplicationFile, extra: X) => (file = file, extra = extra))
+      |> (pairs) => powerMap(pairs, (pair: (file: ApplicationFile, extra: X)) => work(pair.file, pair.extra))
+
+# What `scan` finds in each file's application, the files on tasks of their
+# own, in file order: for work that reads the files and makes nothing.
+fun scanEachFile<R>(files: List<ApplicationFile>, scan: (:Application): R): List<R>
+  ret powerMap(files, (file: ApplicationFile) => scan(file.application))
+
+# Each function of each file through `work`, on a task of its own, keeping its
+# name and place.
 fun eachFunction(files: List<ApplicationFile>, work: (:Function): Function): List<ApplicationFile>
-  ret eachFile(files, (application) => appWithFunctions(application, map(appFunctions(application), work)))
+  ret eachFile(files, (application) => appWithFunctions(application, powerMap(appFunctions(application), work)))
 
-# The files through `work`, a pass that reads the rest of the program and
-# makes nothing new: it works on the program view, and each entity it kept
-# goes back to its file.
+# The files through `work`, a pass that needs the whole program at once: it
+# works on the program view. Each entity still there after it keeps its file
+# and place, with its new value; one that is gone leaves its file; and one the
+# pass made is the program's own.
 fun onProgram(files: List<ApplicationFile>, work: (:Application): Application): List<ApplicationFile>
-  ret withProgram(files, work(programApplication(files)), Dict())
+  let before = programApplication(files)
+  let after = work(before)
 
-# The files after a pass that worked on the program view: each entity still in
-# `program` keeps its file, with its new value, and one gone from `program`
-# leaves its file. An entity the pass made goes to the file `homes` places it
-# in (fileOfFunctions: a function's statics and state machine go to its file),
-# and one it does not place to the program's own: what belongs to no one file,
-# such as a literal named by its value. Each file takes the program view's
-# order, so a pass that puts the program in order (trim sorts it by name) puts
-# every file in that order.
-fun withProgram(files: List<ApplicationFile>, program: Application, homes: Dict<String, Int>): List<ApplicationFile>
-  fun placed(fileOf: Dict<String, Int>, one: (position: Int, file: ApplicationFile)): Dict<String, Int>
-    let own = one.file.application
-    ret concat(map(appFunctions(own), (function) => function.name), map(appObjects(own), (entity) => entity.name))
-        |> (names) => concat(names, map(appGlobals(own), (entity) => entity.name))
-        |> (names) => fold(names, fileOf, (placedSoFar, entityName) => put(placedSoFar, entityName, one.position))
+  fun kept(application: Application): Application
+    ret appOf(flatMap(appFunctions(application), (function) => listOfSome(appFunction(after, function.name))),
+        flatMap(appObjects(application), (object) => listOfSome(appObject(after, object.name))),
+        flatMap(appGlobals(application), (global) => listOfSome(appGlobal(after, global.name))))
 
-  let fileOf = fold(_positioned(files), homes, placed)
-  let programPosition = _programPosition(files)
-  let functions = _byFile(appFunctions(program), (function: Function) => function.name, fileOf, programPosition)
-  let objects = _byFile(appObjects(program), (entity: Object) => entity.name, fileOf, programPosition)
-  let globals = _byFile(appGlobals(program), (entity: Global) => entity.name, fileOf, programPosition)
-  ret powerMap(_positioned(files), (one) => with one.file(application = appOf(get(functions, one.position) ?? List(),
-      get(objects, one.position) ?? List(), get(globals, one.position) ?? List())))
+  ret addedToProgram(eachFile(files, kept),
+      filter(appFunctions(after), (function) => !contains(before.functions, function.name)),
+      filter(appObjects(after), (object) => !contains(before.objects, object.name)),
+      filter(appGlobals(after), (global) => !contains(before.globals, global.name)))
 
-# `entities` split by the position `fileOf` gives each, or else `programPosition`,
-# in their order.
-fun _byFile<T>(entities: List<T>, nameOf: (:T): String, fileOf: Dict<String, Int>,
-    programPosition: Int): Dict<Int, List<T>>
-  fun added(byFile: Dict<Int, List<T>>, entity: T): Dict<Int, List<T>>
-    let position = get(fileOf, nameOf(entity)) ?? programPosition
-    ret put(byFile, position, append(get(byFile, position) ?? List<T>(), entity))
-
-  ret fold(entities, Dict<Int, List<T>>(), added)
-
-# Each file with its position in the list.
-fun _positioned(files: List<ApplicationFile>): List<(position: Int, file: ApplicationFile)>
-  ret fold(files, (placed = List<(position: Int, file: ApplicationFile)>(), next = 0),
-      (soFar, file) => (placed = append(soFar.placed, (position = soFar.next, file = file)), next = soFar.next + 1))
-      .placed
-
-# Each function's name, mapped to the position of the file that holds it: the
-# home of what a pass makes from that function.
-fun fileOfFunctions(files: List<ApplicationFile>): Dict<String, Int>
-  ret fold(_positioned(files), Dict<String, Int>(),
-      (homes, one) => fold(appFunctions(one.file.application), homes,
-          (fileOfName, function) => put(fileOfName, function.name, one.position)))
-
-# The position of the program's own file, which comes last.
-fun _programPosition(files: List<ApplicationFile>): Int
-  ret fold(files, 0, (counted, _file: ApplicationFile) => counted + 1) - 1
-
-# The files with entities added to the program's own file, after its own: one
-# whose name the file already holds keeps the file's entry.
+# The files with entities added to the program's own file, the last, after its
+# own: one whose name the file already holds keeps the file's entry.
 fun addedToProgram(files: List<ApplicationFile>, functions: List<Function>, objects: List<Object>,
     globals: List<Global>): List<ApplicationFile>
   fun added(application: Application): Application
@@ -132,6 +108,4 @@ fun addedToProgram(files: List<ApplicationFile>, functions: List<Function>, obje
             (withAdded, global) => contains(withAdded.globals, global.name) ? withAdded
                 : appPutGlobal(withAdded, global))
 
-  let program = _programPosition(files)
-  ret map(_positioned(files),
-      (one) => one.position == program ? with one.file(application = added(one.file.application)) : one.file)
+  ret concat(dropLastOne(files), eachFile(takeLastOne(files), added))

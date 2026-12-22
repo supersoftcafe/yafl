@@ -4,7 +4,7 @@ import dataclasses
 
 import lowering.literal_discovery as ld
 import lowering.trim
-from codegen.application_files import (ApplicationFile, added_to_program, each_file_reporting, on_program,
+from codegen.application_files import (ApplicationFile, added_to_program, each_file, each_file_reporting, on_program,
                                        program_application)
 from codegen.gen import Application
 from codegen.typedecl import DataPointer
@@ -256,7 +256,8 @@ def convert_static_objects_pass(files: list[ApplicationFile]) -> list[Applicatio
     initialiser is now a constant → inline single-use globals → trim."""
     files = promote_static_objects(files)
     files = ld.settle_globals(files)
-    return on_program(files, lambda app: lowering.trim.removed_unused_stuff(inline_single_use_globals(app)))
+    files = on_program(files, inline_single_use_globals)
+    return lowering.trim.removed_unused_stuff(files)
 
 
 def _resolved_constants(val: RValue, machine: "ld.Machine", emitter: "ld.Emitter") -> RValue:
@@ -272,20 +273,18 @@ def _resolved_constants(val: RValue, machine: "ld.Machine", emitter: "ld.Emitter
     raise ld.Stop(ld.OPAQUE)
 
 
-def resolve_flat_struct_global_inits(app: Application) -> Application:
+def resolve_flat_struct_global_inits(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """Resolve GlobalVariable refs in flat-struct global inits to their constants."""
-    machine = ld.Machine(app)
-    updated: dict[str, Global] = {}
-    for name, g in app.globals.items():
-        if g.object_name is not None or g.lazy_init_function or not isinstance(g.init, NewStruct):
-            continue
-        emitter = ld.Emitter(machine, [0], {}, ld.static_name_start(_PROMOTED_PREFIX, name))
+    machine = ld.Machine(program_application(files))
+
+    def resolved(global_: Global) -> Global:
+        if global_.object_name is not None or global_.lazy_init_function or not isinstance(global_.init, NewStruct):
+            return global_
+        emitter = ld.Emitter(machine, [0], {}, ld.static_name_start(_PROMOTED_PREFIX, global_.name))
         try:
-            resolved = _resolved_constants(g.init, machine, emitter)
+            return dataclasses.replace(global_, init=_resolved_constants(global_.init, machine, emitter))
         except ld.Stop:
-            continue
-        if resolved != g.init:
-            updated[name] = dataclasses.replace(g, init=resolved)
-    if not updated:
-        return app
-    return dataclasses.replace(app, globals={name: updated.get(name, g) for name, g in app.globals.items()})
+            return global_
+
+    return each_file(files, lambda application: dataclasses.replace(
+        application, globals={name: resolved(global_) for name, global_ in application.globals.items()}))

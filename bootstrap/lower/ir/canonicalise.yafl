@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -19,7 +20,7 @@ import Bootstrap::Ir::TypeDecl
 # Field names every object keeps.
 let _keptFieldNames = add(add(Set<String>(), "type"), "array")
 
-fun canonicalise(app: Application, profile: Bool): Application
+fun canonicalise(files: List<ApplicationFile>, profile: Bool): List<ApplicationFile>
   # Each generated object's field names, renamed to their positions.
   fun fieldRenames(objects: List<Object>): Dict<String, Dict<String, String>>
     ret fold(objects, Dict<String, Dict<String, String>>(), (renames, object) => match(object)
@@ -78,9 +79,11 @@ fun canonicalise(app: Application, profile: Bool): Application
       () => param
 
   if profile
-    ret app
-  let renames = fieldRenames(appObjects(app))
-  ret appOf(powerMap(appFunctions(app),
-      (function) => functionReplaceParams(function, (param) => access(renames, param))),
-      map(appObjects(app), (object) => renamedObject(renames, object)),
-      map(appGlobals(app), (global) => renamedGlobal(renames, global)))
+    ret files
+  # Every file's objects: a file reads any file's.
+  let renames = fieldRenames(flatMap(files, (file) => appObjects(file.application)))
+  ret eachFile(files,
+      (application) => appOf(powerMap(appFunctions(application),
+          (function) => functionReplaceParams(function, (param) => access(renames, param))),
+          map(appObjects(application), (object) => renamedObject(renames, object)),
+          map(appGlobals(application), (global) => renamedGlobal(renames, global))))

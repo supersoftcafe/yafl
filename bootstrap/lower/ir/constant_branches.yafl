@@ -60,10 +60,9 @@ fun resolveConstantBranches(files: List<ApplicationFile>): (files: List<Applicat
 
   # One file's functions with their branches decided, and whether any was.
   fun resolved(own: Application): (application: Application, report: Bool)
-    let out = fold(appFunctions(own), (functions = List<Function>(), decided = false),
-        (soFar, function) => resolveFunction(function)
-            |> (one) => (functions = append(soFar.functions, one.function), decided = soFar.decided || one.decided))
-    ret out.decided ? (application = appWithFunctions(own, out.functions), report = true)
+    let functions = powerMap(appFunctions(own), resolveFunction)
+    ret any(functions, (one) => one.decided)
+        ? (application = appWithFunctions(own, map(functions, (one) => one.function)), report = true)
         : (application = own, report = false)
 
   let out = eachFileReporting(files, resolved)

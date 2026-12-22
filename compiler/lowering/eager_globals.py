@@ -37,12 +37,12 @@ import dataclasses
 
 import langtools
 from codegen import references
-from codegen.application_files import ApplicationFile, added_to_program, program_application, with_program
+from codegen.application_files import ApplicationFile, added_to_program, each_function, program_application
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Call, Move, Return
+from codegen.ops import Call, Move, Operation, Return
 from codegen.param import GlobalFunction, GlobalVariable, NewStruct, ObjectField, StackVariable
-from codegen.typedecl import DataPointer, Struct
+from codegen.typedecl import DataPointer, Struct, Type
 
 START = "__start__"
 _FETCH_PREFIX = "lazy_fetch$"
@@ -132,46 +132,49 @@ def make_globals_eager(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """Every eager global read as a plain load of its stub's value, and forced
     in order by `__start__`, which the program's own file holds, before
     `main`. Which globals are eager depends on every file's reads."""
-    app = program_application(files)
-    order = _eager_order(app)
+    program = program_application(files)
+    order = _eager_order(program)
     if not order:
         return files
     eager = set(order)
 
-    # Reads of an eager global: a plain load of the stub's value.
-    functions: dict[str, Function] = {}
-    for name, fn in app.functions.items():
-        if any(_is_fetch_of(op, eager) for op in fn.ops):
-            ops = tuple(
-                Move(op.register, ObjectField(app.functions[op.function.name].result,
-                                              op.function.object,
-                                              app.globals[op.function.object.name].object_name,
-                                              "value", None))
-                if _is_fetch_of(op, eager) else op
-                for op in fn.ops)
-            fn = dataclasses.replace(fn, ops=ops)
-        functions[name] = fn
+    def loaded(op: Operation) -> Operation:
+        """The read of an eager global: a plain load of the stub's value."""
+        if not _is_fetch_of(op, eager):
+            return op
+        stub = op.function.object
+        return Move(op.register, ObjectField(program.functions[op.function.name].result, stub,
+                                             program.globals[stub.name].object_name, "value", None))
 
-    # `__start__`: force each eager global in order, then `main`.
-    entry = functions["__entrypoint__"]
-    main_call = entry.ops[0]
+    entry_point = program.functions["__entrypoint__"]
+    main_call = entry_point.ops[0]
     assert isinstance(main_call, Call) and isinstance(main_call.function, GlobalFunction)
-    main = functions[main_call.function.name]
 
-    forced: list[tuple[str, object]] = []
-    ops: list = []
-    for i, g in enumerate(order):
-        fetch = GlobalFunction(
-            "lazy_fetch$" + app.globals[g].object_name[len(_STUB_PREFIX):],
-            GlobalVariable(DataPointer(), g))
-        ty = functions[fetch.name].result
-        var = StackVariable(ty, f"$init{i}")
-        forced.append((var.name, ty))
-        ops.append(Call(fetch, NewStruct(()), var, impure=True))
+    def rewritten(function: Function) -> Function:
+        # The entry point calls `__start__` in main's place.
+        if function.name == entry_point.name:
+            return dataclasses.replace(function, ops=(
+                dataclasses.replace(main_call, function=GlobalFunction(START)),) + function.ops[1:])
+        return dataclasses.replace(function, ops=tuple(loaded(op) for op in function.ops))
+
+    start = _start_function(program, order, program.functions[main_call.function.name])
+    return added_to_program(each_function(files, rewritten), functions=[start])
+
+
+def _start_function(program: Application, order: list[str], main: Function) -> Function:
+    """`__start__`: force each eager global in order, then `main`."""
+    forced: list[tuple[str, Type]] = []
+    ops: list[Operation] = []
+    for index, stub in enumerate(order):
+        fetch = GlobalFunction(_FETCH_PREFIX + program.globals[stub].object_name[len(_STUB_PREFIX):],
+                               GlobalVariable(DataPointer(), stub))
+        value = StackVariable(program.functions[fetch.name].result, f"$init{index}")
+        forced.append((value.name, value.type))
+        ops.append(Call(fetch, NewStruct(()), value, impure=True))
     result = StackVariable(main.result, "$result")
     ops.append(Call(GlobalFunction(main.name), NewStruct(()), result))
     ops.append(Return(result))
-    start = Function(
+    return Function(
         name=START,
         params=Struct((("this", DataPointer()),)),
         result=main.result,
@@ -179,6 +182,3 @@ def make_globals_eager(files: list[ApplicationFile]) -> list[ApplicationFile]:
         ops=tuple(ops),
         comment="initialise eager globals, then main",
     )
-    functions["__entrypoint__"] = dataclasses.replace(
-        entry, ops=(dataclasses.replace(main_call, function=GlobalFunction(START)),) + entry.ops[1:])
-    return added_to_program(with_program(files, dataclasses.replace(app, functions=functions)), functions=[start])

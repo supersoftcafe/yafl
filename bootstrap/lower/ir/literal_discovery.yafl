@@ -1322,16 +1322,6 @@ class [final] _EmittedItems(emitter: Emitter, items: List<RValue>)
 fun newEmitter(knownStatics: Dict<Int, String>, counter: Int, prefix: String): Emitter
   ret Emitter(Set(), knownStatics, Dict(), counter, List(), prefix, None)
 
-# `homes` with the position of the file each static `emitter` made belongs to:
-# its owner's. A literal, named by its value, belongs to no one file and is left
-# to the program's own (withProgram), as is everything when the owner is in no
-# file.
-fun emitterHomes(emitter: Emitter, ownerFile: Int|None, homes: Dict<String, Int>): Dict<String, Int>
-  ret match(ownerFile)
-    (owner: Int) => filter(emitter.globals, (global) => !contains(emitter.literals, global.name))
-        |> (statics) => fold(statics, homes, (placed, global) => put(placed, global.name, owner))
-    () => homes
-
 fun _structFields(valueType: CType): List<StructMember>|None
   ret match(valueType)
     (struct: StructType) => struct.fields
@@ -1575,12 +1565,14 @@ fun [tail] _itemOps(items: List<RValue>, register: RValue, className: String, fi
 
 # ── stage 1: a literal and a call make a new literal ────────────────────────
 
-# One pass over the program view's functions. looped: whether a loop of a
-# function's own code was run, so that another round may find more. fileOf:
-# each function's file's position; homes: where each static the pass made
-# belongs.
-class [final] _Pass(app: Application, state: RunState, looped: Bool, fileOf: Dict<String, Int>,
-    homes: Dict<String, Int>)
+# One pass over one file's functions (Python's _Stage1), against the program
+# view as the round began: what the file folds it sees as it goes, what another
+# file folds only in the next round. looped: whether a loop of a function's own
+# code was run, so that another round may find more. made: the globals its runs
+# made, and the program's statics whose empty fields they filled, in order: the
+# last of a name stands. literals: the names of those that are literals, named
+# by their values.
+class [final] _Pass(app: Application, state: RunState, looped: Bool, made: List<Global>, literals: Set<String>)
 class [final] _Candidate(callee: Function, arguments: List<Value>)
 
 # Machinery whose calls are never candidates.
@@ -1589,24 +1581,61 @@ fun skipped(name: String): Bool
 
 # Stage 1: each call whose arguments are literals is run, and its value written
 # back as constructions — a literal for the next call to consume; and whether
-# a loop of a function's own code was run, so that another round may find
-# more. A run of more than `budget` operations stops, and its call stays. A
-# run may call into any file, so it reads the whole program.
-fun foldLiteralCalls(files: List<ApplicationFile>, budget: Int): (files: List<ApplicationFile>, looped: Bool)
-  let app = programApplication(files)
-  let names = map(appFunctions(app), (function) => function.name)
-  let out = fold(names,
-      _Pass(app, with emptyState(budget = budget), false, fileOfFunctions(files), Dict()),
-      (pass, name) => skipped(name) ? pass : _foldFunction(pass, name))
-  ret (files = withProgram(files, out.app, out.homes), looped = out.looped)
+# another round may find more, a loop of a function's own code having been
+# run. A run of more than `budget` operations stops, and its call stays.
+#
+# Each file folds its own functions on a task of its own, against the program
+# as the round began (a run may call into any file). Two files may each have
+# filled the same static's empty field, as two appends onto one list global's
+# last node: the earlier file's folds are kept, and the later file's wait for
+# another round, which sees the fill. A static a file's folds made is that
+# file's; a literal, named by its value, belongs to no one file, so it is the
+# program's own.
+fun foldLiteralCalls(files: List<ApplicationFile>, budget: Int): (files: List<ApplicationFile>, again: Bool)
+  let program = programApplication(files)
+  let nothingFolded = _Pass(program, with emptyState(budget = budget), false, List(), Set())
+
+  fun folded(application: Application): _Pass
+    ret fold(application.functionNames, nothingFolded,
+        (pass, name) => skipped(name) ? pass : _foldFunction(pass, name))
+
+  fun isLiteral(pass: _Pass, global: Global): Bool
+    ret contains(pass.literals, global.name)
+
+  # One more file's pass: what it filled, against what the files before it
+  # filled.
+  fun joined(soFar: _Joined, pass: _Pass): _Joined
+    let filled = filter(pass.made, (global) => contains(program.globals, global.name) && !isLiteral(pass, global))
+    ret any(filled, (global) => contains(soFar.fills, global.name))
+        ? with soFar(kept = append(soFar.kept, nothingFolded), again = true)
+        : _Joined(append(soFar.kept, pass),
+            fold(filled, soFar.fills, (fills, global) => put(fills, global.name, global)), soFar.again || pass.looped)
+
+  let passes = fold(scanEachFile(files, folded), _Joined(List(), Dict(), false), joined)
+
+  # The file with its own folds, and every file's fills of its statics.
+  fun withFolds(file: ApplicationFile, pass: _Pass): ApplicationFile
+    let own = file.application
+    let functions = map(appFunctions(own), (function) => appFunctionNamed(pass.app, function.name))
+    let globals = map(appGlobals(own), (global) => get(passes.fills, global.name) ?? global)
+    let statics = filter(pass.made, (global) => !contains(program.globals, global.name) && !isLiteral(pass, global))
+    ret with file(application = appOf(functions, appObjects(own), concat(globals, statics)))
+
+  let literals = flatMap(passes.kept, (pass) => filter(pass.made, (global) => isLiteral(pass, global)))
+  ret (files = addedToProgram(eachFileWith(files, passes.kept, withFolds), List(), List(), literals),
+      again = passes.again)
+
+# The files' passes joined so far, in file order: what each file keeps, the
+# program's statics that the kept passes filled, and whether another round is
+# wanted.
+class [final] _Joined(kept: List<_Pass>, fills: Dict<String, Global>, again: Bool)
 
 # available: the constructions built earlier in the current block — there,
 # and only there, their registers are certain to hold them. varBase: where
 # this round numbers the function's new variables from. counter and prefix:
-# the function's count of statics and the start of their names. home: the
-# function's file, which its statics belong to.
+# the function's count of statics and the start of their names.
 class [final] _FoldAcc(pass: _Pass, ops: Array<Operation>, constants: Constants, vars: List<StructMember>,
-    changed: Bool, available: Set<String>, varBase: Int, counter: Int, prefix: String, home: Int|None)
+    changed: Bool, available: Set<String>, varBase: Int, counter: Int, prefix: String)
 
 # Each run of Phis of one edge (a block with one predecessor left) as the
 # Moves they are. Phis read their sources together, so a run is turned into
@@ -1651,7 +1680,7 @@ fun _foldFunction(pass: _Pass, name: String): _Pass
   # statics, and its new variables, on from the last round's.
   let base = _nextIndex(map(structFieldsOrEmpty(function.stackVariables), (field) => field.name), _variablePrefix)
   let start = _FoldAcc(with pass(state = known.state), Array<Operation>(), known.constants, List(), false,
-      Set<String>(), base, function.staticsMade, staticNameStart(staticPrefix, name), get(pass.fileOf, name))
+      Set<String>(), base, function.staticsMade, staticNameStart(staticPrefix, name))
   let folded = _foldOps(start, function, _jumpsIn(function.operations), 0, "", List())
   let result = folded.acc
   if !result.changed
@@ -1976,8 +2005,8 @@ fun _committed(acc: _FoldAcc, emitter: Emitter, ops: Array<Operation>, constants
   let pass = acc.pass
   let builder = _builderOf(emitter)
   ret with acc(pass = with pass(app = fold(emitter.globals, pass.app, appPutGlobal),
-      state = _applyShapes(pass.state, builder, emitter.statics),
-      homes = emitterHomes(emitter, acc.home, pass.homes)), counter = emitter.counter, ops = ops,
+      state = _applyShapes(pass.state, builder, emitter.statics), made = concat(pass.made, emitter.globals),
+      literals = union(pass.literals, emitter.literals)), counter = emitter.counter, ops = ops,
       constants = constants, vars = concat(acc.vars, builder.vars), changed = true,
       available = fold(builder.objects, acc.available, (names, object) => add(names, object.register)))
 
@@ -2068,34 +2097,36 @@ fun _deadOp(op: Operation, news: Set<String>, read: Set<String>): Bool
 # ── stage 2 helper: a global whose initialiser is a literal ─────────────────
 
 # How many globals are still lazy: computed at run time on first read.
-fun lazyGlobals(app: Application): Int
-  ret fold(appGlobals(app), 0, (n, global) => _isStubName(global.objectName) ? n + 1 : n)
+fun lazyGlobals(files: List<ApplicationFile>): Int
+  ret fold(files, 0,
+      (count, file) => fold(appGlobals(file.application), count,
+          (counted, global) => _isStubName(global.objectName) ? counted + 1 : counted))
 
 # Each lazy global whose initialiser just returns a constant is that constant:
 # every read of it becomes the constant, and its forcing at startup goes, so
-# the global and its initialiser fall away.
+# the global and its initialiser fall away. Each file settles its own globals,
+# against the program, then rewrites its own functions' reads of every file's.
+# A constant that needs literal globals of its own (a computed string) brings
+# them, named by their values, into the program's own file; an object stays
+# for stage 2's statics.
 fun settleGlobals(files: List<ApplicationFile>): List<ApplicationFile>
-  let app = programApplication(files)
-  let names = appGlobals(app)
-      |> (globals) => filter(globals, (global) => _isStubName(global.objectName))
-      |> (globals) => map(globals, (global) => global.name)
-      |> (stubs) => sort(stubs)
-  # A constant that needs literal globals of its own (a computed string)
-  # brings them, named by their values, into the program's own file; an
-  # object stays for stage 2.
-  let out = fold(names, (settled = Dict<String, RValue>(), globals = List<Global>()),
-      (done, name) => match(_settleOne(app, name))
-        (got: Emitted) => (settled = put(done.settled, name, got.param),
-            globals = concat(done.globals, got.emitter.globals))
-        () => done)
-  if isEmpty(out.settled)
+  let program = programApplication(files)
+
+  # One file's settled globals, each with its constant and the emitter that
+  # wrote it, holding the literal globals it reads.
+  fun settledIn(application: Application): List<(name: String, constant: Emitted)>
+    ret appGlobals(application)
+        |> (globals) => filter(globals, (global) => _isStubName(global.objectName))
+        |> (stubs) => flatMap(stubs, (stub: Global) => match(_settleOne(program, stub.name))
+          (constant: Emitted) => listOf((name = stub.name, constant = constant))
+          () => List())
+
+  let found = powerFlatMap(files, (file) => settledIn(file.application))
+  if isEmpty(found)
     ret files
-  ret fold(out.globals, app, appPutGlobal)
-      |> (withGlobals) => fold(appFunctions(withGlobals), withGlobals,
-          (acc, function) => _settleIn(acc, function, out.settled))
-      # The literals belong to no one file: withProgram leaves them to the
-      # program's own.
-      |> (settled) => withProgram(files, settled, Dict())
+  let settled = fold(found, Dict<String, RValue>(), (constants, one) => put(constants, one.name, one.constant.param))
+  ret eachFunction(files, (function) => _settleIn(function, settled))
+      |> (rewritten) => addedToProgram(rewritten, List(), List(), flatMap(found, (one) => one.constant.emitter.globals))
 
 fun _settleOne(app: Application, stub: String): Emitted|None
   ret match(_closureOf(app, stub) ?> (name: String) => appFunction(app, name))
@@ -2141,9 +2172,10 @@ fun _readOf(param: RValue, settled: Dict<String, RValue>): RValue|None
     (:ObjectField(field = *"value", index = :None, pointer = variable: GlobalVariable)) => get(settled, variable.name)
     () => None
 
-fun _settleIn(app: Application, function: Function, settled: Dict<String, RValue>): Application
-  let ops = fold(function.operations, Array<Operation>(), (acc, op) => _settleOp(acc, op, settled))
-  ret appPutFunction(app, with function(operations = ops))
+# A function with each read of a settled global made the constant.
+fun _settleIn(function: Function, settled: Dict<String, RValue>): Function
+  ret with function(operations = fold(function.operations, Array<Operation>(),
+      (ops, op) => _settleOp(ops, op, settled)))
 
 fun _settleOp(ops: Array<Operation>, op: Operation, settled: Dict<String, RValue>): Array<Operation>
   ret match(op)

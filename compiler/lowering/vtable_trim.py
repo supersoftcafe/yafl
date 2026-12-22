@@ -11,33 +11,25 @@ from __future__ import annotations
 
 import dataclasses
 
+from codegen.application_files import ApplicationFile, each_file, scan_each_file
 from codegen.gen import Application
-from codegen.ir import Object
 from codegen.param import VirtualFunction
 
 
-def trim_unused_vtable_slots(app: Application) -> Application:
+def trim_unused_vtable_slots(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """See module docstring."""
-    used: set[str] = set()
-    for fn in app.functions.values():
-        for op in fn.ops:
-            for p in op.all_params():
-                for q in p.flatten():
-                    if isinstance(q, VirtualFunction):
-                        used.add(q.name)
-    for gv in app.globals.values():
-        if gv.init is not None:
-            for q in gv.init.flatten():
-                if isinstance(q, VirtualFunction):
-                    used.add(q.name)
+    def dispatched_in(application: Application) -> set[str]:
+        """The slots a file's virtual calls name."""
+        params = [param for function in application.functions.values() for op in function.ops
+                  for param in op.all_params()]
+        inits = [global_.init for global_ in application.globals.values() if global_.init is not None]
+        return {part.name for value in params + inits for part in value.flatten() if isinstance(part, VirtualFunction)}
 
-    changed = False
-    new_objects: dict[str, Object] = {}
-    for name, obj in app.objects.items():
-        kept = tuple((slot, target) for slot, target in obj.functions if slot in used)
-        if len(kept) != len(obj.functions):
-            changed = True
-            new_objects[name] = dataclasses.replace(obj, functions=kept)
-        else:
-            new_objects[name] = obj
-    return dataclasses.replace(app, objects=new_objects) if changed else app
+    used = set().union(*scan_each_file(files, dispatched_in))
+
+    def trimmed(application: Application) -> Application:
+        return dataclasses.replace(application, objects={
+            name: dataclasses.replace(entity, functions=tuple(slot for slot in entity.functions if slot[0] in used))
+            for name, entity in application.objects.items()})
+
+    return each_file(files, trimmed)

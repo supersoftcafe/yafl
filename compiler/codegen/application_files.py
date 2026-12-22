@@ -11,9 +11,11 @@ An IR pass takes one of two shapes, as the AST lowerings do
 (pyast/source_files.py). One that needs nothing but a file's own entities
 takes its application, and the driver runs it over the files with each_file.
 One that reads anything of the rest of the program (a callee's body, an
-object's fields) takes the files and returns them: it builds the program view
-it reads with program_application, and puts what it made in the file it
-belongs to.
+object's fields) or reports something takes the files and returns them: it
+builds what it reads of the program itself, and works file by file, each file
+seeing the others as they stood when the pass, or its round, began. A pass that
+needs the whole program at once (sync inference, representation dedup) takes
+the program view, and the driver runs it with on_program.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 
 R = TypeVar("R")
+X = TypeVar("X")
 
 PROGRAM_FILE = "$program"
 
@@ -61,6 +64,18 @@ def each_file_reporting(files: list[ApplicationFile], work: Callable[[Applicatio
             [report for _file, (_application, report) in done])
 
 
+def each_file_with(files: list[ApplicationFile], extras: list[X], work: Callable[[ApplicationFile, X], R]) -> list[R]:
+    """Each file with its counterpart in `extras`, one per file in file order,
+    through `work`: the results in file order."""
+    return [work(file, extra) for file, extra in zip(files, extras, strict=True)]
+
+
+def scan_each_file(files: list[ApplicationFile], scan: Callable[[Application], R]) -> list[R]:
+    """What `scan` finds in each file's application, in file order: for work
+    that reads the files and makes nothing."""
+    return [scan(file.application) for file in files]
+
+
 def each_function(files: list[ApplicationFile], work: Callable[[Function], Function]) -> list[ApplicationFile]:
     """Each function of each file through `work`, keeping its name and place."""
     return each_file(files, lambda application: dataclasses.replace(
@@ -68,49 +83,24 @@ def each_function(files: list[ApplicationFile], work: Callable[[Function], Funct
 
 
 def on_program(files: list[ApplicationFile], work: Callable[[Application], Application]) -> list[ApplicationFile]:
-    """The files through `work`, a pass that reads the rest of the program and
-    makes nothing new: it works on the program view, and each entity it kept
-    goes back to its file."""
-    return with_program(files, work(program_application(files)))
+    """The files through `work`, a pass that needs the whole program at once:
+    it works on the program view. Each entity still there after it keeps its
+    file and place, with its new value; one that is gone leaves its file; and
+    one the pass made is the program's own."""
+    before = program_application(files)
+    after = work(before)
 
+    def kept(application: Application) -> Application:
+        return Application(
+            functions={name: after.functions[name] for name in application.functions if name in after.functions},
+            objects={name: after.objects[name] for name in application.objects if name in after.objects},
+            globals={name: after.globals[name] for name in application.globals if name in after.globals})
 
-def with_program(files: list[ApplicationFile], program: Application,
-                 homes: dict[str, int] | None = None) -> list[ApplicationFile]:
-    """The files after a pass that worked on the program view: each entity
-    still in `program` keeps its file, with its new value, and one gone from
-    `program` leaves its file. An entity the pass made goes to the file
-    `homes` places it in (file_of_functions: a function's statics and state
-    machine go to its file), and one it does not place to the program's own:
-    what belongs to no one file, such as a literal named by its value. Each
-    file takes the program view's order, so a pass that puts the program in
-    order (trim sorts it by name) puts every file in that order."""
-    origin = {name: position for position, file in enumerate(files)
-              for kind in (file.application.functions, file.application.objects, file.application.globals)
-              for name in kind}
-    file_of = {**(homes or {}), **origin}
-    program_position = len(files) - 1
-    functions = _by_file(program.functions, file_of, program_position)
-    objects = _by_file(program.objects, file_of, program_position)
-    globals_ = _by_file(program.globals, file_of, program_position)
-    return [dataclasses.replace(file, application=Application(
-        functions=functions.get(position, {}), objects=objects.get(position, {}),
-        globals=globals_.get(position, {})))
-        for position, file in enumerate(files)]
-
-
-def _by_file(entities: dict, file_of: dict[str, int], program_position: int) -> dict[int, dict]:
-    """`entities` split by the position `file_of` gives each, or else
-    `program_position`, in their order."""
-    by_file: dict[int, dict] = {}
-    for name, entity in entities.items():
-        by_file.setdefault(file_of.get(name, program_position), {})[name] = entity
-    return by_file
-
-
-def file_of_functions(files: list[ApplicationFile]) -> dict[str, int]:
-    """Each function's name, mapped to the position of the file that holds
-    it: the home of what a pass makes from that function."""
-    return {name: position for position, file in enumerate(files) for name in file.application.functions}
+    return added_to_program(
+        each_file(files, kept),
+        functions=[function for name, function in after.functions.items() if name not in before.functions],
+        objects=[entity for name, entity in after.objects.items() if name not in before.objects],
+        globals=[entity for name, entity in after.globals.items() if name not in before.globals])
 
 
 def added_to_program(files: list[ApplicationFile], functions: list[Function] = (),

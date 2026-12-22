@@ -265,9 +265,9 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
     # any IR-level transformations. Catches generator bugs at the source.
     __validated(built)
 
-    built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+    built = lowering.trim.removed_unused_stuff(built)
     built = lowering.eager_globals.make_globals_eager(built)
-    built = application_files.on_program(built, lowering.globalfuncs.discover_global_function_calls)
+    built = lowering.globalfuncs.discover_global_function_calls(built)
 
     # Inlining (skipped at -O0/-O1): -O2 inlines small functions only; -O3 also
     # inlines `[inline(always)]` functions regardless of size, recursively (to a
@@ -278,23 +278,18 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
     # sub-threshold/bare-[inline] inlining is structurally load-bearing at all
     # levels, and those functions exist in no binary today at any -O level.)
     if optimization_level > 0:
-        built = application_files.on_program(built, lowering.vtable_trim.trim_unused_vtable_slots)
+        built = lowering.vtable_trim.trim_unused_vtable_slots(built)
         if optimization_level >= 2 and not profile:
             inline_always = optimization_level >= 3
-
-            def inlined(application: Application, inline_round: int) -> Application:
+            previous_shape: tuple | None = None
+            for inline_round in range(16):  # bounded; converges as inlined-away functions are trimmed
                 # Resolve indirect fun_t calls to their known targets first —
                 # a direct call is what makes the closure inlinable (the array
                 # fill loop's init call is the motivating case).
-                found = lowering.globalfuncs.discover_global_function_calls(application)
-                small = lowering.inlining.inline_small_functions(found, inline_always, inline_round,
+                built = lowering.globalfuncs.discover_global_function_calls(built)
+                built = lowering.inlining.inline_small_functions(built, inline_always, inline_round,
                                                                  optimiser.threshold)
-                return lowering.trim.removed_unused_stuff(small)
-
-            previous_shape: tuple | None = None
-            for inline_round in range(16):  # bounded; converges as inlined-away functions are trimmed
-                built = application_files.on_program(
-                    built, lambda application: inlined(application, inline_round))
+                built = lowering.trim.removed_unused_stuff(built)
                 shape = __shape(built)
                 if shape == previous_shape:
                     break
@@ -311,7 +306,7 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
         # After inlining, trait-object `this` variables often become dead; removing them
         # lets trim cascade and eliminate entire vtables and trait implementations.
         built = application_files.each_file(built, lowering.deadstores.eliminate_dead_stores)
-        built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+        built = lowering.trim.removed_unused_stuff(built)
 
         # Literal discovery (#159), stage 1: a call whose arguments are
         # literals is run and becomes the constructions of its value — after
@@ -328,27 +323,26 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
         # reads it (#169), so both stages run again while globals settle
         # (bounded).
         for _ in range(_LITERAL_PASS_LIMIT):
-            lazy = lowering.literal_discovery.lazy_globals(application_files.program_application(built))
+            lazy = lowering.literal_discovery.lazy_globals(built)
             if optimiser.literal_discovery:
                 for _ in range(_LITERAL_ROUND_LIMIT):
-                    built, looped = lowering.literal_discovery.fold_literal_calls(built, optimiser.step_budget)
-                    built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+                    built, again = lowering.literal_discovery.fold_literal_calls(built, optimiser.step_budget)
+                    built = lowering.trim.removed_unused_stuff(built)
                     built, decided = lowering.constant_branches.resolve_constant_branches(built)
-                    if not decided and not looped:
+                    if not decided and not again:
                         break
             for _ in range(_STATIC_ROUND_LIMIT):
                 built = lowering.staticinit.convert_static_objects_pass(built)
-            if (not optimiser.literal_discovery
-                    or lowering.literal_discovery.lazy_globals(application_files.program_application(built)) >= lazy):
+            if not optimiser.literal_discovery or lowering.literal_discovery.lazy_globals(built) >= lazy:
                 break
 
         # Dead store elimination again: static-init may expose additional dead stores.
         built = application_files.each_file(built, lowering.deadstores.eliminate_dead_stores)
-        built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+        built = lowering.trim.removed_unused_stuff(built)
 
     # Resolve GlobalVariable refs in flat-struct global inits to Integer/String constants so that
     # lowered simple-class globals (e.g. Config(13)) become valid C static initialisers.
-    built = application_files.on_program(built, lowering.staticinit.resolve_flat_struct_global_inits)
+    built = lowering.staticinit.resolve_flat_struct_global_inits(built)
 
     # Global lazy initialisation now flows through the per-IR-type
     # lazy-thunk framework: `lower_lazy_lets` auto-promotes every
@@ -382,7 +376,7 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
             built = application_files.each_file(built, lowering.branch_threading.thread_branches)
             built = application_files.each_file(built, lowering.copy_propagation.propagate_copies)
             built = application_files.each_file(built, lowering.struct_folding.fold_struct_reads)
-            built = application_files.on_program(built, lowering.discriminator_folding.resolve_known_discriminators)
+            built = lowering.discriminator_folding.resolve_known_discriminators(built)
             built = application_files.each_file(built, lowering.known_tags.resolve_known_tags)
             built = application_files.each_file(built, lowering.string_concat.flatten_string_appends)
             built = application_files.each_file(built, lowering.deadstores.eliminate_dead_stores)
@@ -417,14 +411,14 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
     # disappear. Lives on the non-SSA side (conditional construction paths
     # multi-write the field locals).
     if optimization_level >= 1:
-        built = application_files.on_program(built, lowering.stack_promotion.promote_to_stack)
+        built = lowering.stack_promotion.promote_to_stack(built)
     built = lowering.async_lower.lower_async(built)
-    built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+    built = lowering.trim.removed_unused_stuff(built)
     # Reads of a [pinnable] object follow relocation first: it is immutable
     # except inside a late pin, so a pointer taken before a relocation would
     # see the pre-write copy. Last, so every ObjectField the pipeline can
     # produce is already in place.
-    built = application_files.on_program(built, lowering.pinnable_reads.resolve_pinnable_reads)
+    built = lowering.pinnable_reads.resolve_pinnable_reads(built)
     # Barrier elision, last of all: a store into an object that no safe point
     # has been able to reach since its own allocation owes neither SATB shading
     # nor a relocation resolve. It runs here because async lowering is what
@@ -438,8 +432,7 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
         built, lambda application: lowering.fast_stores.mark_fast_stores(application, add=optimization_level >= 1))
     # Positional object field names, then the one per-function cleanup chain
     # (emission no longer runs it), so the merge below finds more equal code.
-    built = application_files.on_program(
-        built, lambda application: lowering.canonicalise.canonicalise(application, profile))
+    built = lowering.canonicalise.canonicalise(built, profile)
     built = application_files.each_file(built, lowering.cleanup.clean_functions)
     # Merge entities with identical representation (one instantiation's code
     # under another's names). Last, so every function was optimised alone.

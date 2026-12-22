@@ -1,47 +1,135 @@
-# bootstrap/trim.yafl — dead-code elimination over the IR, ported from
-# lowering/trim.py: drop functions/objects/globals not reachable from
-# __entrypoint__, via the reference model (ir/references.yafl), worklist to a
-# fixpoint; the survivors rebuild in SORTED name order, exactly like Python's
-# `sorted(to_app.*)` — C emission order depends on it). The same model
-# answers which functions are recursive and which have their address taken.
+# bootstrap/lower/ir/trim.yafl — dead-code elimination over the IR, ported from
+# lowering/trim.py, run between lowering passes: what the entry point does not
+# reach goes. The reference model it walks (ir/references.yafl) answers two
+# more questions here, which functions are recursive and which have their
+# address taken.
 namespace Bootstrap::Lower::Ir::Trim
 
 import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::References
 import Bootstrap::StdlibCandidates
 
+let _entryPoint = "__entrypoint__"
 
-# ── the worklist fixpoint ────────────────────────────────────────────────────
 
-# What `scanSets` references, added to what is kept, until a round finds
-# nothing new; then the kept entities, in sorted name order (Python
-# `sorted(...)`): the deterministic emission order the C contract pins.
-fun [tail] _removedUnusedStuff(app: Application, scanSets: References, toApp: References): Application
-  let fromGlobals = fold(sort(scanSets.globals), noReferences, (acc, name) => match(appGlobal(app, name))
-    (global: Global) => union(acc, globalReferences(global))
-    () => acc)
-  let fromObjects = fold(sort(scanSets.objects), fromGlobals, (acc, name) => match(appObject(app, name))
-    (object: Object) => union(acc, objectReferences(object))
-    () => acc)
-  let fromFunctions = fold(sort(scanSets.functions), fromObjects, (acc, name) => match(appFunction(app, name))
-    (function: Function) => union(acc, functionReferences(function))
-    () => acc)
-  let seenSets = union(scanSets, fromFunctions)
-  let newScanSets = difference(seenSets, toApp)
-  if !isEmpty(newScanSets)
-    ret _removedUnusedStuff(app, newScanSets, union(seenSets, toApp))
-  ret appOf(fold(sort(toApp.functions), List<Function>(), (kept, name) => appendSome(kept, appFunction(app, name))),
-      fold(sort(toApp.objects), List<Object>(), (kept, name) => appendSome(kept, appObject(app, name))),
-      fold(sort(toApp.globals), List<Global>(), (kept, name) => appendSome(kept, appGlobal(app, name))))
+# ── dead code ────────────────────────────────────────────────────────────────
 
-fun removedUnusedStuff(app: Application): Application
-  ret _removedUnusedStuff(app, References(Set(), Set(), add(Set<String>(), "__entrypoint__")), noReferences)
+# One file in the walk from the entry point, and its position. reached: what
+# the walk has reached in it. arriving: the names in it that the files met last
+# round, not followed yet. leaving: the names in other files that it met this
+# round, by the position of the file that holds them.
+class [final] _FileWalk(position: Int, file: ApplicationFile, reached: References, arriving: References,
+    leaving: Dict<Int, References>)
+
+# The files without what the entry point does not reach, each file's entities
+# in name order (Python's `sorted`): the emission order the C contract pins.
+#
+# The walk goes in rounds. In each, every file follows the names in it that the
+# files met last round to all they reach within the file, and leaves the names
+# it meets in other files to those files, for the next round, the files on
+# tasks of their own. It is over when no name arrives anywhere.
+fun removedUnusedStuff(files: List<ApplicationFile>): List<ApplicationFile>
+  # A file at the start of the walk: the entry point has arrived in its own.
+  fun starting(file: ApplicationFile, position: Int): _FileWalk
+    let arriving = appHasFunction(file.application, _entryPoint)
+        ? with noReferences(functions = add(Set<String>(), _entryPoint))
+        : noReferences
+    ret _FileWalk(position, file, noReferences, arriving, Dict())
+
+  # The names of a file's entities, with its position, added.
+  fun held(fileOf: Dict<String, Int>, walk: _FileWalk): Dict<String, Int>
+    fun placed(known: Dict<String, Int>, name: String): Dict<String, Int>
+      ret put(known, name, walk.position)
+
+    let application = walk.file.application
+    ret fold(application.functionNames, fileOf, placed)
+        |> (withFunctions) => fold(application.objectNames, withFunctions, placed)
+        |> (withObjects) => fold(application.globalNames, withObjects, placed)
+
+  let walks = fold(files, (walks = List<_FileWalk>(), position = 0),
+      (soFar, file) => (walks = append(soFar.walks, starting(file, soFar.position)),
+          position = soFar.position + 1)).walks
+  # Each entity's name, with the position of the file that holds it. A
+  # function and an object may share one (a lambda and its closure class), but
+  # only within one file.
+  let fileOf = fold(walks, Dict<String, Int>(), held)
+  ret powerMap(_walked(walks, fileOf), _reachedOnly)
+
+fun [tail] _walked(walks: List<_FileWalk>, fileOf: Dict<String, Int>): List<_FileWalk>
+  if all(walks, (walk) => isEmpty(walk.arriving))
+    ret walks
+  let followed = powerMap(walks, (walk) => _followed(walk, fileOf))
+  ret _walked(powerMap(followed, (walk) => _withArrivals(walk, followed)), fileOf)
+
+# `walk` once its arriving names are followed to all they reach within the
+# file.
+fun _followed(walk: _FileWalk, fileOf: Dict<String, Int>): _FileWalk
+  let application = walk.file.application
+
+  fun metBy(names: References): References
+    ret fold(names.globals, noReferences, (met, name) => match(appGlobal(application, name))
+          (global: Global) => union(met, globalReferences(global))
+          () => met)
+        |> (fromGlobals) => fold(names.objects, fromGlobals, (met, name) => match(appObject(application, name))
+          (object: Object) => union(met, objectReferences(object))
+          () => met)
+        |> (fromObjects) => fold(names.functions, fromObjects, (met, name) => match(appFunction(application, name))
+          (function: Function) => union(met, functionReferences(function))
+          () => met)
+
+  # Those of `names` that the file holds.
+  fun held(names: References): References
+    ret References(filter(names.globals, (name) => contains(application.globals, name)),
+        filter(names.objects, (name) => contains(application.objects, name)),
+        filter(names.functions, (name) => contains(application.functions, name)))
+
+  fun [tail] follow(following: References, reached: References, leaving: References): _FileWalk
+    if isEmpty(following)
+      ret with walk(reached = reached, arriving = noReferences, leaving = _byFile(leaving, fileOf))
+    let reachedNow = union(reached, following)
+    let met = metBy(following)
+    let heldHere = held(met)
+    ret follow(difference(heldHere, reachedNow), reachedNow, union(leaving, difference(met, heldHere)))
+
+  ret follow(walk.arriving, walk.reached, noReferences)
+
+# `names` split by the position of the file that holds each. Unreachable for a
+# name no file holds: Python raises KeyError.
+fun _byFile(names: References, fileOf: Dict<String, Int>): Dict<Int, References>
+  fun added(byFile: Dict<Int, References>, name: String, one: References): Dict<Int, References>
+    ret match(get(fileOf, name))
+      (position: Int) => put(byFile, position, union(get(byFile, position) ?? noReferences, one))
+      () => byFile
+
+  ret fold(names.globals, Dict<Int, References>(),
+      (byFile, name) => added(byFile, name, References(add(Set<String>(), name), Set(), Set())))
+      |> (withGlobals) => fold(names.objects, withGlobals,
+          (byFile, name) => added(byFile, name, References(Set(), add(Set<String>(), name), Set())))
+      |> (withObjects) => fold(names.functions, withObjects,
+          (byFile, name) => added(byFile, name, References(Set(), Set(), add(Set<String>(), name))))
+
+# `walk` with the names in it that the files met this round, but for those
+# reached already, arriving for the next.
+fun _withArrivals(walk: _FileWalk, followed: List<_FileWalk>): _FileWalk
+  ret fold(followed, noReferences, (met, other) => match(get(other.leaving, walk.position))
+        (names: References) => union(met, names)
+        () => met)
+      |> (met) => with walk(arriving = difference(met, walk.reached))
+
+# The file with only what the walk reached in it, in name order.
+fun _reachedOnly(walk: _FileWalk): ApplicationFile
+  let application = walk.file.application
+  let functions = flatMap(sort(walk.reached.functions), (name) => listOfSome(appFunction(application, name)))
+  let objects = flatMap(sort(walk.reached.objects), (name) => listOfSome(appObject(application, name)))
+  let globals = flatMap(sort(walk.reached.globals), (name) => listOfSome(appGlobal(application, name)))
+  ret with walk.file(application = appOf(functions, objects, globals))
 
 
 # ── recursiveFunctions (trim.py recursive_functions) ────────────────────────
@@ -49,7 +137,7 @@ fun removedUnusedStuff(app: Application): Application
 # directly or through other functions, closures among them. Inlining one only
 # unrolls the recursion, a level per round, so no inlining policy takes them.
 # The graph changes between rounds, so each round recomputes this.
-fun recursiveFunctions(app: Application): Set<String>
+fun recursiveFunctions(files: List<ApplicationFile>): Set<String>
   # Named walks, not a lambda `fold`: a fold over a List into a Set can match
   # both the List and the Set overload.
   fun components(sccs: List<List<String>>, acc: Set<String>): Set<String>
@@ -58,8 +146,13 @@ fun recursiveFunctions(app: Application): Set<String>
   fun members(names: List<String>, acc: Set<String>): Set<String>
     ret fold(names, acc, add)
 
-  let edges = fold(appFunctions(app), Dict<String, List<String>>(),
-      (acc, function) => put(acc, function.name, sort(functionReferences(function).functions)))
+  # Each of a file's functions, with the functions it references.
+  fun edgesIn(application: Application): List<(name: String, references: List<String>)>
+    ret map(appFunctions(application),
+        (function) => (name = function.name, references = sort(functionReferences(function).functions)))
+
+  let edges = fold(scanEachFile(files, edgesIn), Dict<String, List<String>>(),
+      (all, found) => fold(found, all, (known, edge) => put(known, edge.name, edge.references)))
 
   fun cyclic(scc: List<String>): Bool
     ret sizeAtLeast(scc, 2) || any(scc, (name) => contains(get(edges, name) ?? List<String>(), name))

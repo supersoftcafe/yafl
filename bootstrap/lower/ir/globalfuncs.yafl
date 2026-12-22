@@ -12,6 +12,7 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -20,7 +21,7 @@ import Bootstrap::StdlibCandidates
 # Convert call sites to Call of GlobalFunction where possible:
 # - if the slot only ever has one implementing function;
 # - if an indirect fun_t call's value traces to a single known function.
-fun discoverGlobalFunctionCalls(app: Application): Application
+fun discoverGlobalFunctionCalls(files: List<ApplicationFile>): List<ApplicationFile>
   fun optimiseFunctionCalls(function: Function, slots: Dict<String, List<String>>): Function
     let values = _funValueMap(function)
     ret with function(operations = map(function.operations, (op) => optimiseCall(op, slots, values)))
@@ -46,12 +47,12 @@ fun discoverGlobalFunctionCalls(app: Application): Application
       (call: CallOperation(function = expression: StackVariable|StructField)) => direct(call, expression)
       () => op
 
-  # Slot name → implementing function names, across every object, each
-  # slot's functions in declaration order.
-  let slots = fold(appObjects(app), Dict<String, List<String>>(),
-      (bySlot, object) => fold(object.functions, bySlot,
-          (acc, slot) => put(acc, slot.virtualName, append(get(acc, slot.virtualName) ?? List(), slot.globalName))))
-  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => optimiseFunctionCalls(function, slots)))
+  # Slot name → implementing function names, across every file's objects.
+  let slots = powerFlatMap(files, (file) => flatMap(appObjects(file.application), (object) => object.functions))
+      |> (all) => fold(all, Dict<String, List<String>>(),
+          (bySlot, slot) => put(bySlot, slot.virtualName,
+              append(get(bySlot, slot.virtualName) ?? List(), slot.globalName)))
+  ret eachFunction(files, (function) => optimiseFunctionCalls(function, slots))
 
 
 # ── the single-assignment fun_t value map ────────────────────────────────────

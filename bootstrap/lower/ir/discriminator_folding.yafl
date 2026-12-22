@@ -15,12 +15,15 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ir::SsaDefs
 
-fun resolveKnownDiscriminators(app: Application): Application
+fun resolveKnownDiscriminators(files: List<ApplicationFile>): List<ApplicationFile>
+  let program = programApplication(files)
+
   # Register name → class name for every NewObject into a local.
   fun newObjects(ops: Array<Operation>): Dict<String, String>
     ret fold(ops, Dict<String, String>(), (classes, op) => match(op)
@@ -40,7 +43,7 @@ fun resolveKnownDiscriminators(app: Application): Application
   fun replacer(param: RValue, classes: Dict<String, String>, defs: SsaDefs): RValue
     ret match(param)
       (discriminator: VtableDiscriminator) => match(classOf(discriminator.value, classes, defs, maxChase))
-        (className: String) => match(appObject(app, className))
+        (className: String) => match(appObject(program, className))
           (:Object(discriminator = *0)) => param
           (object: Object) => IntegerConstant(object.discriminator, 32)
           () => param
@@ -55,4 +58,4 @@ fun resolveKnownDiscriminators(app: Application): Application
     ret with function(operations = map(function.operations,
         (op) => opReplaceParams(op, (param) => replacer(param, classes, defs))))
 
-  ret appWithFunctions(app, powerMap(appFunctions(app), resolveFunction))
+  ret eachFunction(files, resolveFunction)

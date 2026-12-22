@@ -84,7 +84,8 @@ from __future__ import annotations
 import dataclasses
 import re
 
-from codegen.application_files import ApplicationFile, file_of_functions, program_application, with_program
+from codegen.application_files import (ApplicationFile, added_to_program, each_file_with, each_function,
+                                       program_application, scan_each_file)
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Operation, Phi, Return
@@ -948,15 +949,6 @@ class Emitter:
         self.literals.add(name)
         return GlobalVariable(rp.get_type(), name)
 
-    def homes(self, owner_file: int | None) -> dict[str, int]:
-        """The position of the file each static this made belongs to: its
-        owner's. A literal, named by its value, belongs to no one file and
-        is left to the program's own (with_program), as is everything when
-        the owner is in no file."""
-        if owner_file is None:
-            return {}
-        return {name: owner_file for name in self.globals if name not in self.literals}
-
     def object(self, o: Obj, in_static: bool) -> RValue:
         n = self.static(o)
         return StaticObjectReference(n) if in_static else GlobalVariable(DataPointer(), n)
@@ -1297,23 +1289,24 @@ def _as_statics(v: object, names: dict[int, str]) -> object:
 
 
 class _Stage1:
-    """Stage 1 over the program view. `file_of` gives each function's file's
-    position, and `homes` collects where each static the run makes belongs."""
-    def __init__(self, app: Application, step_budget: int, file_of: dict[str, int]):
-        self.app = dataclasses.replace(app, functions=dict(app.functions), globals=dict(app.globals))
+    """Stage 1 over one file's functions, against the program view as the
+    round began: what the file folds it sees as it goes, what another file
+    folds only in the next round. `made`: the globals its runs made, and the
+    program's statics whose empty fields they filled. `literals`: the names
+    of those that are literals, named by their values."""
+    def __init__(self, program: Application, step_budget: int):
+        self.app = dataclasses.replace(program, functions=dict(program.functions), globals=dict(program.globals))
         self.machine = Machine(self.app, step_budget)
-        self.file_of = file_of
-        self.homes: dict[str, int] = {}
-
-    def run(self) -> Application:
+        self.made: dict[str, Global] = {}
+        self.literals: set[str] = set()
         self.ran_loops = False
-        for name in list(self.app.functions):
+
+    def run(self, names: list[str]) -> None:
+        for name in names:
             if not skipped(name):
                 self.fold_function(name)
-        return self.app
 
     def fold_function(self, name: str) -> None:
-        self.folding = name
         fn = self.app.functions[name]
         ops = list(fn.ops)
         consts = Constants(self.machine, ops)
@@ -1556,13 +1549,15 @@ class _Stage1:
         """What a folded value needs, kept: the statics its run filled, its
         statics and literals, and its constructions as the function's own."""
         self.app.globals.update(filled)
+        self.made.update(filled)
         # The literals ARE their shapes from here on: what the code builds is
         # what a later run reads — an object made static, the static.
         for o, fields, items in builder.shaped:
             o.fields = {n: _as_statics(x, builder.names) for n, x in fields.items()}
             o.items = None if items is None else [_as_statics(x, builder.names) for x in items]
         self.app.globals.update(builder.globals)
-        self.homes.update(builder.homes(self.file_of.get(self.folding)))
+        self.made.update(builder.globals)
+        self.literals.update(builder.literals)
         for reg_name, o in builder.objects:
             consts.adopt(reg_name, o)
             available.add(reg_name)
@@ -1572,12 +1567,51 @@ def fold_literal_calls(files: list[ApplicationFile], step_budget: int = STEP_LIM
                        ) -> tuple[list[ApplicationFile], bool]:
     """Stage 1: each call whose arguments are literals is run, and its value
     written back as constructions — a literal for the next call to consume;
-    and whether a loop of a function's own code was run, so that another
-    round may find more. A run of more than `step_budget` operations stops,
-    and its call stays. A run may call into any file, so it reads the whole
-    program."""
-    stage = _Stage1(program_application(files), step_budget, file_of_functions(files))
-    return with_program(files, stage.run(), stage.homes), stage.ran_loops
+    and whether another round may find more, a loop of a function's own code
+    having been run. A run of more than `step_budget` operations stops, and
+    its call stays.
+
+    Each file folds its own functions against the program as the round began
+    (a run may call into any file). Two files may each have filled the same
+    static's empty field, as two appends onto one list global's last node:
+    the earlier file's folds are kept, and the later file's wait for another
+    round, which sees the fill. A static a file's folds made is that file's;
+    a literal, named by its value, belongs to no one file, so it is the
+    program's own."""
+    program = program_application(files)
+
+    def folded(application: Application) -> _Stage1:
+        stage = _Stage1(program, step_budget)
+        stage.run(list(application.functions))
+        return stage
+
+    # What each file keeps, and the program's statics that the kept folds
+    # filled.
+    nothing_folded = _Stage1(program, step_budget)
+    kept: list[_Stage1] = []
+    fills: dict[str, Global] = {}
+    again = False
+    for stage in scan_each_file(files, folded):
+        filled = {name: global_ for name, global_ in stage.made.items()
+                  if name in program.globals and name not in stage.literals}
+        waits = not filled.keys().isdisjoint(fills)
+        again = again or waits or stage.ran_loops
+        kept.append(nothing_folded if waits else stage)
+        if not waits:
+            fills.update(filled)
+
+    def with_folds(file: ApplicationFile, stage: _Stage1) -> ApplicationFile:
+        """The file with its own folds, and every file's fills of its
+        statics."""
+        own = file.application
+        statics = {name: global_ for name, global_ in stage.made.items()
+                   if name not in program.globals and name not in stage.literals}
+        return dataclasses.replace(file, application=dataclasses.replace(
+            own, functions={name: stage.app.functions[name] for name in own.functions},
+            globals={**{name: fills.get(name, global_) for name, global_ in own.globals.items()}, **statics}))
+
+    literals = [stage.made[name] for stage in kept for name in stage.made if name in stage.literals]
+    return added_to_program(each_file_with(files, kept, with_folds), globals=literals), again
 
 
 # ── Stage 1: dropping what folding left unread ──────────────────────────────
@@ -1629,75 +1663,91 @@ def _drop_dead_constructions(ops: list) -> list:
 
 # ── Stage 2 helper: a global whose initialiser is a literal ──────────────────
 
-def lazy_globals(app: Application) -> int:
+def lazy_globals(files: list[ApplicationFile]) -> int:
     """How many globals are still lazy: computed at run time on first read."""
-    return sum(1 for g in app.globals.values() if g.object_name and g.object_name.startswith(_STUB_PREFIX))
+    return sum(1 for file in files for global_ in file.application.globals.values() if _is_lazy(global_))
+
+
+def _is_lazy(global_: Global) -> bool:
+    return global_.object_name is not None and global_.object_name.startswith(_STUB_PREFIX)
 
 
 def settle_globals(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """Each lazy global whose initialiser just returns a constant is that
     constant: every read of it becomes the constant, and its forcing at
-    startup goes, so the global and its initialiser fall away. A constant
-    that needs literal globals of its own (a computed string) brings them,
-    named by their values, into the program's own file; an object stays for
-    stage 2's statics."""
-    app = program_application(files)
-    machine = Machine(app)
-    settled: dict[str, RValue] = {}
-    literals: dict[str, Global] = {}
-    for name in sorted(app.globals):
-        g = app.globals[name]
-        if not (g.object_name and g.object_name.startswith(_STUB_PREFIX) and isinstance(g.init, NewStruct)):
-            continue
-        closure = dict(g.init.values).get("closure")
-        fn = app.functions.get(closure.name) if isinstance(closure, GlobalFunction) else None
-        if fn is None or not all(isinstance(op, (Move, Return)) for op in fn.ops):
-            continue
-        ret = fn.ops[-1] if fn.ops else None
-        if not isinstance(ret, Return):
-            continue
-        consts = Constants(machine, list(fn.ops))
-        emitter = Emitter(machine, [0], {}, static_name_start(_STATIC_PREFIX, name))
-        try:
-            value = machine.eval(ret.value, consts)
-            rp = emitter.value(value, fn.result, False)
-        except Stop:
-            continue
-        if isinstance(value, Obj) or not _settles(rp):
-            continue
-        settled[name] = rp
-        literals.update(emitter.globals)
+    startup goes, so the global and its initialiser fall away. Each file
+    settles its own globals, against the program, then rewrites its own
+    functions' reads of every file's. A constant that needs literal globals
+    of its own (a computed string) brings them, named by their values, into
+    the program's own file; an object stays for stage 2's statics."""
+    program = program_application(files)
+
+    def settled_in(application: Application) -> tuple[dict[str, RValue], dict[str, Global]]:
+        """One file's settled globals, each with its constant, and the
+        literal globals the constants read."""
+        machine = Machine(program)
+        settled: dict[str, RValue] = {}
+        literals: dict[str, Global] = {}
+        for name, global_ in application.globals.items():
+            constant = _settled_constant(machine, global_) if _is_lazy(global_) else None
+            if constant is not None:
+                settled[name], emitter = constant
+                literals.update(emitter.globals)
+        return settled, literals
+
+    found = scan_each_file(files, settled_in)
+    settled = {name: constant for constants, _literals in found for name, constant in constants.items()}
     if not settled:
         return files
 
-    def read_of(p: RValue) -> RValue | None:
+    def read_of(source: RValue) -> RValue | None:
         """The constant an eager global's read stands for (eager_globals made
         each read a Move of the stub's `value`)."""
-        if (isinstance(p, ObjectField) and p.field == "value" and p.index is None
-                and isinstance(p.pointer, GlobalVariable) and p.pointer.name in settled):
-            return settled[p.pointer.name]
+        if (isinstance(source, ObjectField) and source.field == "value" and source.index is None
+                and isinstance(source.pointer, GlobalVariable) and source.pointer.name in settled):
+            return settled[source.pointer.name]
         return None
 
-    functions = {}
-    for name, fn in app.functions.items():
+    def rewritten(function: Function) -> Function:
         ops = []
-        for op in fn.ops:
-            f = op.function if isinstance(op, Call) else None
-            if (isinstance(f, GlobalFunction) and f.name.startswith(_FETCH_PREFIX)
-                    and isinstance(f.object, GlobalVariable) and f.object.name in settled
+        for op in function.ops:
+            callee = op.function if isinstance(op, Call) else None
+            if (isinstance(callee, GlobalFunction) and callee.name.startswith(_FETCH_PREFIX)
+                    and isinstance(callee.object, GlobalVariable) and callee.object.name in settled
                     and not op.musttail):
                 # A read of the global, or its forcing at startup (which reads
                 # nothing): its initialiser has nothing left to do.
                 if op.register is not None:
-                    ops.append(Move(op.register, settled[f.object.name]))
+                    ops.append(Move(op.register, settled[callee.object.name]))
             elif isinstance(op, Move) and read_of(op.source) is not None:
                 ops.append(dataclasses.replace(op, source=read_of(op.source)))
             else:
                 ops.append(op)
-        functions[name] = dataclasses.replace(fn, ops=tuple(ops)) if ops != list(fn.ops) else fn
-    # The literals belong to no one file: with_program leaves them to the
-    # program's own.
-    return with_program(files, dataclasses.replace(app, functions=functions, globals={**app.globals, **literals}))
+        return dataclasses.replace(function, ops=tuple(ops)) if ops != list(function.ops) else function
+
+    return added_to_program(each_function(files, rewritten),
+                            globals=[global_ for _constants, literals in found for global_ in literals.values()])
+
+
+def _settled_constant(machine: Machine, global_: Global) -> tuple[RValue, Emitter] | None:
+    """The constant lazy global `global_`'s initialiser returns, and the
+    emitter that wrote it, holding the literal globals it reads; None when it
+    does more than return a constant."""
+    closure = dict(global_.init.values).get("closure") if isinstance(global_.init, NewStruct) else None
+    function = machine.app.functions.get(closure.name) if isinstance(closure, GlobalFunction) else None
+    if function is None or not all(isinstance(op, (Move, Return)) for op in function.ops):
+        return None
+    returned = function.ops[-1] if function.ops else None
+    if not isinstance(returned, Return):
+        return None
+    constants = Constants(machine, list(function.ops))
+    emitter = Emitter(machine, [0], {}, static_name_start(_STATIC_PREFIX, global_.name))
+    try:
+        value = machine.eval(returned.value, constants)
+        constant = emitter.value(value, function.result, False)
+    except Stop:
+        return None
+    return None if isinstance(value, Obj) or not _settles(constant) else (constant, emitter)
 
 
 def _settles(rp: RValue) -> bool:

@@ -12,29 +12,33 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 
-fun trimUnusedVtableSlots(app: Application): Application
+fun trimUnusedVtableSlots(files: List<ApplicationFile>): List<ApplicationFile>
   # The virtual slots a value names, added.
   fun usedBy(used: Set<String>, value: RValue): Set<String>
-    ret fold(flatten(value, true), used, (acc, param) => match(param)
-      (virtual: VirtualFunction) => add(acc, virtual.name)
-      () => acc)
+    ret fold(flatten(value, true), used, (names, param) => match(param)
+      (virtual: VirtualFunction) => add(names, virtual.name)
+      () => names)
 
-  # Objects keep their app order — it is their emission order.
-  fun trimmed(acc: (objects: List<Object>, changed: Bool), object: Object,
-      used: Set<String>): (objects: List<Object>, changed: Bool)
-    let kept = filter(object.functions, (slot) => contains(used, slot.virtualName))
-    ret sameLen(kept, object.functions) ? (append(acc.objects, object), acc.changed)
-        : (append(acc.objects, with object(functions = kept)), true)
+  # The slots a file's virtual calls name.
+  fun dispatchedIn(application: Application): Set<String>
+    ret fold(appFunctions(application), Set<String>(),
+        (used, function) => fold(function.operations, used, (names, op) => fold(allParams(op), names, usedBy)))
+        |> (fromFunctions) => fold(appGlobals(application), fromFunctions, (used, global) => match(global.init)
+          (init: RValue) => usedBy(used, init)
+          () => used)
 
-  let fromFunctions = fold(appFunctions(app), Set<String>(),
-      (used, function) => fold(function.operations, used, (acc, op) => fold(allParams(op), acc, usedBy)))
-  let used = fold(appGlobals(app), fromFunctions, (acc, global) => match(global.init)
-    (init: RValue) => usedBy(acc, init)
-    () => acc)
-  let out = fold(appObjects(app), (objects = List<Object>(), changed = false),
-      (acc, object) => trimmed(acc, object, used))
-  ret out.changed ? appOf(appFunctions(app), out.objects, appGlobals(app)) : app
+  let used = fold(scanEachFile(files, dispatchedIn), Set<String>(), (all, one) => union(all, one))
+
+  # Objects keep their order: it is their emission order.
+  fun trimmed(application: Application): Application
+    ret appWithObjects(application,
+        map(appObjects(application),
+            (object) => with object(functions = filter(object.functions,
+                (slot) => contains(used, slot.virtualName)))))
+
+  ret eachFile(files, trimmed)

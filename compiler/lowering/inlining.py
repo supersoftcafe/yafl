@@ -9,9 +9,9 @@ import pyast.expression as e
 import pyast.resolver as g
 import pyast.typespec as t
 import lowering.trim as trim
+from codegen.application_files import ApplicationFile, each_function, program_application
 from codegen.typedecl import Type, Struct
 from codegen.ops import Call, Operation, Move, Label, Return, Jump
-from codegen.gen import Application
 from codegen.param import GlobalFunction, NewStruct, StackVariable
 from codegen.ir import Function, InlineMode
 
@@ -105,8 +105,8 @@ def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozense
     return dataclasses.replace(fn, ops=tuple(new_ops), stack_vars=stack_vars)
 
 
-def inline_small_functions(app: Application, inline_always: bool = True, epoch: int = 0,
-                           cutoff: int = CUTOFF_COMPLEXITY) -> Application:
+def inline_small_functions(files: list[ApplicationFile], inline_always: bool = True, epoch: int = 0,
+                           cutoff: int = CUTOFF_COMPLEXITY) -> list[ApplicationFile]:
     # Inline a small function (under the cutoff) always; inline an
     # `[inline(always)]` target regardless of size only when `inline_always` is
     # set (-O3), so a chain of marked stream `next` stages fuses into its
@@ -118,7 +118,7 @@ def inline_small_functions(app: Application, inline_always: bool = True, epoch: 
             return False
         return (len(target.ops) < cutoff
                 or (inline_always and target.inline is InlineMode.ALWAYS))
-    recursive = trim.recursive_functions(app)
-    functions: dict[str, Function] = {name: __do_inlining(func, app.functions, recursive, policy, f"s{epoch}") for name, func in app.functions.items()}
-    return dataclasses.replace(app, functions=functions)
+    recursive = trim.recursive_functions(files)
+    others = program_application(files).functions
+    return each_function(files, lambda function: __do_inlining(function, others, recursive, policy, f"s{epoch}"))
 

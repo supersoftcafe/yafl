@@ -357,23 +357,25 @@ this is the collected summary. **AST-level**, after the fixpoint and checks:
 source file's statements become that file's functions, objects and globals,
 and what belongs to no one file (the entry point, the lazy-value machinery, a
 literal named by its value, the task subtypes) is in the program's own file,
-`$program`, which comes last. A pass that reads only a file's own entities runs
-per file (`each_file`); one that reads the rest of the program works on the
-program view (`on_program`, or `program_application` and `with_program` for a
-pass that makes entities, which places each one: a function's statics and
-state machine go to the function's file, and what the pass places nowhere, a
-literal named by its value, to `$program`). Files are told apart by their
-position, never their name: a library's unit and the program's file can share
-one (`test.yafl`). After a pass over the program view, each file takes the
-view's order, so trim's sort by name reaches every file and both compilers
-emit each file's entities in the same order. Each name is in one file only;
-emission stops on a name held by two, a compiler bug.
+`$program`, which comes last. A pass works file by file. One that reads only a
+file's own entities takes its application (`each_file`); one that also reads
+the rest of the program takes the files, and sees the others as they stood when
+the pass, or its round, began. What it makes from a file's entities is that
+file's: a function's statics and its state machine go where the function is.
+Only a question about the whole program at once is asked of the program view
+(`on_program`): sync inference, representation dedup, and which globals the
+static rounds find used once.
+
+Files are told apart by their position, never their name: a library's unit and
+the program's file can share one (`test.yafl`). Each entity's name is in one
+file only; emission stops on a name held by two, a compiler bug. `trim` leaves
+each file's entities in name order, which is the order they are emitted in.
 
 | pass | why there |
 |---|---|
 | `ssa_validate` | immediately, to catch generator bugs at the source. |
-| `trim` → `globalfuncs` | dead-code removal runs between most passes; reachability from the entrypoint. |
-| `literal_discovery` (stage 1) | -O1+, after inlining and dead stores, before `staticinit`: a call whose arguments are literals (constants, or objects the function builds from them) is run by a small IR interpreter (10,000 steps, 64 KiB of data), and its value written back as plain constructions — a literal for the next call. A loop in the function's own code (inlining may move one there) whose starting values are constants is run the same way, and replaced by the values it leaves. Anything else stays a call: nothing is run ahead of where the program runs it. |
+| `trim` → `globalfuncs` | dead-code removal runs between most passes; reachability from the entrypoint. The walk goes in rounds: every file follows the names other files reached in it last round to all they reach within it, and leaves the names it meets in other files to those files. The answer is the one a single walk over the program gives, dead cycles across files included. |
+| `literal_discovery` (stage 1) | -O1+, after inlining and dead stores, before `staticinit`: a call whose arguments are literals (constants, or objects the function builds from them) is run by a small IR interpreter (10,000 steps, 64 KiB of data), and its value written back as plain constructions — a literal for the next call. A loop in the function's own code (inlining may move one there) whose starting values are constants is run the same way, and replaced by the values it leaves. Anything else stays a call: nothing is run ahead of where the program runs it. Each file folds its own functions' calls against the program as the round began. Two files may each fill the same static's empty field (two appends onto one list global's last node); the earlier file's folds stand, and the later file's wait for another round. |
 | `constant_branches` | between stage 1 rounds: each `JumpIf` whose condition the function's constants decide hardens to `Jump` or goes, and the arm no longer reached is stripped; a `Phi` of one edge is then a constant, so stage 1 runs again, until no branch is decided (eight rounds at most). |
 | `staticinit` (stage 2) | a construction of literals becomes a static global (an array trimmed to its length; never a pinned object or another `[pinnable]` one); a lazy global whose initialiser is a constant is settled. Shares the interpreter's reader and emitter. |
 | `inlining` (+`deadstores`, `staticinit`) | -O2/-O3 only, iterated to a shape fixpoint with trim in between: functions under the size threshold (`--inline-threshold`, default 5 ops), and at -O3 `[inline(always)]` ones at any size. A function on a call-graph cycle (`trim.recursive_functions`) is never inlined. |

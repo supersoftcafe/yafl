@@ -285,6 +285,31 @@ fun [test("appends to a static list: one links, the next copies, the static read
     ret assertEqInt(program(), 101106, "program()")
 
 
+namespace CompilerTests::LiteralDiscovery::AppendsAcrossFiles
+
+import System
+import System::Containers
+import System::Test
+
+# Literal discovery folds each file's calls on its own (#253). Two files that
+# each append to one static list would each link their node into the
+# static's tail; only one link can stand, so the other file's fold waits a
+# round and copies. `fromThere` is in literal_discovery_files.yafl. The sums
+# are taken at run time, over the static data the folds left.
+let base: List<Int> = listOf(1, 2, 3)
+
+let fromHere: List<Int> = append(base, 4)
+
+fun total(l: List<Int>): Int => fold(l, 0, (sum, x) => sum + x)
+
+fun program(): Int
+  let n = sizeAtLeast(args(), 0) ? 1 : 0
+  ret total(fromHere) * 10000 * n + total(fromThere) * 100 * n + total(base) * n
+
+fun [test("appends to a static list from two files each read as themselves")] check(): None|TestFailure
+    ret assertEqInt(program(), 101106, "program()")
+
+
 namespace CompilerTests::LiteralDiscovery::FillsIntoAStaticCell
 
 import System
