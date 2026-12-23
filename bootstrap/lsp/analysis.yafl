@@ -164,14 +164,16 @@ fun _baseOf(layers: List<List<SourceFile>>): RRoot|None
 # A WHOLE analysis parses, converges and checks every unit of the program, on
 # the libraries. It runs when the server has nothing to start from, and when
 # the client asks for one (`yafl/analyse`). It leaves a BASELINE: each unit's
-# text then, and its statements converged and prepared for the checks.
+# text then, and its statements converged and prepared for the checks, both
+# indexed.
 #
 # Every other analysis re-analyses only the units EDITED since the baseline:
 # those whose text is not the baseline's, those added and those gone. They
 # converge and are checked as a layer of their own, on the baseline's other
-# units, as the program is on the libraries; every other unit keeps what the
-# baseline found in it. So an edit's effect on a unit not edited shows at the
-# next whole analysis (#235).
+# units, as the program is on the libraries. The other units' indexes are
+# merged, never made again (#255), and each unit keeps what the baseline found
+# in it. So an edit's effect on a unit not edited shows at the next whole
+# analysis (#235).
 #
 # Parsing is per unit, and a unit whose text has not changed is not parsed
 # again.
@@ -252,12 +254,15 @@ fun knownErrors(known: Known, unit: String): Set<Diagnostic>
 
 # ── a whole analysis ─────────────────────────────────────────────────────────
 
-# The program as the last whole analysis left it: each unit as parsed then,
-# and its statements converged and prepared for the checks, by unit; and what
-# was found. The regex globals are the unit `$regexes` (fixGlobalRegexes),
+# A file and the index of its statements, which is made once, with the baseline.
+class [final] IndexedFile(file: SourceFile, index: Statements)
+
+# The program as the last whole analysis left it: each unit as parsed then; its
+# files as converged, and as prepared for the checks, both in file order; and
+# what was found. The regex globals are the file `$regexes` (fixGlobalRegexes),
 # which is never edited.
-class [final] Baseline(units: Dict<String, ParsedUnit>, converged: Dict<String, List<Statement>>,
-    prepared: Dict<String, List<Statement>>, outcome: Outcome)
+class [final] Baseline(units: Dict<String, ParsedUnit>, converged: List<IndexedFile>, prepared: List<IndexedFile>,
+    outcome: Outcome)
 
 # A whole analysis: what it found, and the baseline it leaves when the program
 # converged.
@@ -265,13 +270,13 @@ class [final] Examined(outcome: Outcome, baseline: Baseline|None)
 
 # The whole program, on the libraries.
 fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, ParsedUnit>, enabled: Set<String>): Examined
-  fun byUnit(files: List<SourceFile>): Dict<String, List<Statement>>
-    ret fold(files, Dict<String, List<Statement>>(),
-        (found: Dict<String, List<Statement>>, file: SourceFile) => put(found, file.name, file.statements))
+  # Each file is indexed on a task of its own.
+  fun withIndexes(files: List<SourceFile>): List<IndexedFile>
+    ret powerMap(files, (file) => IndexedFile(file, indexStatements(file.statements)))
 
   fun baselineOf(layer: LayerOutcome): Baseline|None
     ret match(layer.files)
-      (files: LayerFiles) => Baseline(units, byUnit(files.converged), byUnit(files.prepared), layer.outcome)
+      (files: LayerFiles) => Baseline(units, withIndexes(files.converged), withIndexes(files.prepared), layer.outcome)
       () => None
 
   ret match(programFiles(units))
@@ -297,10 +302,10 @@ fun editedUnits(baseline: Baseline, units: Dict<String, ParsedUnit>): Set<String
 # declarations keep the names the baseline gave them (baselineNames).
 fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units: Dict<String, ParsedUnit>,
     edited: Set<String>, enabled: Set<String>): Outcome
-  # Every statement of the units not edited, unit by unit in name order.
-  fun others(byUnit: Dict<String, List<Statement>>): List<Statement>
-    ret sort(filter(keys(byUnit), (unit) => !contains(edited, unit)))
-        |> (kept) => flatMap(kept, (unit) => get(byUnit, unit) ?? List())
+  # The indexes of the files not edited, in file order.
+  fun others(files: List<IndexedFile>): List<Statements>
+    ret filter(files, (indexed) => !contains(edited, indexed.file.name))
+        |> (kept) => map(kept, (indexed) => indexed.index)
 
   # `unit` as edited, its declarations named as the baseline named them.
   fun renamed(found: Dict<String, ParsedUnit>, unit: String): Dict<String, ParsedUnit>
@@ -314,8 +319,8 @@ fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units:
       |> (parsed) => match(parsed)
         (errors: Set<Diagnostic>) => outcomeOf(errors)
         (files: List<SourceFile>) => _layerExamined(libraries, root, files,
-            rootResolver(others(baseline.converged), libraries.base),
-            rootResolver(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
+            rootResolverOfIndexes(others(baseline.converged), libraries.base),
+            rootResolverOfIndexes(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
 
 # The edited units' regex literals become globals of their own layer, named
 # apart from the baseline's (fixGlobalRegexes), as a library's are.
