@@ -98,8 +98,9 @@ promotion. A later prune tries again.
 
 A major runs once the old generation has grown to 125% of its size after the
 last major (`GC_MAJOR_GROWTH_PERCENT`, `YAFL_GC_MAJOR_GROWTH`), once it has
-grown by more than the heap has free, or on request (see "Marking by pages and
-pacing", below, for why the second rule replaced "past half full"). It takes `old_pages` and `carded_pages` into its
+grown by more than the room up to twice the heap goal, or on request (see
+"Marking by pages and pacing", below, for why the second rule replaced "past
+half full"). It takes `old_pages` and `carded_pages` into its
 rotation and traces everything. At its prune each old page gives up its dead objects (and their
 cards) and goes straight back to old, to the list its cards decide. Deaths on
 an old page count as a promotion MISTAKE: the page promoted while still
@@ -222,9 +223,9 @@ the 6G self-compile.
 **Majors by headroom.** The old rule, a major on every cycle once the heap was
 half full, made every cycle at 1g a full trace (a quarter of its wall time).
 A major now runs on growth of the old generation, or growth beyond the free
-pages, or a request, and the allocator's reserve gate asks for one before it
-gives up, since old data that died without the old generation growing triggers
-neither rule.
+pages (since #242, beyond the room up to twice the heap goal, below), or a
+request, and the allocator's reserve gate asks for one before it gives up, since
+old data that died without the old generation growing triggers neither rule.
 
 **The dwell is 4096 pages.** Marking by pages ends a cycle sooner, so it runs
 about 37% more of them at the old dwell of 1024; the dwell is the dial between
@@ -232,6 +233,39 @@ CPU and memory. At 4096, against `main` at the same dwell and scan rate, on the
 6G self-compile: elapsed level, CPU +1 to 2%, peak RSS 17 to 29% less (workhorse,
 local and aarch64 runs); at equal RSS, 2 to 5% less CPU. At 1g `main` aborted
 out of memory, and this completes in about 200 s.
+
+**The dwell shortens at a goal set by what is live** (#242). It used to end, and
+the ratios to rise, once the heap was half full. That threshold was set by
+`YAFL_HEAP_SIZE`, so a program given a bigger heap held more garbage and ran no
+faster. It is now the heap goal: 125% of the pages the last cycle left live, at
+least 512 MiB, at most half the heap. The language server on `bootstrap/` has
+about 330 MiB live; its peak RSS, over three runs each:
+
+| Heap | Before | After |
+|---|---|---|
+| 1g | 584 to 587 MiB | 586 to 599 MiB |
+| 2g | 791 to 831 MiB | 609 to 617 MiB |
+| 4g | 823 to 843 MiB | 608 to 638 MiB |
+
+It marks 6% more objects for that. Its CPU was 3% more on average over twelve
+pairs of runs at 2g and 4g, which ranged from 6% less to 13% more. A program that
+stays under 512 MiB, in a heap of 1g or more, is collected exactly as before. One
+with a large live set gains nothing in a roomy heap and loses nothing: the 6g
+self-compile (1.1 GiB live of a 1.8 GiB peak) marks 4% more objects, for the same
+peak and the same CPU to within 2%.
+
+A bigger heap is still the faster one. The -O3 self-compile takes 7 to 8% less
+CPU at 6g than at 2g. CPU figures here and below come from pairs run at the same
+time, one thread and one core each, then with the cores swapped: runs made one
+after another differed by more than the effects they were to measure.
+
+**Past the goal there is still a dwell**, a quarter as long and shorter as the
+room runs out. There was none, so a program with more live than half the heap
+collected without pause for good. With one, the -O3 self-compile at 2g takes
+3460 cycles where it took 5900, and 27% less CPU for 6% more peak RSS; the
+language server in 512 MiB takes 41% less CPU for 5% more. An allocator
+stalled in the reserve gate does not dwell: it allocates nothing, so the clock
+the dwell counts on would never move (`test_gc_stalled_dwell`).
 
 The page allocator's density rule, from the same change, is described in
 [internals.md](internals.md).

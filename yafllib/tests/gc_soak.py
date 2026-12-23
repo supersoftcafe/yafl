@@ -86,8 +86,11 @@ ONLY_PROFILES = {
     "test_gc_writer_window": {"default", "eager"},
     "test_gc_write_once_step": {"default", "eager"},
     "test_gc_misaligned_root": {"default", "eager"},
-    # The dwell itself: every other profile turns it off.
+    # The dwell itself, and the goal that ends it: every other profile turns
+    # the dwell off.
     "test_gc_dwell":         {"default", "nogen"},
+    "test_gc_heap_goal":     {"default", "nogen"},
+    "test_gc_stalled_dwell": {"default", "nogen"},
     "test_gc_pressure":      {"default", "eager", "eager1", "nogen", "oversub"},
 }
 TESTS = {
@@ -120,6 +123,8 @@ TESTS = {
     "test_gc_write_once_step": (60, {}),
     "test_gc_misaligned_root": (60, {}),
     "test_gc_dwell":         (60,  {"YAFL_THREADS": "1"}),
+    "test_gc_heap_goal":     (60,  {"YAFL_THREADS": "1"}),
+    "test_gc_stalled_dwell": (60,  {"YAFL_THREADS": "1"}),
     "test_lazy_runner":      (60,  {}),
     # test_gc_mesh picks a 64 MB heap for itself (4 workers, collector always
     # busy). Under oversub (8 workers) and hot (every survivor page compacted)

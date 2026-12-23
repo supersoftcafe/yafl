@@ -71,8 +71,10 @@
 // PACING  Collection rate is proportional to allocation rate EXACTLY:
 //   allocations advance gc_alloc_clock (pages); executors CAS-claim bounded
 //   slices of the unclaimed backlog (gc_pace_credit). Aggregate claims can
-//   never exceed aggregate allocation. The reserve gate in gc_page_alloc is
-//   the backstop: a nearly-full heap stalls allocators into driving cycles
+//   never exceed aggregate allocation. How soon a cycle opens and how fast it
+//   runs follow THE HEAP GOAL, set by what is live and not by the heap's
+//   ceiling (see pacing below). The reserve gate in gc_page_alloc is the
+//   backstop: a nearly-full heap stalls allocators into driving cycles
 //   synchronously, and compaction's evacuation targets come from a reserve
 //   ordinary allocation may not consume.
 //
@@ -84,13 +86,27 @@
 
 // --- GC pacing --------------------------------------------------------------
 //
+// THE HEAP GOAL is the pages in use the collector is content with: a quarter
+// more than the last cycle left live (GC_HEAP_GOAL_PERCENT), at least
+// GC_HEAP_GOAL_FLOOR, never more than half the ceiling (YAFL_HEAP_SIZE). Up to
+// the goal it does the least work it can. Past it, it does more, and more
+// again as the heap nears twice the goal. The goal was half the ceiling and
+// nothing else, so memory in use grew with YAFL_HEAP_SIZE, and no speed was
+// gained by it (#242).
+//
 // Between cycles the collector DWELLS: the next cycle opens only once
-// GC_PACE_IDLE_PAGES pages have been allocated since the last one ended, or at
-// once if the heap is half full. A cycle traces what is live, so cycles run
-// back to back trace the same survivors over and over (a long-lived chain
-// grown by small steps: 10k cycles, two thirds of the CPU in the collector),
-// while the young garbage a dwell lets pile up costs nothing to free. While a
-// cycle runs, the rate of collection is linked directly to the rate of
+// GC_PACE_IDLE_PAGES pages have been allocated since the last one ended, or
+// sooner if the heap is past its goal (gc_dwell_for). A cycle traces what is
+// live, so cycles run back to back trace the same survivors over and over (a
+// long-lived chain grown by small steps: 10k cycles, two thirds of the CPU in
+// the collector), while the young garbage a dwell lets pile up costs nothing
+// to free. It does cost memory, and for longer than its own cycle: a page born
+// in one cycle is first marked in the next, evacuated if sparse at that
+// cycle's prune, and freed two prunes later, once nothing names its
+// forwarders. What a heap holds beyond its live data is up to three cycles'
+// allocation, not one.
+//
+// While a cycle runs, the rate of collection is linked directly to the rate of
 // allocation, and the pacing is stated in PAGES, and nothing else: per page
 // allocated,
 //
@@ -99,11 +115,12 @@
 //     ratio stretches sweep completion and so grows the garbage backlog per
 //     completed sweep, which is exactly when prune must NOT slow with it.
 //
-// r and p are the ratios while the heap is at most half full. Past half, BOTH
-// double each time the free heap halves (gc_pace_rate_for: 2x with a quarter
-// free, 4x with an eighth, capped), so the collector as a whole works harder
-// the closer the heap gets to OOM, and eases off again as usage falls. That
-// is the one headroom feedback.
+// r and p are the ratios while the heap is within its goal. Past it, BOTH
+// double each time the room up to twice the goal halves (gc_pace_rate_for), so
+// the collector as a whole works harder the further the heap outgrows its
+// goal, and eases off again as usage falls. A heap that outgrows it with live
+// data is not held back for long: the next cycle counts that data, and the
+// goal moves up.
 //
 // The progress guarantee is STRUCTURAL: a cycle over S pages is scanned
 // within S/r allocations — the world is scanned before the young set can grow
@@ -127,22 +144,26 @@
 // the prune ratio independently (default 64 = the old 16x-of-4 coupling's
 // effective value): larger = more GC work per allocation = tighter heap,
 // higher GC share of CPU. YAFL_GC_IDLE_PAGES overrides the dwell (0: none).
+// YAFL_GC_HEAP_GOAL overrides the goal's percentage of the live pages (over
+// 100; 0: the goal is half the ceiling), YAFL_GC_HEAP_GOAL_FLOOR its floor, in
+// pages.
 #define GC_PACE_SCAN_PAGES  6     // pages scanned per page allocated, while the
-                                  // heap is at most half full — THE knob; past
-                                  // half it scales up (gc_scan_rate below).
+                                  // heap is within its goal — THE knob; past
+                                  // it the rate scales up (gc_scan_rate below).
                                   // Peak heap ≈ live x (r+1)/(r-1): r=2 is 3x
                                   // live (measured), r=6 is 1.4x. Higher than
                                   // with no dwell (4): a cycle that starts
                                   // later must finish sooner. Measured with
                                   // the dwell: 6 beat 8 and 4 on the
                                   // self-compile and the benchmark set.
-#define GC_PACE_IDLE_PAGES  4096  // pages allocated between cycles (64 MiB):
+#define GC_PACE_IDLE_PAGES  4096  // pages allocated between cycles (64 MiB),
+                                  // while the heap is within its goal:
                                   // smaller dwells left a growing chain at
                                   // 3-4x the CPU of 1024; on the 6G
                                   // self-compile 4096 costs 6% less CPU than
                                   // 1024 for 10% more peak RSS (#134)
 #define GC_PACE_PRUNE_PAGES 64    // pages pruned per page allocated, while the
-                                  // heap is at most half full (prune is
+                                  // heap is within its goal (prune is
                                   // cheap per page); deliberately NOT derived
                                   // from the scan ratio — see pacing comment
 #define GC_PACE_CREDIT_MAX  16    // max allocation-pages consumed per gc_fsa
@@ -155,6 +176,8 @@ static unsigned gc_step_base  = GC_PACE_SCAN_PAGES;
 static unsigned gc_prune_base = GC_PACE_PRUNE_PAGES;
 static uint64_t gc_idle_pages = GC_PACE_IDLE_PAGES;
 static _Atomic(uint64_t) gc_idle_since = 0;   // the clock when the last cycle ended
+static unsigned gc_heap_goal_percent;   // defined with the heap goal (GC_HEAP_GOAL_PERCENT)
+static size_t   gc_heap_goal_floor;     // defined with the heap goal (GC_HEAP_GOAL_FLOOR)
 
 static unsigned gc_compact_percent = COMPACT_THRESHOLD_PERCENT;
 // The per-cycle COMPACTION BUDGET: pages a cycle may allocate as evacuation
@@ -222,6 +245,10 @@ static void gc_read_config(void) {
     }
     if ((e = getenv("YAFL_GC_IDLE_PAGES")) != NULL && atol(e) >= 0)
         gc_idle_pages = (uint64_t)atol(e);
+    if ((e = getenv("YAFL_GC_HEAP_GOAL")) != NULL && (atoi(e) == 0 || atoi(e) > 100))
+        gc_heap_goal_percent = (unsigned)atoi(e);
+    if ((e = getenv("YAFL_GC_HEAP_GOAL_FLOOR")) != NULL && atol(e) >= 0)
+        gc_heap_goal_floor = (size_t)atol(e);
     if ((e = getenv("YAFL_GC_MAJOR_GROWTH")) != NULL && atoi(e) > 100)
         gc_major_growth = (unsigned)atoi(e);
     // 0 disables compaction; values above 100 are clamped (the evacuation set
@@ -840,11 +867,11 @@ static _Atomic(bool) gc_major_request = false; // the next cycle is a major: a t
 // --- Continuous collection ---------------------------------------------------
 //
 // Cycles follow one another with only the dwell between them (see the pacing
-// comment at the top of the file), and none once the heap is half full: then
-// the FSA chains PRUNE -> IDLE -> START on the very next allocation-driven
-// step. The throttle is the fixed pages-per-allocation ratio; near full, the
-// reserve gate in gc_page_alloc stalls allocators and drives cycles
-// synchronously.
+// comment at the top of the file), a short one once the heap is past its goal
+// and none at twice the goal: then the FSA chains PRUNE -> IDLE -> START on
+// the very next allocation-driven step. The throttle is the
+// pages-per-allocation ratio; near full, the reserve gate in gc_page_alloc
+// stalls allocators and drives cycles synchronously.
 // One companion mechanism in gc_page_alloc covers the only true
 // deadlock: the relocation reserve (ordinary allocation may not consume the
 // last pages — compaction needs them as evacuation targets, else a
@@ -859,6 +886,7 @@ extern size_t memory_total_pages(void);
 extern size_t memory_count(void);
 static _Atomic(size_t) gc_cycle_survivors  = 0;   // pages surviving PRUNE this cycle
 static _Atomic(size_t) gc_cycle_survivor_slots = 0; // live SLOTS on young survivors (byte-honest)
+static _Atomic(size_t) gc_cycle_young_kept = 0;     // young pages kept this cycle (gc_page_is_kept)
 
 // Pacing is stated in PAGES, and nothing else: per page allocated, the
 // collector scans GC_PACE_SCAN_PAGES pages and prunes GC_PACE_PRUNE_PAGES
@@ -885,17 +913,65 @@ static _Atomic(size_t) gc_cycle_survivor_slots = 0; // live SLOTS on young survi
 // one page per step, the same property the serial pacing had).
 static alignas(CACHE_LINE_SIZE) _Atomic(uint64_t) gc_pace_claimed = 0;
 
+// THE HEAP GOAL (see the pacing comment at the top of the file): `percent` of
+// the `live` pages, at least `floor`, at most half the `ceiling`; half the
+// ceiling when `percent` is 0. Pure, for test_gc_heap_goal.
+//
+// `live` counts PAGES, not live bytes: a page is held whole whatever lives on
+// it, so a goal set from bytes could be one that no collecting reaches.
+#define GC_HEAP_GOAL_PERCENT 125     // the language server on bootstrap/ at 4g:
+                                     // 784 MiB in use at its peak with no goal,
+                                     // 673 at 150, 575 at 125, for 4% and 6%
+                                     // more marking. The self-compile at 6g
+                                     // peaks the same at either, and marks 2%
+                                     // and 4% more (#242)
+#define GC_HEAP_GOAL_FLOOR   32768   // pages: 512 MiB, half the default ceiling,
+                                     // so there the goal is what it always was.
+                                     // Half of that took the peak above to 508
+                                     // for 31% more marking, most of it spent
+                                     // while the heap was still small
+static unsigned gc_heap_goal_percent = GC_HEAP_GOAL_PERCENT;
+static size_t   gc_heap_goal_floor   = GC_HEAP_GOAL_FLOOR;
+static _Atomic(size_t) gc_live_pages = 0;   // what the last cycle kept
+EXPORT size_t gc_heap_goal_for(size_t live, size_t floor, size_t ceiling, unsigned percent) {
+    size_t half = ceiling / 2;
+    if (percent == 0)
+        return half;
+    size_t goal = live * percent / 100;
+    if (goal < floor) goal = floor;
+    return goal < half ? goal : half;
+}
+static inline size_t gc_heap_goal(void) {
+    return gc_heap_goal_for(atomic_load_explicit(&gc_live_pages, memory_order_relaxed),
+                            gc_heap_goal_floor, memory_total_pages(), gc_heap_goal_percent);
+}
+
+// The DWELL: pages to allocate between cycles. `longest` while the heap is
+// within its goal. Past it a quarter of that, or an eighth of the room up to
+// twice the goal if that is less: down to none there. It does not stop at the
+// goal: a program whose live data alone was past that point ran cycles back to
+// back for good. The -O3 self-compile at 2g took 5900 cycles that way, against
+// 2350 at 6g; with a dwell past the goal it takes 3460, and 27% less CPU
+// (#242). Pure, for test_gc_heap_goal.
+EXPORT uint64_t gc_dwell_for(size_t used, size_t goal, uint64_t longest) {
+    if (used < goal)
+        return longest;
+    uint64_t room = used < 2 * goal ? 2 * goal - used : 0;
+    return room / 8 < longest / 4 ? room / 8 : longest / 4;
+}
+
 // The PACING RATES: pages scanned (gc_step_base) and pages pruned
-// (gc_prune_base) per page allocated. Each is its base while the heap is at
-// most half full; past that, both double each time the free heap halves —
-// base x (half the heap / free pages): 2x with a quarter free, 4x with an
-// eighth — so the collector as a whole works harder the closer the heap gets
-// to OOM, and eases off again as usage falls. Continuous, not stepped, and
-// capped at GC_PACE_MULT_MAX x base (a heap with almost nothing free must not
-// turn one gc_fsa call into an unbounded quantum; the reserve gate in
-// gc_page_alloc is the backstop there). A full or over-full heap takes the
-// cap before the division; an empty or one-page heap, the base. Pure, for
-// test_gc_pace_rate.
+// (gc_prune_base) per page allocated, in a heap of `used` pages out of
+// `total`: twice the heap goal, so half of it is the goal. Each is its base
+// while the heap is at most half full; past that, both double each time the
+// free pages halve — base x (half the heap / free pages): 2x with a quarter
+// free, 4x with an eighth — so the collector as a whole works harder the
+// further the heap outgrows its goal, and eases off again as usage falls.
+// Continuous, not stepped, and capped at GC_PACE_MULT_MAX x base (a heap with
+// almost nothing free must not turn one gc_fsa call into an unbounded quantum;
+// the reserve gate in gc_page_alloc is the backstop there). A full or
+// over-full heap takes the cap before the division; an empty or one-page
+// heap, the base. Pure, for test_gc_pace_rate.
 #define GC_PACE_MULT_MAX 64
 EXPORT unsigned gc_pace_rate_for(size_t used, size_t total, unsigned base) {
     size_t half = total / 2;
@@ -907,10 +983,10 @@ EXPORT unsigned gc_pace_rate_for(size_t used, size_t total, unsigned base) {
     return (unsigned)(((uint64_t)base * half + free - 1) / free);   // rounded up
 }
 static inline unsigned gc_scan_rate(void) {
-    return gc_pace_rate_for(memory_count(), memory_total_pages(), gc_step_base);
+    return gc_pace_rate_for(memory_count(), 2 * gc_heap_goal(), gc_step_base);
 }
 static inline unsigned gc_prune_rate(void) {
-    return gc_pace_rate_for(memory_count(), memory_total_pages(), gc_prune_base);
+    return gc_pace_rate_for(memory_count(), 2 * gc_heap_goal(), gc_prune_base);
 }
 
 // The SCAN CLOCK: cumulative pages of marking owed, each allocation depositing
@@ -1063,6 +1139,8 @@ static NOINLINE_DEBUG gc_page_t* gc_page_alloc(unsigned page_count) {
         // allocations bypass the gate (that is the reserve's purpose). The
         // iteration bound keeps a stuck FSA (e.g. a root scan waiting on a
         // wedged thread, cycles never completing) an OOM rather than a hang.
+        // `stalled` opens each cycle at once: the dwell counts pages allocated,
+        // and none are while this waits (test_gc_stalled_dwell).
         if (!gc_thread_info.in_relocation && stage != GC_STAGE_NOT_STARTED) {
             size_t total   = memory_total_pages();
             // Ordinary allocation stalls FOUR reserves above the relocation
@@ -1077,6 +1155,7 @@ static NOINLINE_DEBUG gc_page_t* gc_page_alloc(unsigned page_count) {
             size_t   lowest       = memory_count();
             uint64_t lowest_cycle = atomic_load(&gc_cycle_count);
             bool     major_asked  = false;
+            gc_thread_info.stalled = true;
             for (size_t spin = 0;
                  memory_count() + page_count > total - reserve && spin < (1u << 22);
                  spin++) {
@@ -1094,6 +1173,7 @@ static NOINLINE_DEBUG gc_page_t* gc_page_alloc(unsigned page_count) {
                     lowest_cycle = cycle + 1;   // the cycle under way, then the major
                 }
             }
+            gc_thread_info.stalled = false;
         }
     }
 
@@ -2201,16 +2281,17 @@ static NOINLINE_DEBUG enum gc_stage gc_fsa_start() {
 
     // Major-cycle decision: collect the old generation when it has grown to
     // gc_major_growth percent of its size after the last major (floored), or
-    // by more than the heap has free, or on request. Old garbage is freed only
-    // by a major, so growth past the free pages could be all that stands
-    // between the heap and OOM. A rule on fullness alone (past half full) made
-    // every cycle at 1g a full trace: 25% of its wall time (#134).
+    // by more than the room up to twice the heap goal, or on request. Old
+    // garbage is freed only by a major, so growth past that room could be all
+    // that keeps the heap from its goal and, at the ceiling, from OOM. A rule
+    // on fullness alone (past half full) made every cycle at 1g a full trace:
+    // 25% of its wall time (#134).
     {
         size_t old_total = gc_old_page_count;
         size_t grown     = gc_old_baseline * gc_major_growth / 100;
-        size_t used = memory_count(), total = memory_total_pages();
-        size_t free = used < total ? total - used : 0;
-        bool squeezed = old_total > gc_old_baseline && old_total - gc_old_baseline >= free;
+        size_t used = memory_count(), limit = 2 * gc_heap_goal();
+        size_t room = used < limit ? limit - used : 0;
+        bool squeezed = old_total > gc_old_baseline && old_total - gc_old_baseline >= room;
         gc_major_cycle = atomic_exchange_explicit(&gc_major_request, false, memory_order_relaxed)
             || (old_total >= GC_MAJOR_FLOOR && old_total >= grown)
             || squeezed;
@@ -2242,6 +2323,7 @@ static NOINLINE_DEBUG enum gc_stage gc_fsa_start() {
 
     gc_cycle_survivors = 0;   // accumulated through this cycle's PRUNE stage
     gc_cycle_survivor_slots = 0;
+    gc_cycle_young_kept = 0;
     mark_worklist_reset();    // already empty (drained per page); defensive
     memset(gc_occ_pages, 0, sizeof gc_occ_pages);   // page-occupancy survey accumulators
     memset(gc_occ_live,  0, sizeof gc_occ_live);
@@ -3347,6 +3429,18 @@ static bool gc_page_stamp_old(gc_page_t *page) {
     return true;
 }
 
+// Does a page that came through this prune count as live, for the heap goal?
+// Not once it has been evacuated: what lived on it is counted where it went
+// (gc_cycle_compact_pages), and the page itself is freed by the second prune
+// after, once its forwarders' referrers are rewritten. One still here then is
+// held by something the collector cannot rewrite (a mutable field, a stack
+// word), or holds an object that would not move. It stays as long as that
+// does, so it is as live as any.
+static inline bool gc_page_is_kept(const gc_page_t *page) {
+    uint32_t cycle = (uint32_t)atomic_load_explicit(&gc_cycle_count, memory_order_relaxed);
+    return !page->head.compacted || cycle - page->head.compacted_cycle >= 2;
+}
+
 // The PARALLEL BODY of the prune stage: any number of executors run this
 // concurrently. A claimed page is owner-exclusive for everything — liveness,
 // poison, promotion decisions, COMPACTION (relocation targets go to the
@@ -3405,7 +3499,7 @@ static NOINLINE_DEBUG bool gc_fsa_prune_body() {
         if (n == 0) break;
         count += n;
         size_t batch_survivor_pages = 0, batch_survivor_slots = 0, batch_promoted = 0,
-               batch_returned = 0, batch_carded = 0;
+               batch_returned = 0, batch_carded = 0, batch_young_kept = 0;
         for (unsigned bi = 0; bi < n; ++bi) {
         gc_page_t *page = batch[bi];
         // (flag cleared under the claim lock above)   // stale by now:
@@ -3593,8 +3687,11 @@ static NOINLINE_DEBUG bool gc_fsa_prune_body() {
                 else if (page->head.compacted)  gc_prof_block_compacted++;
             }
             // Young survivor accounting (see comment above the sample site).
-            if (!page->head.old)
+            if (!page->head.old) {
                 batch_survivor_slots += page_live_slots;
+                if (gc_page_is_kept(page))
+                    batch_young_kept += page->head.pages;
+            }
             if (UNLIKELY(gc_stats_enabled)) gc_prof_t_prune_rest += gc_tsc() - _tp0;
         } else {
             // Residue merged above, so an all-dead page truly has no marks.
@@ -3604,6 +3701,7 @@ static NOINLINE_DEBUG bool gc_fsa_prune_body() {
         }
         gc_cycle_survivors      += batch_survivor_pages;
         gc_cycle_survivor_slots += batch_survivor_slots;
+        gc_cycle_young_kept     += batch_young_kept;
         gc_old_page_count       += batch_promoted + batch_returned;
         gc_carded_page_count    += batch_carded;
         atomic_fetch_add_explicit(&gc_promote_window_promoted, batch_promoted, memory_order_relaxed);
@@ -3641,6 +3739,16 @@ static NOINLINE_DEBUG void gc_fsa_prune_tail() {
             }
         }
 
+        // What is live, for the heap goal: the old generation, the young pages
+        // kept, and the pages evacuation filled, which no prune has seen yet
+        // (a major's old copies are in two of these: a little high, once). Old
+        // garbage counts until a major frees it, so between majors the goal
+        // runs high by at most what the old generation may grow
+        // (gc_major_growth).
+        size_t live = gc_old_page_count + gc_cycle_young_kept
+                    + atomic_load_explicit(&gc_cycle_compact_pages, memory_order_relaxed);
+        atomic_store_explicit(&gc_live_pages, live, memory_order_relaxed);
+
         // Hand back the pages that went this whole cycle without any thread
         // wanting them, and rotate the pool's generations. This is the
         // measured surplus; it needs no retain target because it is not
@@ -3670,11 +3778,12 @@ static NOINLINE_DEBUG void gc_fsa_prune_tail() {
             yafl_heapprof_cycle_end(memory_count() * (size_t)GC_PAGE_SIZE,
                                     memory_total_pages() * (size_t)GC_PAGE_SIZE);
         if (UNLIKELY(gc_stats_enabled))
-            fprintf(stderr, "[GC CYCLE] survivors=%zu old=%zu carded=%zu young=%zu promote_vol=%zu promote_mistakes=%llu in_use=%zu cons_seeds=%llu compact=%zu/%zu skipped=%zu (pages)\n",
+            fprintf(stderr, "[GC CYCLE] survivors=%zu old=%zu carded=%zu young=%zu promote_vol=%zu promote_mistakes=%llu in_use=%zu live=%zu goal=%zu cons_seeds=%llu compact=%zu/%zu skipped=%zu (pages)\n",
                     gc_cycle_survivors, gc_old_page_count, gc_carded_page_count,
                     young, gc_promote_volume,
                     (unsigned long long)atomic_load(&gc_promote_mistakes_total),
-                    memory_count(), (unsigned long long)atomic_load(&gc_stat_cons_seeds),
+                    memory_count(), live, gc_heap_goal(),
+                    (unsigned long long)atomic_load(&gc_stat_cons_seeds),
                     atomic_load(&gc_cycle_compact_pages), gc_cycle_compact_limit,
                     atomic_load(&gc_cycle_compact_skipped));
 
@@ -3817,13 +3926,15 @@ static NOINLINE_DEBUG bool gc_fsa_impl() {
 
         case GC_STAGE_IDLE:
             // The dwell (see the pacing comment). A stepped test drives every
-            // stage itself, so manual mode never dwells, and nor does a
-            // requested major: the request is for a collection now.
+            // stage itself, so manual mode never dwells. Nor does a requested
+            // major, or an allocator stalled in the reserve gate: each needs a
+            // collection now.
             LOG(TRACE, "GC_STAGE_IDLE");
-            if (gc_idle_pages != 0 && !gc_debug_manual_mode && !gc_major_request) {
+            if (gc_idle_pages != 0 && !gc_debug_manual_mode && !gc_major_request
+                    && !gc_thread_info.stalled) {
                 uint64_t now = atomic_load_explicit(&gc_alloc_clock, memory_order_relaxed);
-                if (now - atomic_load_explicit(&gc_idle_since, memory_order_relaxed) < gc_idle_pages
-                        && memory_count() < memory_total_pages() / 2)
+                if (now - atomic_load_explicit(&gc_idle_since, memory_order_relaxed)
+                        < gc_dwell_for(memory_count(), gc_heap_goal(), gc_idle_pages))
                     break;
                 // Square the books: the dwell's pages owe no scan or prune.
                 uint64_t target = atomic_load_explicit(&gc_scan_clock, memory_order_relaxed);

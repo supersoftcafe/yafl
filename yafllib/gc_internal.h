@@ -31,6 +31,8 @@ struct gc_thread_info {
     int_fast32_t lag_counter;
     bool in_relocation;  // set while compaction evacuates objects: its target
                          // allocations may use the relocation reserve
+    bool stalled;        // set while an allocation waits in the reserve gate:
+                         // the cycles it drives open without a dwell
 
     struct gc_thread_info *next;
 

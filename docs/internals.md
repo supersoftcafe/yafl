@@ -39,8 +39,17 @@ Collection is proportional to allocation, exactly: each page allocated lets exec
 | scan | 6 pages per page allocated | `YAFL_GC_STEP_PAGES` |
 | prune | 64 pages per page allocated | `YAFL_GC_PRUNE_PAGES` |
 | dwell | 4096 pages (64 MiB) allocated between cycles | `YAFL_GC_IDLE_PAGES` |
+| heap goal | 125% of the live pages, at least 32768 pages (512 MiB), at most half the heap | `YAFL_GC_HEAP_GOAL`, `YAFL_GC_HEAP_GOAL_FLOOR` |
 
-Past half full, both ratios double each time the free heap halves, so the collector works harder the nearer the heap is to running out, and eases off as it empties. That is the one feedback on headroom. A reserve of pages is kept for compaction to evacuate into; when ordinary allocation reaches it the allocator stalls the caller into driving a cycle itself, and asks for a major cycle before it gives up. The dwell is the dial between CPU and memory: a longer one costs less CPU and holds more garbage.
+**The heap goal** is the number of pages in use the collector is content with. It follows what is live, which the end of each cycle counts, and not `YAFL_HEAP_SIZE`. The settings above hold while the heap is within its goal. Past it, both ratios double each time the room up to twice the goal halves, and the dwell drops to a quarter, then to nothing as that room runs out. So the collector works harder the further the heap outgrows its goal, and eases off as it empties. Live data is not held back: the next cycle counts it, and the goal moves up. The goal used to be half the heap whatever was live, so memory in use grew with `YAFL_HEAP_SIZE` and no speed was gained by it (#242).
+
+A bigger heap is never collected harder. For the same live data and the same pages in use, raising `YAFL_HEAP_SIZE` never lowers the goal, shortens the dwell or raises the ratios (`test_gc_heap_goal`). Once half the heap is more than the goal needs, raising it further changes none of them.
+
+The dwell is the dial between CPU and memory: a longer one costs less CPU and holds more garbage. The exception is a program that keeps little. A short dwell, and so a small heap, suits it slightly better, because it reuses memory still in the processor's cache: about 0.1 s per GiB allocated on the machine measured, which is 1 to 4% for the raytracer and ylisp examples.
+
+Garbage is held for longer than one cycle, because a page born in one cycle is first marked in the next, evacuated if it is sparse at that cycle's prune, and freed two prunes later, once nothing names its forwarders.
+
+A reserve of pages is kept for compaction to evacuate into. When ordinary allocation reaches it the allocator stalls the caller into driving cycles itself, with no dwell between them (a stalled caller allocates nothing, so none would end), and asks for a major cycle before it gives up.
 
 ## Marking by pages
 
@@ -65,7 +74,7 @@ Prune frees what was not marked. A page with nothing live goes back to the alloc
 
 A page is young until it has stayed stable across a volume of allocation, then old for good. A minor cycle traces the young pages, the mutable set and the carded old objects; a major traces everything. A card is one bit per object that records an old object that may point at a young one. This is the whole of [generations-design.md](generations-design.md).
 
-A major runs when the old generation has grown to 125% of its size after the last major (`YAFL_GC_MAJOR_GROWTH`, with a floor so small programs never run one), or when it has grown by more than the heap has free, or on request. The second rule is what keeps old garbage from filling the heap at a small `YAFL_HEAP_SIZE`.
+A major runs when the old generation has grown to 125% of its size after the last major (`YAFL_GC_MAJOR_GROWTH`, with a floor so small programs never run one), or when it has grown by more than the room up to twice the heap goal, or on request. The second rule is what keeps old garbage from filling the heap at a small `YAFL_HEAP_SIZE`.
 
 ## The page allocator
 

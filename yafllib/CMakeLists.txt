@@ -245,6 +245,18 @@ set_tests_properties(test_gc_card_compact PROPERTIES ENVIRONMENT "YAFL_GC_POISON
 # pages have been allocated (natural pacing, one worker).
 add_yafl_test(test_gc_dwell)
 set_tests_properties(test_gc_dwell PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
+# test_gc_heap_goal: how far the heap grows before the collector works harder
+# follows what is live, not YAFL_HEAP_SIZE (#242). _small: live data past the
+# goal of a small ceiling still leaves a dwell between cycles.
+add_yafl_test(test_gc_heap_goal)
+set_tests_properties(test_gc_heap_goal PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
+add_test(NAME test_gc_heap_goal_small COMMAND test_gc_heap_goal)
+set_tests_properties(test_gc_heap_goal_small PROPERTIES ENVIRONMENT
+    "YAFL_GC_POISON=1;YAFL_THREADS=1;YAFL_HEAP_SIZE=48m")
+# test_gc_stalled_dwell: an allocator stalled in the reserve gate opens the next
+# cycle itself, dwell or no dwell: it allocates nothing, so none would end.
+add_yafl_test(test_gc_stalled_dwell)
+set_tests_properties(test_gc_stalled_dwell PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
 # test_gc_write_once_step: stepped. While a cycle marks, a store that
 # overwrites nothing stays inline only once its thread's root scan is done;
 # before it, the store owes the insertion half and calls out.
