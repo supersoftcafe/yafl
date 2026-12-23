@@ -115,7 +115,7 @@ fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<Statement>):
 
 # ── classes ─────────────────────────────────────────────────────────────────
 
-# Resolve the inherited types (find_classes_or_error: the resolved specs ARE
+# Resolve the inherited types (find_parents_or_error: the resolved specs ARE
 # the new implements list); build the SLOT TABLE (own callable members absorb
 # the parent slots they override) and the TRANSITIVE parent set with type
 # params substituted through (Foo : Bar<Int> where Bar<T> : Baz<T> records
@@ -124,17 +124,17 @@ fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<Statement>):
 # fixpoint is not done until they are.
 fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
   let r = classScope(cls, outer)
-  let inherited = findClassesOrError(cls.implements, r)
+  let inherited = findParentsOrError(cls, r)
 
-  fun parentSlots(slots: List<Slot>, found: FoundClass): List<Slot>
-    ret match(found.fcClass)
+  fun parentSlots(slots: List<Slot>, found: FoundParent): List<Slot>
+    ret match(found.declaration)
       (parent: ClassStatement) => concat(slots, parent.allSlots ?? List<Slot>())
       () => slots
 
   # Each resolved parent joins the set, then its OWN transitive parents join,
   # substituted through this instantiation's type args when both sides carry
   # them, so monomorphisation and trait lookup see the concrete type.
-  fun closure(parents: List<TypeSpec>, found: FoundClass): List<TypeSpec>
+  fun closure(parents: List<TypeSpec>, found: FoundParent): List<TypeSpec>
     fun arguments(sp: TypeSpec): List<TypeSpec>
       ret match(sp)
         (named: ClassSpec) => named.typeParameters
@@ -143,14 +143,14 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
     fun transitive(parent: ClassStatement, acc: List<TypeSpec>): List<TypeSpec>
       ret match(parent.allParents)
         (further: List<TypeSpec>) =>
-            isEmpty(parent.typeParameters) || isEmpty(arguments(found.fcSpec)) ? addSpecsOnce(acc, further)
+            isEmpty(parent.typeParameters) || isEmpty(arguments(found.spec)) ? addSpecsOnce(acc, further)
             : fold(further, acc,
                 (out, sp) => addSpecOnce(out,
-                    substitute(sp, paramMapping(parent.typeParameters, arguments(found.fcSpec)))))
+                    substitute(sp, paramMapping(parent.typeParameters, arguments(found.spec)))))
         () => acc
 
-    ret match(found.fcClass)
-      (parent: ClassStatement) => transitive(parent, addSpecOnce(parents, found.fcSpec))
+    ret match(found.declaration)
+      (parent: ClassStatement) => transitive(parent, addSpecOnce(parents, found.spec))
       () => parents
 
   let slots = overrideInheritedSlots(outer, createSlotsFromMembers(cls), fold(inherited, List<Slot>(), parentSlots))
@@ -164,9 +164,9 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
   # signatures); the stored statement keeps none.
   let members = compileStmts(withOwnerWheres(cls.statements, cls.traitParameters),
       genScope(cls.typeParameters, cls.traitParameters, RClassBody(outer, cls)), None, List(), List())
-  ret StmtOut(with cls(parameters = stmtOr(params, cls.parameters),
-      implements = map<FoundClass, TypeSpec>(inherited, (found) => found.fcSpec), traitParameters = wheres.psSpecs,
-      statements = stripOwnerWheres(members.statements, cls.traitParameters), allParents = allParents, allSlots = slots),
+  ret StmtOut(with cls(parameters = stmtOr(params, cls.parameters), implements = map(inherited, (found) => found.spec),
+      traitParameters = wheres.psSpecs, statements = stripOwnerWheres(members.statements, cls.traitParameters),
+      allParents = allParents, allSlots = slots),
       concat(params.extraStatements, concat(wheres.psGlobals, members.globals)), noHints())
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well

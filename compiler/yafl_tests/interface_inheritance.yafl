@@ -1,0 +1,88 @@
+# What a class implements when its interfaces inherit from others: the parents
+# of its parents too, by however many ways they are reached.
+#
+# One namespace per test: each program as written, its `main` renamed
+# `program`, checked by the [test] beside it.
+
+namespace CompilerTests::InterfaceInheritance::Diamond
+
+import System
+import System::Test
+
+interface Root
+  fun root(): Int
+
+
+interface Left: Root
+  fun left(): Int
+
+
+interface Right: Root
+  fun right(): Int
+
+
+class Both: Left|Right
+  fun root(): Int
+    ret 1
+
+  fun left(): Int
+    ret 20
+
+  fun right(): Int
+    ret 300
+
+
+fun throughRoot(value: Root): Int
+  ret value.root()
+
+
+fun throughLeft(value: Left): Int
+  ret value.left() + value.root()
+
+
+fun throughRight(value: Right): Int
+  ret value.right() + value.root()
+
+
+fun program(): Int
+  let both = Both()
+  ret throughRoot(both) + throughLeft(both) + throughRight(both)
+
+
+fun [test("two ways to one interface are not a cycle")] check(): None|TestFailure
+  ret assertEqInt(program(), 323, "program()")
+
+
+
+namespace CompilerTests::InterfaceInheritance::TypeArgumentBuiltFromTheOwn
+
+import System
+import System::Containers
+import System::Test
+
+interface Source<T>
+  fun source(): T
+
+
+interface Pair<T>: Source<List<T>>
+  fun first(): T
+
+
+class Numbers: Pair<Int>
+  fun source(): List<Int>
+    ret listOf(4, 5)
+
+  fun first(): Int
+    ret 4
+
+
+fun lengthOf(value: Source<List<Int>>): Int
+  ret fold(value.source(), 0, (count, _each) => count + 1)
+
+
+fun program(): Int
+  ret lengthOf(Numbers()) + Numbers().first()
+
+
+fun [test("a parent's type arguments may be built from the interface's own")] check(): None|TestFailure
+  ret assertEqInt(program(), 6, "program()")

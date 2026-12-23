@@ -32,19 +32,22 @@ fun checkClass(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
     () => oneErr(cls.lineRef, "Missed compile step")
 
 fun _classChecks(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
-  let inherited = findClassesOrError(cls.implements, resolver)
+  let inherited = findParentsOrError(cls, resolver)
   let scope = genScope(cls.typeParameters, cls.traitParameters, resolver)
+  let parentErrors = fold(inherited, noErrs(), (errors, found) => match(found.declaration)
+    (error: Diagnostic) => add(errors, error)
+    () => errors)
 
   fun pureParents(errors: Set<Diagnostic>): Set<Diagnostic>
-    fun pure(found: FoundClass): Bool
-      ret match(found.fcClass)
+    fun pure(found: FoundParent): Bool
+      ret match(found.declaration)
         (parent: ClassStatement) => parent.isInterface
         () => true
 
     ret all(inherited, pure) ? errors : union(errors, oneErr(cls.lineRef, "Must only inherit from pure interfaces"))
 
   fun finalParents(errors: Set<Diagnostic>): Set<Diagnostic>
-    ret fold(inherited, errors, (acc, found) => match(found.fcClass)
+    ret fold(inherited, errors, (acc, found) => match(found.declaration)
       (parent: ClassStatement) if hasAttr(parent.attributes, "final") => add(acc,
           Diagnostic(cls.lineRef, $"Cannot inherit from final class '{parent.name}'"))
       () => acc)
@@ -70,7 +73,7 @@ fun _classChecks(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
 
   # Member fns CHECK under the same transient owner-wheres copy they compiled
   # under (withOwnerWheres).
-  ret _inheritanceErrors(cls.implements, resolver)
+  ret parentErrors
       |> (errors) => pureParents(errors)
       |> (errors) => finalParents(errors)
       |> (errors) => union(errors, _fragileWarnings(cls, inherited, resolver))
@@ -86,27 +89,6 @@ fun _classChecks(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
       |> (errors) => union(errors,
           attrErrs(cls.attributes, known, cls.lineRef, cls.isInterface ? "an interface" : "a class"))
       |> (errors) => union(errors, parameterAttrErrs(cls.parameters))
-
-# find_classes_or_error's ERROR half, reconstructed with the same messages.
-fun _inheritanceErrors(parents: List<TypeSpec>, resolver: Resolver): Set<Diagnostic>
-  fun named(name: String, lineRef: LineRef): Set<Diagnostic>
-    let found = findType(resolver, name)
-    if isEmpty(found.items)
-      ret oneErr(lineRef, $"Could not find class named \"{name}\"")
-    if sizeAtLeast(found.items, 2)
-      ret oneErr(lineRef, $"Found too many classes named \"{name}\"")
-    ret match(soleItem(found))
-      (:Found(statement = :ClassStatement)) => noErrs()
-      (:Found) => oneErr(lineRef, $"Found non-class named \"{name}\"")
-      () => noErrs()
-
-  fun one(parent: TypeSpec): Set<Diagnostic>
-    ret match(parent)
-      (spec: NamedSpec) => named(spec.name, spec.lineRef)
-      (spec: ClassSpec) => named(spec.name, spec.lineRef)
-      () => oneErr(parent.lineRef, "Class cannot inherit from this type \"<class 't'>\"")
-
-  ret fold(parents, noErrs(), (errors, parent) => union(errors, one(parent)))
 
 # A [foreign] class is an opaque handle the runtime hands out: no argument, no
 # subclasses, no constructor parameters, and nothing but [foreign] methods.
@@ -226,7 +208,7 @@ fun _isInt32Field(binding: LetStatement): Bool
 
 # Fragile-base warning: one method overriding several similar methods of a
 # SINGLE immediate parent.
-fun _fragileWarnings(cls: ClassStatement, inherited: List<FoundClass>, resolver: Resolver): Set<Diagnostic>
+fun _fragileWarnings(cls: ClassStatement, inherited: List<FoundParent>, resolver: Resolver): Set<Diagnostic>
   fun against(errors: Set<Diagnostic>, slot: Slot, parent: ClassStatement): Set<Diagnostic>
     # The deduped capture count, taken on the SAME walk that dedups.
     fun captured(acc: (seen: List<String>, count: Int), other: Slot): (seen: List<String>, count: Int)
@@ -244,7 +226,7 @@ fun _fragileWarnings(cls: ClassStatement, inherited: List<FoundClass>, resolver:
             true, "fragile-base"))
 
   fun slotErrors(errors: Set<Diagnostic>, slot: Slot): Set<Diagnostic>
-    ret fold(inherited, errors, (acc, found) => match(found.fcClass)
+    ret fold(inherited, errors, (acc, found) => match(found.declaration)
       (parent: ClassStatement) => against(acc, slot, parent)
       () => acc)
 

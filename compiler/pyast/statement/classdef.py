@@ -126,7 +126,7 @@ class ClassStatement(TypeStatement):
                 t.substitute_placeholders(x.get_type(), mapping, resolver))
                for x in statements if g.name_matches(x.name, query)]
         inherited = [found
-                     for xtype, parent in c.find_classes_or_error(self.implements, resolver)
+                     for xtype, parent in c.find_parents_or_error(self, resolver)
                      if isinstance(parent, ClassStatement)
                      for found in parent.find_typed_data(resolver, query,
                                                          c.parent_mapping(resolver, parent, xtype, mapping))]
@@ -215,7 +215,7 @@ class ClassStatement(TypeStatement):
         # `implements` is a flat list of individual interfaces (the parser splits
         # the `A | B` inheritance spelling — see __flatten_inheritance), so there
         # is no union left to unpack here.
-        resolved_inheritance = c.find_classes_or_error(self.implements, type_resolver)
+        resolved_inheritance = c.find_parents_or_error(self, type_resolver)
         resolved_classes = [(xtype, xcls) for (xtype, xcls) in resolved_inheritance if isinstance(xcls, ClassStatement)]
         classes = [xcls for (xtype, xcls) in resolved_classes]
         new_implements = [xtype for (xtype, xcls) in resolved_inheritance]
@@ -291,7 +291,7 @@ class ClassStatement(TypeStatement):
             return [Error(self.line_ref, "Missed compile step")]
 
         # Report any errors resolving any in the implements list
-        resolved_inheritance = c.find_classes_or_error(self.implements, resolver)
+        resolved_inheritance = c.find_parents_or_error(self, resolver)
         impl_err = [xerr for (xtype, xerr) in resolved_inheritance if isinstance(xerr, Error)]
 
         cls_type_err = [] if all(x[1].is_interface for x in resolved_inheritance if isinstance(x[1], ClassStatement)) else\

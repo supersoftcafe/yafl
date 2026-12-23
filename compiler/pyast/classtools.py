@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import langtools
-from typing import Iterable
 from itertools import groupby
 from functools import reduce
 import dataclasses
@@ -107,29 +106,53 @@ def invert_and_merge_slots(slots: list[s.ClassFunctionSlot]) -> dict[str, set[st
     return result
 
 
-def find_classes_or_error(
-        types: Iterable[t.TypeSpec],
+def find_parents_or_error(
+        cls: s.ClassStatement,
         resolver: g.Resolver
 ) -> list[tuple[t.TypeSpec, s.ClassStatement|p.Error]]:
-    def find_class_or_error(xtype: t.TypeSpec) -> tuple[t.TypeSpec, s.ClassStatement|p.Error]:
-        if not isinstance(xtype, t.NamedSpec) and not isinstance(xtype, t.ClassSpec):
-            return xtype, p.Error(xtype.line_ref, f"Class cannot inherit from this type \"{type(t)}\"")
-        found = resolver.find_type(xtype.name)
+    """The types `cls` inherits from, each with its declaration, or with the
+    error that keeps it from being a parent. One that inherits from `cls` in
+    its turn is such an error, so every walk over the parents found here ends."""
+    def declaration_or_error(written: t.TypeSpec) -> s.ClassStatement|p.Error:
+        if not isinstance(written, t.NamedSpec) and not isinstance(written, t.ClassSpec):
+            return p.Error(written.line_ref, "Class cannot inherit from this type")
+        found = resolver.find_type(written.name)
         if not found:
-            return xtype, p.Error(xtype.line_ref, f"Could not find class named \"{xtype.name}\"")
+            return p.Error(written.line_ref, f"Could not find class named \"{written.name}\"")
         if len(found) > 1:
-            return xtype, p.Error(xtype.line_ref, f"Found too many classes named \"{xtype.name}\"")
+            return p.Error(written.line_ref, f"Found too many classes named \"{written.name}\"")
         statement = found[0].statement
         if not isinstance(statement, s.ClassStatement):
-            return xtype, p.Error(xtype.line_ref, f"Found non-class named \"{xtype.name}\"")
-        # Preserve type_params from xtype (compiled to resolve aliases like NamedSpec)
+            return p.Error(written.line_ref, f"Found non-class named \"{written.name}\"")
+        return statement
+
+    def path_to_class(path: list[str], ancestor: s.ClassStatement) -> list[str]|None:
+        """The names on the way from `cls` back to itself through `ancestor`,
+        which `path` has led to; None when `ancestor` does not lead back."""
+        longer = path + [ancestor.name]
+        if ancestor.name == cls.name:
+            return longer
+        if ancestor.name in path:
+            return None     # a cycle further up, without `cls`: an error there
+        parents = (declaration_or_error(written) for written in ancestor.implements)
+        paths = (path_to_class(longer, parent) for parent in parents if isinstance(parent, s.ClassStatement))
+        return next((found for found in paths if found is not None), None)
+
+    def find_parent_or_error(written: t.TypeSpec) -> tuple[t.TypeSpec, s.ClassStatement|p.Error]:
+        parent = declaration_or_error(written)
+        if isinstance(parent, p.Error):
+            return written, parent
+        # Preserve the written type's parameters (compiled to resolve aliases like NamedSpec)
         # so _all_parents retains parameterization info for monomorphization.
-        raw_params = xtype.type_params if isinstance(xtype, (t.ClassSpec, t.NamedSpec)) else ()
-        compiled_params = tuple(rp.compile(resolver)[0] for rp in raw_params)
-        resolved = t.ClassSpec(xtype.line_ref, statement.name, compiled_params)
-        return resolved, statement
-    result = [find_class_or_error(xtype) for xtype in types]
-    return result
+        compiled_params = tuple(parameter.compile(resolver)[0] for parameter in written.type_params)
+        resolved = t.ClassSpec(written.line_ref, parent.name, compiled_params)
+        cycle = path_to_class([cls.name], parent)
+        if cycle is None:
+            return resolved, parent
+        names = " : ".join(f"`{g.bare_name(name)}`" for name in cycle)
+        return resolved, p.Error(written.line_ref, f"Circular inheritance: {names}")
+
+    return [find_parent_or_error(written) for written in cls.implements]
 
 
 def create_thunk(class_name: str, let: s.LetStatement, resolver: g.Resolver) -> cg_ir.Function:
