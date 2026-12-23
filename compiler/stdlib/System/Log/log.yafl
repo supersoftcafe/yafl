@@ -72,17 +72,26 @@ fun [foreign("yafl_log_span_start"), impure, sync] _spanStart(span: System::Int)
 fun [foreign("yafl_log_span_end"),   impure, sync] _spanEnd(span: System::Int): System::None
 
 # Run `f` inside span `name` of context `c`, returning its result. The clock
-# start and stop are statements, which `let`s are never reordered across, so
-# the span brackets exactly the work. As a pipeline stage:
+# starts in a statement, ahead of the work, and stops once the result is ready,
+# whether `f` suspends or not. As a pipeline stage:
 #
 #   let a = timed("codegen", "canonicalise", () => canonicaliseApp(x, profile))
 #     |> (y) => timed("codegen", "cleanup", () => cleanupApp(y))
-fun [impure] timed<R>(c: System::String, name: System::String, f: (): R): R
+#
+# Never inlined: the wait for the result belongs to this call, so its caller can
+# go on, and two timed calls can be under way at once.
+fun [impure, inline(never)] timed<R>(c: System::String, name: System::String, f: (): R): R
   let span = _spanOpen(c, name)
   _spanStart(span)
-  let r = f()
+  ret _spanEnded(span, f())
+
+# `result`, once it is ready and its span ended. A call that may suspend is
+# awaited where its result is used, and passing it to a call is a use. Never
+# inlined: without the call, `result` has no use before the span ends, so
+# nothing would wait for it.
+fun [impure, inline(never)] _spanEnded<R>(span: System::Int, result: R): R
   _spanEnd(span)
-  ret r
+  ret result
 
 # Counters aggregate in C and dump once at exit, so they are cheap enough for a
 # hot loop — the right tool where even a suppressed log call is too much.

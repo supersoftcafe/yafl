@@ -47,9 +47,12 @@ typedef struct { int32_t ctx; char name[LOG_CTX_NAME]; int64_t value; } log_coun
 static log_counter_t _counters[LOG_COUNTER_MAX];
 static int32_t       _counter_count = 0;
 
+// A span's slot is free again once it has ended, so LOG_SPAN_MAX is how many
+// can be open at once. One more than that is not kept, and logs nothing; the
+// first time, stderr says so.
 typedef struct { int32_t ctx; char name[LOG_CTX_NAME]; struct timespec t0; bool live; } log_span_t;
 static log_span_t _spans[LOG_SPAN_MAX];
-static int32_t    _span_count = 0;
+static bool       _span_loss_reported = false;
 
 // ── level names ─────────────────────────────────────────────────────────────
 static const char* _level_name(int32_t lvl, char* scratch, size_t n) {
@@ -297,6 +300,12 @@ EXPORT object_t* yafl_log_sss(object_t* self, int32_t l, str_t c, str_t f, str_t
 
 // ── metrics ─────────────────────────────────────────────────────────────────
 
+// Whether a span of context `ctx` is logged when it ends.
+static bool _span_shown_locked(int32_t ctx) {
+    int32_t threshold = (ctx >= 0) ? _ctxs[ctx].level : _global_level;
+    return threshold != 0 || getenv("YAFL_LOG_METRICS");
+}
+
 EXPORT object_t* yafl_log_span_open(object_t* self, str_t ctx_o, str_t name_o) {
     (void)self;
     if (!_initialised) yafl_log_init(NULL);
@@ -305,15 +314,20 @@ EXPORT object_t* yafl_log_span_open(object_t* self, str_t ctx_o, str_t name_o) {
 
     pthread_mutex_lock(&_lock);
     int32_t id = _intern_locked(ctx);
-    int32_t slot = -1;
-    if (_span_count < LOG_SPAN_MAX) slot = _span_count++;
-    if (slot >= 0) {
+    int32_t slot = 0;
+    while (slot < LOG_SPAN_MAX && _spans[slot].live) slot++;
+    if (slot < LOG_SPAN_MAX) {
         _spans[slot].ctx = id;
         snprintf(_spans[slot].name, LOG_CTX_NAME, "%s", nm);
         _spans[slot].live = true;
+    } else if (!_span_loss_reported && _span_shown_locked(id)) {
+        _span_loss_reported = true;
+        fprintf(stderr, "[yafl] more than %d spans open at once; the rest are not logged\n", LOG_SPAN_MAX);
     }
     pthread_mutex_unlock(&_lock);
-    return integer_from_int32_noalloc((int32_t)slot);   // opaque token; NOT a time
+    // An opaque token, NOT a time. LOG_SPAN_MAX when no slot was free, which
+    // start and end ignore.
+    return integer_from_int32_noalloc(slot);
 }
 
 EXPORT object_t* yafl_log_span_start(object_t* self, object_t* span_o) {
@@ -343,9 +357,7 @@ EXPORT object_t* yafl_log_span_end(object_t* self, object_t* span_o) {
     double secs = (double)(t1.tv_sec - sp->t0.tv_sec)
                 + (double)(t1.tv_nsec - sp->t0.tv_nsec) / 1e9;
     const char* ctx = (sp->ctx >= 0) ? _ctxs[sp->ctx].name : "?";
-    int32_t threshold = (sp->ctx >= 0) ? _ctxs[sp->ctx].level : _global_level;
-    bool show = threshold != 0 || getenv("YAFL_LOG_METRICS");
-    if (show) {
+    if (_span_shown_locked(sp->ctx)) {
         struct timespec now; clock_gettime(CLOCK_REALTIME, &now);
         struct tm tmv; gmtime_r(&now.tv_sec, &tmv);
         char stamp[40]; strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S", &tmv);

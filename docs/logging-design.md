@@ -125,7 +125,7 @@ at the call site and accept the cost, or emit two lines. The matrix can grow to
 Neither takes a format, so neither needs the matrix.
 
 ```yafl
-fun [impure] timed<R>(context: String, name: String, f: (): R): R
+fun [impure, inline(never)] timed<R>(context: String, name: String, f: (): R): R
 fun [foreign("yafl_log_count"), impure, sync] count(context: String, name: String, n: Int): None
 ```
 
@@ -138,11 +138,22 @@ let a = timed("codegen", "canonicalise", () => canonicaliseApp(x, profile))
 ```
 
 Inside, the span is three runtime calls — `_spanOpen` returns an opaque token,
-`_spanStart` starts its clock, `_spanEnd` prints the elapsed. The start and end
-are statements: `let`s may be reordered among themselves but never across a
-statement, so the work bound by `let r = f()` cannot move outside the span.
-Opening is separate from starting because the token comes back through a
-`let`, which on its own would leave the work free to move above it.
+`_spanStart` starts its clock, `_spanEnd` prints the elapsed. The start is a
+statement, which nothing after it is moved ahead of. Opening is separate from
+starting because the token comes back through a `let`, which on its own would
+leave the work free to move above it.
+
+The end needs more than its place in the code. A call that may suspend is
+awaited where its result is used, so a statement after `let r = f()` can run
+while the work is still going. The result is therefore handed to a function
+that ends the span and returns it: an argument has to be ready before a call is
+made. That function is never inlined, as the call is what waits. Nor is `timed`,
+so the wait is its own and not its caller's: two timed calls can be under way at
+once.
+
+The runtime keeps up to 256 open spans; a span's place is free again once it
+has ended. A span opened while all 256 are in use is not logged, and stderr says
+so once.
 
 Counters aggregate in C and dump once at exit, so they are safe in a hot loop —
 the right tool for anything per-op or per-function, where even a suppressed log
@@ -218,7 +229,7 @@ logging must never take the program down.
 | `YAFL_LOG_<CONTEXT>` | per-context override, e.g. `YAFL_LOG_GENERICS=20` |
 | `YAFL_LOG_DIR` | directory for the derived name; default `$TMPDIR` or `/tmp` |
 | `YAFL_LOG_FILE` | exact path, overriding the derivation |
-| `YAFL_LOG_METRICS` | dump counters/spans at exit even when lines are off |
+| `YAFL_LOG_METRICS` | log spans as they end, and counters at exit, even when lines are off |
 
 Default-off for the LEVEL still matters: a released compiler must pay nothing
 for logging nobody asked for, and with the level off no file is created.

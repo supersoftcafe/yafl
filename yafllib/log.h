@@ -25,7 +25,7 @@ enum {
 // once from thread_start; safe to call again (idempotent).
 void yafl_log_init(const char* argv0);
 
-// Flushes counters and unfinished spans. Called at exit.
+// Flushes counters. Called at exit.
 void yafl_log_shutdown(void);
 
 // True when `level` passes the threshold for `context`. Exposed so the runtime
@@ -57,9 +57,10 @@ EXPORT object_t* yafl_log_sss(object_t* self, int32_t lvl, str_t ctx, str_t fmt,
 
 // ── metrics ─────────────────────────────────────────────────────────────────
 // span_open allocates a span and returns its opaque token; span_start starts
-// its clock and span_end prints the elapsed, each returning None (NULL). Two
-// calls open a span so that the clock start is a statement of its own, which
-// the work being timed cannot be reordered above. YAFL never sees the number.
+// its clock; span_end prints the elapsed and frees the span. The last two
+// return None (NULL). Two calls open a span so that the clock start is a
+// statement of its own, which the work being timed cannot be reordered above.
+// YAFL never sees the number.
 EXPORT object_t* yafl_log_span_open(object_t* self, str_t ctx, str_t name);
 EXPORT object_t* yafl_log_span_start(object_t* self, object_t* span);
 EXPORT object_t* yafl_log_span_end(object_t* self, object_t* span);

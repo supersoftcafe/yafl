@@ -396,16 +396,17 @@ def compile_and_run_stdlib_capture(source: str, timeout: int = 5,
             pass
 
 
-def compile_to_binary(source: str, optimization_level: int = 0, profile: bool = False) -> str:
+def compile_to_binary(source: str, optimization_level: int = 0, profile: bool = False,
+                      args: "list[str] | tuple[str, ...]" = ()) -> str:
     """Compile yafl source (with stdlib) to a runnable binary with the compiler
-    under test (`-o`), and return its path. The caller owns the file and must
-    unlink it. For tests that need to drive the process directly — e.g. an
+    under test (`-o`), and return its path. `args`: further compiler arguments.
+    The caller owns the file and must unlink it. For tests that need to drive the process directly — e.g. an
     interactive stdin pipe held open — rather than the one-shot helpers."""
     with tempfile.NamedTemporaryFile(suffix="", delete=False) as tmp:
         binary = tmp.name
     with tempfile.TemporaryDirectory() as td:
         r = _compile(source, "test.yafl", ["-o", binary], optimization_level, profile,
-                     (), False, Path(td))
+                     (), False, Path(td), args=args)
     if r.returncode != 0:
         os.unlink(binary)
         raise AssertionError(f"compilation failed (exit {r.returncode}):\n{r.stdout}{r.stderr}")
