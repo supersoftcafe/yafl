@@ -144,16 +144,17 @@ follow, stopping before lowering. Every error a program can have is found by
 then; one found later is a compiler bug, not something to show the user.
 
 The first analysis is of the whole program, and so is one the client asks for
-with `yafl/analyse`. It leaves a baseline: each file's text, and its
-statements converged and prepared for the checks. Every other analysis is of
-the files edited since: those whose text is not the baseline's, and those
-added or removed. They converge and are checked as a layer of their own, on
-the baseline's other files, as the program is on the libraries, so an edit
-costs what its files cost, not what the program does. Every file not edited
-keeps what the baseline found in it: its diagnostics, its uses of names and its
-declarations. So an edit that breaks another file shows there only at the next
-whole analysis. The editor asks for one with the command **YAFL: Analyse the
-Whole Workspace**. A client that can refresh
+with `yafl/analyse`. It leaves a baseline: each file's text, and its statements
+converged and prepared for the checks, with the index names are looked up in.
+Every other analysis is of the files edited since: those whose text is not the
+baseline's, and those added or removed. They converge and are checked as a
+layer of their own, on the baseline's other files, as the program is on the
+libraries. The other files are not indexed again: their indexes are merged. So
+an edit costs what its files cost and that merge, not what the program does.
+Every file not edited keeps what the baseline found in it: its diagnostics, its
+uses of names and its declarations. So an edit that breaks another file shows
+there only at the next whole analysis. The editor asks for one with the command
+**YAFL: Analyse the Whole Workspace**. A client that can refresh
 (`workspace.diagnostics.refreshSupport`) is then sent
 `workspace/diagnostic/refresh`, the one request the server makes, so that it
 pulls every document's diagnostics again.

@@ -355,6 +355,22 @@ class TestDiagnostics(_Workspace):
         self.assertEqual([], items[2])
         self.assertEqual([(3, 17, 1, "Failed to resolve nosuch")], self._summary(items[3]))
 
+    def test_an_edited_file_put_back_is_one_of_the_others_again(self):
+        # Two files edited at once are analysed together, and nothing of either
+        # as the whole analysis found it is seen. With one of them put back,
+        # the other is analysed on it as the whole analysis found it.
+        self._write("main.yafl", self._CALLS_HELPER)
+        self._write("lib/helper.yafl", self._HELPER)
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("lib/helper.yafl", self._NO_HELPER),
+                              self._open("main.yafl", self._CALLS_HELPER + "fun more(): Int\n  ret helper()\n"),
+                              self._pull(3, "main.yafl"),
+                              self._change("lib/helper.yafl", self._HELPER, 2),
+                              self._pull(4, "main.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual({3, 5}, {line for line, _, _, message in self._summary(items[3]) if "helper" in message})
+        self.assertEqual([], items[4])
+
     def test_overloads_in_the_other_files_are_seen(self):
         # One namespace across the edited file and the rest: the overloads of
         # both are candidates, and the right one is chosen for each call.
