@@ -74,6 +74,10 @@ class _Workspace(TestCase):
     def _uri(self, unit: str) -> str:
         return (self.root / unit).as_uri()
 
+    def _open(self, unit: str, text: str, version: int = 1) -> dict:
+        return _notification("textDocument/didOpen", {"textDocument": {
+            "uri": self._uri(unit), "languageId": "yafl", "version": version, "text": text}})
+
     def _replies(self, *messages: dict, env: dict | None = None, capabilities: dict | None = None) -> list[dict]:
         stream = [_request(1, "initialize", {"rootUri": self.root.as_uri(), "capabilities": capabilities or {}}),
                   _notification("initialized"), *messages,
@@ -207,10 +211,6 @@ class TestDiagnostics(_Workspace):
 
     def _pull(self, id_, unit: str) -> dict:
         return _request(id_, "textDocument/diagnostic", {"textDocument": {"uri": self._uri(unit)}})
-
-    def _open(self, unit: str, text: str, version: int = 1) -> dict:
-        return _notification("textDocument/didOpen", {"textDocument": {
-            "uri": self._uri(unit), "languageId": "yafl", "version": version, "text": text}})
 
     def _change(self, unit: str, text: str, version: int) -> dict:
         return _notification("textDocument/didChange", {
@@ -487,6 +487,256 @@ class TestDiagnostics(_Workspace):
         self.assertEqual([], items[3])
         self.assertIn("invalid regex", " ".join(message for *_, message in self._summary(items[4])))
 
+    # ── files with parse errors (#243) ──
+
+    _USES = "namespace Main\nimport System\nimport System::Containers\n"
+
+    # What is typed, in a program with nothing wrong in it: the program, a line
+    # of it, and that line half typed. The rest of the program needs the line.
+    _HALF_TYPED = {
+        "a returned value": (
+            "fun twice(n: Int): Int\n  ret n * 2\n"
+            "fun main(): Int\n  ret twice(1)\n",
+            "  ret n * 2\n", "  ret n * (\n"),
+        "a local's value": (
+            "fun main(): Int\n  let n = 1\n  let more = n + 1\n  ret more * n\n",
+            "  let more = n + 1\n", "  let more = n.\n"),
+        "the one use of a local": (
+            "fun main(): Int\n  let n = 1\n  ret length(\"ab\") + n\n",
+            "  ret length(\"ab\") + n\n", "  ret length(\"ab\" + n\n"),
+        "a destructured value": (
+            "fun pair(): (:Int, :Int)\n  ret (1, 2)\n"
+            "fun main(): Int\n  let (a, b) = pair()\n  ret a + b\n",
+            "  let (a, b) = pair()\n", "  let (a, b) = pair(\n"),
+        "a condition": (
+            "fun main(): Int\n  let n = 1\n  if n > 0\n    ret n\n  else\n    ret 0\n  ret 2\n",
+            "  if n > 0\n", "  if n > (\n"),
+        "a function's parameters": (
+            "fun helper(n: Int): Int\n  ret n\n"
+            "fun main(): Int\n  ret helper(1)\n",
+            "fun helper(n: Int): Int\n", "fun helper(n: Int, : Int\n"),
+        "a function's result": (
+            "fun helper(n: Int): Int\n  ret n\n"
+            "fun main(): Int\n  ret helper(1) + 1\n",
+            "fun helper(n: Int): Int\n", "fun helper(n: Int): System::\n"),
+        "a function's result, over a line that can be read as one": (
+            "fun sizeOf(text: String|None): Int => match(text)\n  (some: String) => length(some)\n  () => 0\n"
+            "fun main(): Int\n  ret sizeOf(\"ab\") + 1\n",
+            "fun sizeOf(text: String|None): Int => match(text)\n", "fun sizeOf(text: String|None):\n"),
+        "a function's value, on the line of its header": (
+            "fun twice(n: Int): Int => n * 2\n"
+            "fun main(): Int\n  ret twice(1) + 1\n",
+            "fun twice(n: Int): Int => n * 2\n", "fun twice(n: Int): Int => n * (\n"),
+        "a constant's value": (
+            "let limit: Int = 5\n"
+            "fun main(): Int\n  ret limit + 1\n",
+            "let limit: Int = 5\n", "let limit: Int = 5 +\n"),
+        "a constant's type": (
+            "let limit: Int = 5\n"
+            "fun main(): Int\n  ret limit + 1\n",
+            "let limit: Int = 5\n", "let limit: System:: = 5\n"),
+        "a body that gives the function its type": (
+            "fun half(n: Int) => (n, n / 2)\n"
+            "fun main(): Int\n  let (n, m) = half(4)\n  ret n + m\n",
+            "fun half(n: Int) => (n, n / 2)\n", "fun half(n: Int) => (n, n /\n"),
+        "a function's attributes": (
+            "fun [inline] helper(n: Int): Int\n  ret n\n"
+            "fun main(): Int\n  ret helper(1)\n",
+            "fun [inline] helper(n: Int): Int\n", "fun [inline helper(n: Int): Int\n"),
+        "a class's keyword": (
+            "class [final] Point(x: Int)\n"
+            "fun main(): Int\n  ret Point(1).x\n",
+            "class [final] Point(x: Int)\n", "clas [final] Point(x: Int)\n"),
+        "a class's parent": (
+            "interface Sized\n  fun area(): Int\n"
+            "class Square(side: Int): Sized\n  fun area(): Int\n    ret side * side\n"
+            "fun total(shape: Sized): Int\n  ret shape.area()\n"
+            "fun main(): Int\n  ret total(Square(2)) + Square(3).area()\n",
+            "class Square(side: Int): Sized\n", "class Square(side: Int): System::\n"),
+        "a class's fields, reached through a function": (
+            "class [final] Point(x: Int, y: Int)\n"
+            "fun origin(): Point\n  ret Point(0, 0)\n"
+            "fun main(): Int\n  ret origin().x\n",
+            "class [final] Point(x: Int, y: Int)\n", "class [final] Point(x: Int, y:\n"),
+        "a method": (
+            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n  fun half(): Int\n    ret x / 2\n"
+            "fun main(): Int\n  ret Point(1).twice() + Point(4).half()\n",
+            "  fun twice(): Int\n", "  fun twice(: Int\n"),
+        "a method's keyword": (
+            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+            "fun main(): Int\n  ret Point(1).twice()\n",
+            "  fun twice(): Int\n", "  fu twice(): Int\n"),
+        "names that a tuple gives the program": (
+            "fun limits(): (:Int, :Int)\n  ret (1, 2)\n"
+            "let (low, high) = limits()\n"
+            "fun main(): Int\n  ret low + high\n",
+            "let (low, high) = limits()\n", "let (low, high) = limits(\n"),
+        "the types in a tuple": (
+            "fun pair(): (:Int, :Int)\n  ret (1, 2)\n"
+            "fun main(): Int\n  let (a, b) = pair()\n  ret a + b\n",
+            "fun pair(): (:Int, :Int)\n", "fun pair(): (Int, Int)\n"),
+        "a variant": (
+            "enum Shape\n  enum Circle(radius: Int)\n  enum Square(side: Int)\n"
+            "fun size(shape: Shape): Int\n  ret match(shape)\n"
+            "    (circle: Circle) => circle.radius\n    (square: Square) => square.side\n"
+            "fun main(): Int\n  ret size(Square(1)) + size(Circle(2))\n",
+            "  enum Square(side: Int)\n", "  enum Square(side:\n"),
+        "a line among the variants": (
+            "enum Shape\n  enum Circle(radius: Int)\n  enum Square(side: Int)\n"
+            "fun main(): Int\n  ret match(Square(1))\n    (square: Square) => square.side\n",
+            "  enum Circle(radius: Int)\n", "  enum Circle(radius: Int)\n  enu\n"),
+        "an enum's own fields": (
+            "enum Shape(name: String)\n  enum Circle(radius: Int)\n  enum Square(side: Int)\n"
+            "fun main(): Int\n  ret Square(\"s\", 1).side + length(Circle(\"c\", 2).name)\n",
+            "enum Shape(name: String)\n", "enum Shape(name:\n"),
+        "a class that an enum compared elsewhere holds": (
+            "enum Colour\n  enum Red()\n  enum Blue()\n"
+            "class [final] Point(x: Int)\n"
+            "enum Mark(at: Point, colour: Colour)\n"
+            "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
+            "fun main(): Int\n  ret same(Mark(Point(1), Red()).colour, Blue()) ? 1 : 0\n",
+            "class [final] Point(x: Int)\n", "class [final] Point(x: Int\n"),
+        "a type's name": (
+            "typealias Count: Int\n"
+            "class [final] Tally(count: Count)\n"
+            "fun main(): Int\n  ret Tally(1).count + 1\n",
+            "typealias Count: Int\n", "typealias Count:\n"),
+        "an interface that an instance makes ambient": (
+            "interface Named<T>\n  fun nameOf(value: T): String\n"
+            "instance [ambient] Named<Int>\n  fun nameOf(value: Int): String\n    ret \"int\"\n"
+            "fun main(): Int\n  ret length(nameOf(1))\n",
+            "interface Named<T>\n", "interface Named<T\n"),
+        "an instance": (
+            "interface Named<T>\n  fun nameOf(value: T): String\n"
+            "instance [ambient] Named<Int>\n  fun nameOf(value: Int): String\n    ret \"int\"\n"
+            "fun main(): Int\n  ret length(nameOf(1))\n",
+            "instance [ambient] Named<Int>\n", "instance [ambient] Named<\n"),
+        "an import, for an enum's field": (
+            "enum Many(items: List<Int>)\n"
+            "enum Colour\n  enum Red()\n  enum Blue()\n"
+            "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
+            "fun main(): Int\n  ret same(Red(), Blue()) ? 1 : size(setOf(1))\n",
+            "import System::Containers\n", "import System::\n"),
+        "a namespace": (
+            "fun main(): Int\n  ret Other::helper()\n"
+            "namespace Other\nimport System\nfun helper(): Int\n  ret 0\n",
+            "namespace Other\n", "namespace\n"),
+    }
+
+    def _parse_errors(self, text: str) -> list[tuple]:
+        """What a compile says of `text`: where, as the server counts, and what."""
+        import re
+        path = self.root.parent / "compiled.yafl"
+        path.write_text(text)
+        r = subprocess.run([shared_bootstrap_binary(), "-c", "/dev/null", str(path)], capture_output=True, text=True)
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        found = [re.fullmatch(r"compiled\.yafl\[(\d+):(\d+)\] - (.*)", line) for line in r.stdout.splitlines()]
+        self.assertTrue(found and all(found), r.stdout)
+        return [(int(m[1]) - 1, int(m[2]) - 1, 1, m[3]) for m in found]
+
+    def test_what_a_parse_error_skips_brings_no_other_error(self):
+        # Neither after an edit, nor in an analysis of the whole program: the
+        # parse errors a compile reports, and nothing for want of the line.
+        asked, half_typed = [], {}
+        for name, (program, line, typed) in self._HALF_TYPED.items():
+            text = self._USES + program
+            self.assertEqual(1, text.count(line), name)
+            half_typed[name] = text.replace(line, typed)
+            asked += [self._open("main.yafl", text), _request(f"{name}, start", "yafl/analyse"),
+                      self._pull(f"{name}, whole", "main.yafl"),
+                      self._change("main.yafl", half_typed[name], 2),
+                      self._pull(f"{name}, edited", "main.yafl"),
+                      _request(f"{name}, again", "yafl/analyse"),
+                      self._pull(f"{name}, analysed", "main.yafl")]
+        items = self._session(*asked)
+        for name, text in half_typed.items():
+            with self.subTest(typing=name):
+                self.assertEqual([], self._summary(items[f"{name}, whole"]))
+                expected = self._parse_errors(text)
+                self.assertEqual(expected, self._summary(items[f"{name}, edited"]))
+                self.assertEqual(expected, self._summary(items[f"{name}, analysed"]))
+
+    # `uses` gives `helper` the wrong type, and `other` names what is not there.
+    _WITH_ERRORS = ("namespace Main\nimport System\n"
+                    "fun helper(n: Int): Int\n  let more = n + 1\n  ret more\n"
+                    "fun uses(): Int\n  ret helper(\"text\")\n"
+                    "fun other(): Int\n  ret nosuch\n")
+
+    def test_a_name_missing_from_a_file_that_does_not_parse_brings_no_error(self):
+        # `helper`, and then `twice`, cannot be told from what is written, but
+        # the file declared it when it was last analysed. Once the file parses,
+        # it is not there.
+        text = (self._USES + "class [final] Point(x: Int)\n  fun half(): Int\n    ret x / 2\n"
+                "  fun twice(): Int\n    ret x * 2\n"
+                "fun helper(n: Int): Int\n  ret n\n"
+                "fun main(): Int\n  ret helper(1) + Point(1).twice()\n")
+        header = "helper(n: Int): Int"
+        no_helper = text.replace(header, "helpern: Int): Int")
+        no_twice = text.replace("  fun twice(): Int\n    ret x * 2\n", "  fun\n")
+        renamed = text.replace(header, "helped(n: Int): Int")
+        self._write("main.yafl", text)
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("main.yafl", no_helper), self._pull(3, "main.yafl"),
+                              self._change("main.yafl", no_twice, 2), self._pull(4, "main.yafl"),
+                              self._change("main.yafl", renamed, 3), self._pull(5, "main.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual(self._parse_errors(no_helper), self._summary(items[3]))
+        self.assertEqual(self._parse_errors(no_twice), self._summary(items[4]))
+        self.assertIn((11, 6, 1, "Failed to resolve helper"), self._summary(items[5]))
+
+    def test_a_file_with_a_parse_error_shows_its_other_errors(self):
+        # The parse error is in a body, so what calls that function is checked
+        # against it as before.
+        typed = self._WITH_ERRORS.replace("  let more = n + 1\n", "  let more = n +\n")
+        self._write("main.yafl", self._WITH_ERRORS)
+        items = self._session(self._pull(2, "main.yafl"), self._open("main.yafl", typed), self._pull(3, "main.yafl"))
+        others = self._summary(items[2])
+        self.assertLessEqual({6, 8}, {line for line, *_ in others})
+        self.assertEqual(sorted(self._parse_errors(typed) + others), sorted(self._summary(items[3])))
+
+    def test_a_value_that_cannot_be_read_costs_only_itself(self):
+        # What is before it says what `helper` and `limit` are, so what uses
+        # them is checked.
+        text = ("namespace Main\nimport System\n"
+                "fun helper(n: Int): Int => n + 1\nlet limit: Int = 5\n"
+                "fun uses(): Int\n  ret helper(\"text\")\n"
+                "fun other(): String\n  ret limit\n")
+        typed = text.replace("=> n + 1\n", "=> n +\n").replace("= 5\n", "= 5 * (\n")
+        self._write("main.yafl", text)
+        items = self._session(self._pull(2, "main.yafl"), self._open("main.yafl", typed), self._pull(3, "main.yafl"))
+        others = self._summary(items[2])
+        self.assertEqual({5, 7}, {line for line, *_ in others})
+        self.assertEqual(sorted(self._parse_errors(typed) + others), sorted(self._summary(items[3])))
+
+    def test_only_what_needs_a_skipped_declaration_goes_unchecked(self):
+        # `uses` cannot be checked without `helper`; `other` can.
+        typed = self._WITH_ERRORS.replace("helper(n: Int)", "helper(n: Int, ")
+        self._write("main.yafl", typed)
+        items = self._session(self._pull(2, "main.yafl"), self._open("main.yafl", self._WITH_ERRORS),
+                              self._pull(3, "main.yafl"))
+        others = [error for error in self._summary(items[3]) if error[0] >= 7]
+        self.assertTrue(others)
+        self.assertEqual(sorted(self._parse_errors(typed) + others), sorted(self._summary(items[2])))
+
+    def test_the_other_files_are_analysed_beside_one_that_does_not_parse(self):
+        self._write("broken.yafl", "namespace Main\nimport System\nfun broken(: Int\n")
+        self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n  ret nosuch\n")
+        items = self._session(self._pull(2, "main.yafl"), self._pull(3, "broken.yafl"))
+        self.assertIn((3, 6, 1, "Failed to resolve nosuch"), self._summary(items[2]))
+        self.assertEqual([2], [line for line, *_ in self._summary(items[3])])
+
+    def test_a_file_that_parses_again_has_the_program_analysed_again(self):
+        # The first analysis has no `helper` to check main.yafl against. Once
+        # there is one, what is wrong there shows without being asked for.
+        self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n  ret helper(\"text\")\n")
+        self._write("lib/helper.yafl", "namespace Main\nimport System\nfun helper(n: Int, : Int\n  ret n\n")
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("lib/helper.yafl", "namespace Main\nimport System\n"
+                                                            "fun helper(n: Int): Int\n  ret n\n"),
+                              self._pull(3, "main.yafl"))
+        self.assertEqual([], items[2])
+        self.assertTrue(items[3])
+
     def test_a_whole_analysis_asks_the_client_to_pull_again(self):
         # Only a client that says it can refresh is asked.
         self._write("main.yafl", self._CLEAN)
@@ -726,6 +976,68 @@ class TestNavigation(_Workspace):
         self.assertEqual((point, 2, "x"), self._where(got[2]))
         self.assertIn((main, 4, "x"), [self._where(location) for location in got[3]])
         self.assertEqual([(main, 4, "twice")], [self._where(location) for location in got[4]])
+
+    # ── files with parse errors (#243) ──
+
+    @staticmethod
+    def _start(location: dict | None) -> tuple | None:
+        """Where a location starts: its file, line and character."""
+        if location is None:
+            return None
+        start = location["range"]["start"]
+        return (location["uri"], start["line"], start["character"])
+
+    def test_names_resolve_around_a_parse_error(self):
+        # In the function being typed in, in the one after it, and to the local
+        # whose value is half typed.
+        text = ("namespace Main\nimport System\n"
+                "class [final] Point(x: Int)\n"
+                "fun area(p: Point): Int\n"
+                "  let w = p.x\n"
+                "  let h = p.\n"
+                "  ret w * h + helper()\n"
+                "fun helper(): Int\n"
+                "  ret area(Point(1))\n")
+        self._write("main.yafl", text)
+        main = self._uri("main.yafl")
+        got = self._session(
+            self._at(2, "textDocument/definition", "main.yafl", 6, 6),    # w
+            self._at(3, "textDocument/definition", "main.yafl", 6, 10),   # h, half typed
+            self._at(4, "textDocument/definition", "main.yafl", 6, 14),   # helper
+            self._at(5, "textDocument/definition", "main.yafl", 4, 12),   # x, of the line before
+            self._at(6, "textDocument/definition", "main.yafl", 8, 6),    # area, from the function after it
+            self._at(7, "textDocument/references", "main.yafl", 7, 4,     # helper, used in the broken function
+                     context={"includeDeclaration": False}))
+        self.assertEqual((main, 4, 6), self._start(got[2]))
+        self.assertEqual((main, 5, 6), self._start(got[3]))
+        self.assertEqual((main, 7, 4), self._start(got[4]))
+        self.assertEqual((main, 2, 20), self._start(got[5]))
+        self.assertEqual((main, 3, 4), self._start(got[6]))
+        self.assertEqual([(main, 6, 14)], [self._start(location) for location in got[7]])
+
+    def test_a_declaration_that_cannot_be_read_is_still_found(self):
+        # From a file that was not edited, whose uses are as the last whole
+        # analysis found them, and from the one it is in: where it is now. Of
+        # `helper` the attributes can be read, and end on a line of their own.
+        point_text = ("namespace Main\nimport System\n"
+                      "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+                      "fun [inline,\n     impure] helper(): Point\n  ret Point(1)\n")
+        self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n  ret helper().twice()\n")
+        self._write("lib/point.yafl", point_text)
+        point, main = self._uri("lib/point.yafl"), self._uri("main.yafl")
+        typed = (point_text.replace("import System\n", "import System\n\n")
+                 .replace("Point(x: Int)\n", "Point(x: Int,\n").replace("helper()", "helper("))
+        got = self._session(
+            self._at(2, "textDocument/definition", "main.yafl", 3, 6),
+            self._open("lib/point.yafl", typed),
+            self._at(3, "textDocument/definition", "main.yafl", 3, 6),        # helper
+            self._at(4, "textDocument/definition", "main.yafl", 3, 15),       # twice, a member of Point
+            self._at(5, "textDocument/references", "lib/point.yafl", 4, 6,    # twice, from where it is
+                     context={"includeDeclaration": False}))
+        self.assertEqual((point, 6, 13), self._start(got[2]))
+        self.assertEqual((point, 7, 13), self._start(got[3]))
+        self.assertEqual((point, 4, 6), self._start(got[4]))
+        self.assertEqual([(main, 3, 15)], [self._start(location) for location in got[5]])
 
     def test_a_qualified_name_is_the_end_of_its_path(self):
         text = "namespace Main\nimport System\nfun main(): Int\n  ret System::length(\"ab\")\n"

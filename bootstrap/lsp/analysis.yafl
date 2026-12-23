@@ -8,10 +8,10 @@
 # The program is the top layer. An analysis parses it, converges it on the
 # converged libraries, and runs the check phase on it alone, on the checked
 # libraries: what a compile does to every layer at once (`analyse`), done to
-# the one layer that changes. A program that does not parse gets its parse
-# errors and nothing more. Once a whole analysis has converged the program,
-# later analyses re-analyse only the units edited since, as a layer on the
-# rest (#235).
+# the one layer that changes. A file that does not parse is analysed as far as
+# it could be read, and its parse errors are reported beside what is found
+# (#243). Once a whole analysis has converged the program, later analyses
+# re-analyse only the units edited since, as a layer on the rest (#235).
 
 namespace Bootstrap::Lsp::Analysis
 
@@ -29,6 +29,7 @@ import Bootstrap::Driver::Main
 import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::Converge
 import Bootstrap::Lower::Ast::Regexes
+import Bootstrap::Lsp::Doubts
 import Bootstrap::Lsp::Navigation
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
@@ -176,10 +177,14 @@ fun _baseOf(layers: List<List<SourceFile>>): RRoot|None
 # analysis (#235).
 #
 # Parsing is per unit, and a unit whose text has not changed is not parsed
-# again.
+# again. A unit with parse errors has the statements that could be read, and is
+# analysed like any other; only what the errors leave in doubt is not checked
+# (doubts.yafl).
 
-# A unit as last parsed: its text, and its statements or its parse errors.
-class [final] ParsedUnit(text: String, parsed: List<Statement>|Set<Diagnostic>)
+# A unit as last parsed: its text, the statements that could be read, its parse
+# errors, and its declarations as the other units see them.
+class [final] ParsedUnit(text: String, statements: List<Statement>, errors: Set<Diagnostic>,
+    signatures: List<Signature>)
 
 # Every unit of `sources`, parsed again only when its text is not the one
 # `cache` holds for it.
@@ -187,29 +192,51 @@ fun parsedUnits(cache: Dict<String, ParsedUnit>, sources: List<LibSource>): Dict
   fun parsedUnit(source: LibSource): ParsedUnit
     ret match(get(cache, source.fileName))
       (cached: ParsedUnit) if cached.text == source.text => cached
-      () => ParsedUnit(source.text, parseUnit(source))
+      () => parseUnit(source)
+          |> (parsed) => ParsedUnit(source.text, parsed.statements, parsed.errors, signaturesOf(parsed.statements))
 
   ret fold(sources, Dict<String, ParsedUnit>(),
       (units: Dict<String, ParsedUnit>, source: LibSource) => put(units, source.fileName, parsedUnit(source)))
 
-# The units `names` as files, in that order; or every parse error among them.
-fun filesOf(units: Dict<String, ParsedUnit>, names: List<String>): List<SourceFile>|Set<Diagnostic>
-  fun added(found: (files: List<SourceFile>, errors: Set<Diagnostic>),
-      name: String): (files: List<SourceFile>, errors: Set<Diagnostic>)
+# The units `names` as files, in that order.
+fun _filesOf(units: Dict<String, ParsedUnit>, names: List<String>): List<SourceFile>
+  fun file(name: String): List<SourceFile>
     ret match(get(units, name))
-      (unit: ParsedUnit) => match(unit.parsed)
-        (statements: List<Statement>) => (files = append(found.files, SourceFile(name, statements)),
-            errors = found.errors)
-        (failures: Set<Diagnostic>) => (files = found.files, errors = union(found.errors, failures))
-      () => found
+      (unit: ParsedUnit) => listOf(SourceFile(name, unit.statements))
+      () => List()
 
-  ret fold(names, (files = List<SourceFile>(), errors = Set<Diagnostic>()), added)
-      |> (found) => isEmpty(found.errors) ? found.files : found.errors
+  ret flatMap(names, file)
 
 # The program's files: every unit, in unit-name order, as a compile parses them
 # (parseUnits).
-fun programFiles(units: Dict<String, ParsedUnit>): List<SourceFile>|Set<Diagnostic>
-  ret filesOf(units, sort(keys(units)))
+fun programFiles(units: Dict<String, ParsedUnit>): List<SourceFile>
+  ret _filesOf(units, sort(keys(units)))
+
+# Every parse error in the units `names`.
+fun parseErrorsOf(units: Dict<String, ParsedUnit>, names: Set<String>): Set<Diagnostic>
+  ret fold(names, Set<Diagnostic>(), (errors, name) => match(get(units, name))
+    (unit: ParsedUnit) => union(errors, unit.errors)
+    () => errors)
+
+# The names that parse errors leave in doubt anywhere in the program; None when
+# it has no parse errors. `earlier` are the units the rest of the program was
+# analysed with, if it was: what one of them declared, and it does not now that
+# it has parse errors, may be in what was skipped.
+fun _doubtsOf(units: Dict<String, ParsedUnit>, earlier: Dict<String, ParsedUnit>): Set<String>|None
+  fun signatures(name: String): List<Signature>
+    ret match(get(units, name))
+      (unit: ParsedUnit) => unit.signatures
+      () => List()
+
+  fun missing(name: String): List<String>
+    ret match(get(earlier, name), get(units, name))
+      (before: ParsedUnit, now: ParsedUnit) if !isEmpty(now.errors) => missingNames(before.signatures, now.signatures)
+      () => List()
+
+  if isEmpty(parseErrorsOf(units, keys(units)))
+    ret None
+  let names = sort(keys(units))
+  ret namesInDoubt(flatMap(names, signatures), flatMap(names, missing))
 
 
 # ── what an analysis finds ───────────────────────────────────────────────────
@@ -264,6 +291,15 @@ class [final] IndexedFile(file: SourceFile, index: Statements)
 class [final] Baseline(units: Dict<String, ParsedUnit>, converged: List<IndexedFile>, prepared: List<IndexedFile>,
     outcome: Outcome)
 
+# Whether a unit that did not parse when `baseline` was made does now. The rest
+# of the program was analysed without what could not be read of it, so it is
+# time for another whole analysis.
+fun isOutgrown(baseline: Baseline, units: Dict<String, ParsedUnit>): Bool
+  fun parses(among: Dict<String, ParsedUnit>, unit: String): Bool
+    ret isEmpty(parseErrorsOf(among, setOf(unit)))
+
+  ret any(keys(baseline.units), (unit) => !parses(baseline.units, unit) && parses(units, unit))
+
 # A whole analysis: what it found, and the baseline it leaves when the program
 # converged.
 class [final] Examined(outcome: Outcome, baseline: Baseline|None)
@@ -279,11 +315,9 @@ fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, Pars
       (files: LayerFiles) => Baseline(units, withIndexes(files.converged), withIndexes(files.prepared), layer.outcome)
       () => None
 
-  ret match(programFiles(units))
-    (errors: Set<Diagnostic>) => Examined(outcomeOf(errors), None)
-    (files: List<SourceFile>) => _layerExamined(libraries, root, files, libraries.base, libraries.checked, None,
-        enabled)
-        |> (layer) => Examined(layer.outcome, baselineOf(layer))
+  ret _layerExamined(libraries, root, programFiles(units), parseErrorsOf(units, keys(units)), _doubtsOf(units, Dict()),
+      libraries.base, libraries.checked, None, enabled)
+      |> (layer) => Examined(layer.outcome, baselineOf(layer))
 
 
 # ── the edited units ─────────────────────────────────────────────────────────
@@ -300,6 +334,12 @@ fun editedUnits(baseline: Baseline, units: Dict<String, ParsedUnit>): Set<String
 # The units `edited`, analysed on the baseline's others: converged on their
 # converged statements, checked on their prepared ones. Each edited unit's
 # declarations keep the names the baseline gave them (baselineNames).
+#
+# So does one that could not be read, which has left its name (#243): the units
+# not edited still lead to it, where it is being written now. It does not get
+# the baseline's version of the rest back. That is as old as the last whole
+# analysis, and the declaration is being changed; what uses it is not checked
+# until it can be read.
 fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units: Dict<String, ParsedUnit>,
     edited: Set<String>, enabled: Set<String>): Outcome
   # The indexes of the files not edited, in file order.
@@ -310,17 +350,14 @@ fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units:
   # `unit` as edited, its declarations named as the baseline named them.
   fun renamed(found: Dict<String, ParsedUnit>, unit: String): Dict<String, ParsedUnit>
     ret match(get(baseline.units, unit), get(found, unit))
-      (:ParsedUnit(parsed = earlier: List<Statement>), now: ParsedUnit(parsed = latest: List<Statement>)) => put(found,
-          unit, with now(parsed = baselineNames(earlier, latest)))
+      (before: ParsedUnit, now: ParsedUnit) => put(found, unit,
+          with now(statements = baselineNames(before.statements, now.statements)))
       () => found
 
-  ret fold(edited, units, renamed)
-      |> (current) => filesOf(current, sort(filter(edited, (unit) => contains(current, unit))))
-      |> (parsed) => match(parsed)
-        (errors: Set<Diagnostic>) => outcomeOf(errors)
-        (files: List<SourceFile>) => _layerExamined(libraries, root, files,
-            rootResolverOfIndexes(others(baseline.converged), libraries.base),
-            rootResolverOfIndexes(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
+  ret _filesOf(fold(edited, units, renamed), sort(edited))
+      |> (files) => _layerExamined(libraries, root, files, parseErrorsOf(units, edited),
+          _doubtsOf(units, baseline.units), rootResolverOfIndexes(others(baseline.converged), libraries.base),
+          rootResolverOfIndexes(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
 
 # The edited units' regex literals become globals of their own layer, named
 # apart from the baseline's (fixGlobalRegexes), as a library's are.
@@ -436,41 +473,67 @@ class [final] LayerOutcome(outcome: Outcome, files: LayerFiles|None)
 
 # The layer `files`, converged on `convergedBeneath` and checked on
 # `checkedBeneath`. Rule 1 (#136) first: the layer declares into no namespace
-# a library lists. `regexOwner` names the layer's regex globals.
-fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, convergedBeneath: RRoot|None,
-    checkedBeneath: RRoot|None, regexOwner: String|None, enabled: Set<String>): LayerOutcome
+# a library lists. `regexOwner` names the layer's regex globals. What is found
+# is beside `parseErrors`, the files' own. `doubts` are the names in doubt in the
+# program when any of it does not parse: a declaration they leave unsure is not
+# checked (doubts.yafl).
+fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, parseErrors: Set<Diagnostic>,
+    doubts: Set<String>|None, convergedBeneath: RRoot|None, checkedBeneath: RRoot|None, regexOwner: String|None,
+    enabled: Set<String>): LayerOutcome
   let statements = programStatements(files)
 
   # Rule 2 (#136), no orphan instances, then the check phase: on the layer's
-  # prepared files alone, resolving against those beneath. The folder may hold
-  # several programs (examples/), so mains are not counted.
+  # prepared files alone, resolving against those beneath, and against the
+  # declarations that are not checked. Those are the unsure ones, as parsed and
+  # as prepared, which has some of its own, such as the equality of an enum. The
+  # folder may hold several programs (examples/), so mains are not counted.
   fun diagnostics(converged: List<SourceFile>, prepared: List<SourceFile>): Set<Diagnostic>
-    let orphans = orphanErrors(_programOwner(libraries.index), programStatements(converged))
+    let unsure = match(doubts)
+      (names: Set<String>) => unsureAmong(concat(statements, programStatements(prepared)), names)
+      () => Set<String>()
+
+    fun isSure(statement: Statement): Bool
+      ret !contains(unsure, stmtName(statement))
+
+    let orphans = orphanErrors(_programOwner(libraries.index), filter(programStatements(converged), isSure))
     if !isEmpty(orphans)
       ret orphans
-    ret match(checkedProgram(prepared, checkedBeneath, enabled, false))
+    let split = partition(programStatements(prepared), isSure)
+    let checked = isEmpty(split.no) ? prepared
+        : map(prepared, (file) => with file(statements = filter(file.statements, isSure)))
+    let beneath = isEmpty(split.no) ? checkedBeneath : rootResolver(split.no, checkedBeneath)
+    ret match(checkedProgram(checked, beneath, enabled, false))
       (ok: AnOk) => ok.warnings
       (failed: AnFailed) => union(failed.errors, failed.warnings)
+
+  # A layer that does not settle may be waiting for what could not be read.
+  fun unsettled(diverged: CvDiverged): Set<Diagnostic>
+    ret doubts is None ? diverged.errors : Set()
 
   # The diagnostics, with the layer's uses and declarations: from the converged
   # statements, and the type names from the parsed ones.
   fun indexed(convergedFiles: List<SourceFile>, errors: Set<Diagnostic>): Outcome
     let converged = programStatements(convergedFiles)
-    ret Outcome(errors, uses(converged, statements, rootResolverOfFiles(convergedFiles, convergedBeneath)),
+    ret Outcome(union(parseErrors, errors),
+        uses(converged, statements, rootResolverOfFiles(convergedFiles, convergedBeneath)),
         declarations(converged, (unit: String) => $"{root}/{unit}", Dict()))
+
+  # When only `errors` were found, before the layer could converge.
+  fun stopped(errors: Set<Diagnostic>): LayerOutcome
+    ret LayerOutcome(outcomeOf(union(parseErrors, errors)), None)
 
   let misplaced = programNamespaceErrors(listedNamespaces(libraries.index), statements)
   if !isEmpty(misplaced)
-    ret LayerOutcome(outcomeOf(misplaced), None)
+    ret stopped(misplaced)
   let regexes = fixGlobalRegexes(listOf(files), listOf<String|None>(regexOwner))
   if !isEmpty(regexes.errors)
-    ret LayerOutcome(outcomeOf(regexes.errors), None)
+    ret stopped(regexes.errors)
   ret match(converge(head(regexes.layers) ?? List(), convergedBeneath))
     (ok: CvOk) => match(preparedLayer(ok.files, checkedBeneath))
       (prepared: List<SourceFile>) => LayerOutcome(indexed(ok.files, diagnostics(ok.files, prepared)),
           LayerFiles(ok.files, prepared))
-      (diverged: CvDiverged) => LayerOutcome(indexed(ok.files, diverged.errors), None)
-    (diverged: CvDiverged) => LayerOutcome(indexed(diverged.lastFiles, diverged.errors), None)
+      (diverged: CvDiverged) => LayerOutcome(indexed(ok.files, unsettled(diverged)), None)
+    (diverged: CvDiverged) => LayerOutcome(indexed(diverged.lastFiles, unsettled(diverged)), None)
 
 
 # ── tests ────────────────────────────────────────────────────────────────────

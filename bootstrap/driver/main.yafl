@@ -994,11 +994,9 @@ class [final] LoadErrors(diagnostics: Set<Diagnostic>)
 
 fun parseUnits(sources: List<LibSource>): List<SourceFile>|LoadErrors
   fun withUnit(found: (files: List<SourceFile>, errors: Set<Diagnostic>), source: LibSource,
-      unit: List<Statement>|Set<Diagnostic>): (files: List<SourceFile>, errors: Set<Diagnostic>)
-    ret match(unit)
-      (failures: Set<Diagnostic>) => (files = found.files, errors = union(found.errors, failures))
-      (parsed: List<Statement>) => (files = append(found.files, SourceFile(source.fileName, parsed)),
-          errors = found.errors)
+      unit: (statements: List<Statement>, errors: Set<Diagnostic>)): (files: List<SourceFile>, errors: Set<Diagnostic>)
+    ret (files = append(found.files, SourceFile(source.fileName, unit.statements)),
+        errors = union(found.errors, unit.errors))
 
   let sorted = sortBy(sources, (first, second) => first.fileName < second.fileName)
   # Each unit is parsed on a task of its own.
@@ -1006,12 +1004,15 @@ fun parseUnits(sources: List<LibSource>): List<SourceFile>|LoadErrors
       withUnit)
   ret isEmpty(found.errors) ? found.files : LoadErrors(found.errors)
 
-# One unit's statements, or its parse errors, each where it is in the unit.
-fun parseUnit(source: LibSource): List<Statement>|Set<Diagnostic>
-  ret match(parseProgram(source.text, source.fileName))
-    (failure: ParseFailure) => Set(map(failuresOf(failure),
-        (error) => Diagnostic(LineRef(source.fileName, error.line, error.column, error.length), error.message)))
-    (statements: List<Statement>) => statements
+# One unit's statements, as far as they could be read, and its parse errors, each
+# where it is in the unit. A unit with any is not compiled; the language server
+# analyses what was read of it (#243).
+fun parseUnit(source: LibSource): (statements: List<Statement>, errors: Set<Diagnostic>)
+  let parsed = parseRecovered(source.text, source.fileName)
+  ret (statements = parsed.statements,
+      errors = Set(map(parsed.failures,
+          (failure) => Diagnostic(LineRef(source.fileName, failure.line, failure.column, failure.length),
+              failure.message))))
 
 
 # ── --test: build a TEST binary from the [test] functions ────────────────────

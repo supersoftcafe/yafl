@@ -43,23 +43,25 @@ import Bootstrap::StdlibCandidates
 # fence was set (parselib.block's `ends_at_closer`). A match arm is such a block, so the bracket closing
 # around a multi-line match ends its last arm (#77). `errors` are what is wrong
 # in what parsed so far (an untyped tuple-type entry): the tree is still built,
-# as Python's Result carries a value and its errors together. Backtracking
-# resumes from an earlier state, so an abandoned alternative's errors go with it.
+# as Python's Result carries a value and its errors together. `skipped` are the
+# failures of what could not be read so far, which the tree is without (see
+# _parseStatements). Backtracking resumes from an earlier state, so an abandoned
+# alternative's errors go with it.
 
 class [final] ParserState(tokens: List<Token>, fenceLine: Int, fenceIndent: Int, filename: String, bracketDepth: Int,
-    endsAtCloser: Bool, errors: List<ParseFailure>)
+    endsAtCloser: Bool, errors: List<ParseFailure>, skipped: List<ParseFailure>)
 
-# A parse failure, and — when a statement list RECOVERED past it — the
-# failures found after it (`later`, in source order). See _parseStatements.
+# A parse failure, and, when it stands for several (_failureOf), the others
+# (`later`, in source order).
 class [final] ParseFailure(hard: Bool, message: String, line: Int, column: Int, length: Int, later: List<ParseFailure>)
 
-# Every failure a ParseFailure carries: itself, then what was recovered after it.
+# Every failure a ParseFailure stands for: itself, then the later ones.
 fun failuresOf(failure: ParseFailure): List<ParseFailure>
   ret prepend(ParseFailure(failure.hard, failure.message, failure.line, failure.column, failure.length, List()),
       failure.later)
 
-# Many failures as ONE: the first, carrying the rest. HARD — a block that
-# reported errors has committed, and must not be re-tried as an alternative.
+# Many failures as ONE: the first, carrying the rest. HARD — what reported
+# errors has committed, and must not be re-tried as an alternative.
 fun _failureOf(failures: List<ParseFailure>): ParseFailure|None
   ret match(head(failures))
     (failure: ParseFailure) => with failure(hard = true, later = dropOne(failures))
@@ -995,7 +997,7 @@ fun [tail] _nestedInterpolation(tokens: List<Token>): Token|None
     () => None
 
 fun _parseSlotTokens(split: InterpolationSplit, tokens: List<Token>): Expression|ParseFailure
-  let parsed = _parseExpression(ParserState(tokens, split.token.line, -1, split.filename, 0, false, List()))
+  let parsed = _parseExpression(ParserState(tokens, split.token.line, -1, split.filename, 0, false, List(), List()))
   ret match(parsed.v)
     (failure: ParseFailure) => failure.hard ? failure
         : with failure(hard = true, message = "could not parse the interpolation slot as one expression",
@@ -1460,55 +1462,201 @@ fun bareOf(name: String)
 # Nothing), mirroring __to_function / __to_function_oneliner.
 
 # Re-fence back to the enclosing block after a nested one.
-fun _blockExit(inner: ParserState, outer: ParserState) => with outer(tokens = inner.tokens, errors = inner.errors)
+fun _blockExit(inner: ParserState, outer: ParserState) => with outer(tokens = inner.tokens, errors = inner.errors,
+    skipped = inner.skipped)
 
-# Past a statement that failed, or left tokens in its block, from its start:
-# the errors found in it before then are kept, as Python keeps a failed item's.
-fun _skipFailed(start: ParserState, reached: ParserState): ParserState
-  ret _skipBlock(with start(errors = reached.errors))
-
-# ERROR RECOVERY. A statement that fails — or parses but leaves tokens in its
-# block — is recorded and SKIPPED: parsing resumes at the next statement, the
-# first token past the failed one's block fence. Indentation makes every
+# ERROR RECOVERY. A statement that cannot be read is SKIPPED: parsing resumes at
+# the next one, the first token past its block fence. Indentation makes every
 # statement block a synchronisation point, so one mistake costs one statement,
-# not the rest of the file, and every error in the file is reported in one
-# pass. A list that recorded any failure fails as a whole, carrying them all
-# (`failureOf`); the enclosing list records that and recovers in turn, so a
-# broken line deep in a function body is reported without hiding the next
-# function.
-fun _parseStatements(state: ParserState,
-    statements: List<Statement>): (v: List<Statement>|ParseFailure, rest: ParserState)
-  ret _statementsLoop(state, statements, List())
+# not the rest of the file, and every error in the file is reported in one pass.
+# A statement that can be read but leaves tokens in its block is kept, and the
+# tokens are skipped. So a list never fails: what it skipped is in the state, and
+# what holds the list is read as if that were not there. A broken line deep in a
+# function body costs neither the function nor the one after it.
+#
+# A reader of the tree has to know that parts are missing. `ParsedSource.skipped`
+# holds a failure for each. A declaration with any in it is marked (isPartlyRead).
+# One that could not be read itself has left what is known of it, its name above
+# all, and is marked as that (isRemnant).
+fun _parseStatements(state: ParserState): (v: List<Statement>, rest: ParserState)
+  ret _statementsLoop(state, List())
 
-fun [tail] _statementsLoop(state: ParserState, statements: List<Statement>,
-    errors: List<ParseFailure>): (v: List<Statement>|ParseFailure, rest: ParserState)
+fun [tail] _statementsLoop(state: ParserState, statements: List<Statement>): (v: List<Statement>, rest: ParserState)
   let token = _peek(state)
   if _isEof(token)
-    ret match(_failureOf(errors))
-      (failure: ParseFailure) => (failure, state)
-      () => (statements, state)
+    ret (statements, state)
   let inner = with state(fenceLine = token.line, fenceIndent = token.indent, bracketDepth = 0, endsAtCloser = false)
-  let parsed = _parseStatement(inner)
+  let read = _recovered(inner, _parseStatement(inner))
+  ret _statementsLoop(_blockExit(read.rest, state), concat(statements, read.statements))
+
+# What the parse of the statement at `start` gives its list, and the state past
+# its block: the statement, or, when it could not be read, what is left of it.
+# The errors found in it are kept either way, as Python keeps a failed item's.
+fun _recovered(start: ParserState,
+    parsed: (v: Statement|ParseFailure, rest: ParserState)): (statements: List<Statement>, rest: ParserState)
+  let reached = parsed.rest
+  let hasLeftovers = !_isEof(_peek(reached))
+
+  # A declaration with parts of it skipped is marked. What was read last may go on
+  # in the tokens left over, so the type of a `let` that got no further is not
+  # known, nor is the path of an `import` or a `namespace`. A stray line among an
+  # enum's variants ended them: it has those after the line too.
+  fun partlyRead(statement: Statement): Statement
+    ret match(statement)
+      (binding: LetStatement) if hasLeftovers && binding.defaultValue is None =>
+          with binding(attributes = append(binding.attributes, _partlyReadMark), declaredType = None)
+      (enumeration: EnumStatement) => with enumeration(attributes = append(enumeration.attributes, _partlyReadMark),
+          variants = _variantsIn(reached, enumeration.variants))
+      (named: NamedStatement) => with named(attributes = append(named.attributes, _partlyReadMark))
+      (imported: ImportStatement) => with imported(path = "")
+      (space: NamespaceStatement) => with space(path = "")
+      () => statement
+
+  # Leftover tokens are an error, unless something in the statement was skipped
+  # already, which says more (parselib.block).
+  fun kept(statement: Statement): (statements: List<Statement>, rest: ParserState)
+    let nothingSkipped = sameLen(start.skipped, reached.skipped)
+    let leftovers = hasLeftovers && nothingSkipped ? listOf(_hardFail("extra unexpected characters", reached)) : List()
+    ret (statements = listOf(nothingSkipped && !hasLeftovers ? statement : partlyRead(statement)),
+        rest = _skipRest(start, reached, leftovers))
+
   ret match(parsed.v)
-    (failure: ParseFailure) => _statementsLoop(_blockExit(_skipFailed(inner, parsed.rest), state), statements,
-        concat(errors, failuresOf(failure)))
-    (statement: Statement) => !_isEof(_peek(parsed.rest))
-        ? _statementsLoop(_blockExit(_skipFailed(inner, parsed.rest), state), statements,
-            concat(errors, listOf(_hardFail("extra unexpected characters", parsed.rest))))
-        : _statementsLoop(_blockExit(parsed.rest, state), append(statements, statement), errors)
+    (statement: Statement) => kept(statement)
+    (failure: ParseFailure) => (statements = _remnant(start), rest = _skipRest(start, reached, failuresOf(failure)))
+
+# The state past the block that `start` is in, when its parse got as far as
+# `reached` and `failures` are why it got no further.
+fun _skipRest(start: ParserState, reached: ParserState, failures: List<ParseFailure>): ParserState
+  ret _skipBlock(with start(tokens = reached.tokens, errors = reached.errors,
+      skipped = concat(reached.skipped, failures)))
 
 # Past every token inside the block's fence: where the next statement starts.
 fun [tail] _skipBlock(state: ParserState): ParserState
   ret _isEof(_peek(state)) ? state : _skipBlock(_bump(state))
 
-fun _parseStatement(state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+# Whether `token` is the first on its line.
+fun _startsLine(token: Token): Bool
+  ret token.column == token.indent + 1
+
+
+# ── what a skipped statement leaves ──────────────────────────────────────────
+
+# The marks of a declaration that is not all there, attributes no source can
+# write: one with parts of it skipped, and one that is all that is left of a
+# skipped statement.
+let _partlyReadMark: Attribute = Attribute("$skipped", None)
+let _remnantMark: Attribute = Attribute("$remnant", None)
+
+fun isPartlyRead(statement: Statement): Bool
+  ret match(statement)
+    (named: NamedStatement) => hasAttr(named.attributes, _partlyReadMark.name)
+    () => false
+
+fun isRemnant(statement: Statement): Bool
+  ret match(statement)
+    (named: NamedStatement) => hasAttr(named.attributes, _remnantMark.name)
+    () => false
+
+# What is left of the statement at `state`, which could not be read. A declaration
+# leaves its name, at the place and under the unique name it would have had, so
+# that what uses it still leads to it, and its attributes if they could be read,
+# on a declaration of its kind:
+#   * a `fun` or a `let`, a `let` with no value. Its type is known when an `=`
+#     follows, which says that it was read to its end;
+#   * a class, an interface or an enum, one with nothing of its header but with
+#     the members or variants that could be read. Errors in those are not
+#     reported while the header has its own, as nothing under it ever was;
+#   * a `typealias`, an interface with no members: a type nothing is known of.
+# An `import` or a `namespace` leaves itself without its path. Any other statement
+# leaves an action of nothing, and so does a declaration whose name cannot be
+# told: where only declarations go, it says that one is missing. A keyword alone
+# is a declaration not begun, and leaves nothing.
+fun _remnant(state: ParserState): List<Statement>
+  let keyword = _keywordOf(state)
+  let afterKeyword = _bump(state)
+  let lineRef = _lineAt(afterKeyword)
+  let noParameters = functionParametersStatement(List(), lineRef)
+  let nothing: Statement = ActionStatement(lineRef, NothingExpression(lineRef))
+
+  # Past the first `]` on the keyword's line, when the attributes before it could
+  # not be read. Without one, nothing says where they end.
+  fun [tail] pastBracket(inside: ParserState): ParserState
+    if _isEof(_peek(inside)) || _peek(inside).line > _peek(state).line
+      ret afterKeyword
+    ret _atSymbol(inside, "]") ? _bump(inside) : pastBracket(_bump(inside))
+
+  let read = _parseMaybeAttributes(afterKeyword)
+  let before = match(read.v)
+    (attributes: List<Attribute>) => (attributes = attributes, end = read.rest)
+    (:ParseFailure) => (attributes = List<Attribute>(), end = pastBracket(afterKeyword))
+  let marked = append(before.attributes, _remnantMark)
+  let atName = before.end
+  let nameAt = _lineAt(atName)
+  let name = hashName(_peek(atName).text, lineRef)
+  # A name that starts a line is not the declaration's, but one in its body.
+  let isNamed = _isIdentifierToken(_peek(atName)) && !_startsLine(_peek(atName))
+
+  # The members in the rest of the block, from the first line that starts one.
+  fun [tail] membersIn(rest: ParserState): List<Statement>
+    if _isEof(_peek(rest))
+      ret List()
+    let startsMember = _startsLine(_peek(rest)) && (_atSymbol(rest, "fun") || _atSymbol(rest, "let"))
+    ret startsMember ? _parseStatements(rest).v : membersIn(_bump(rest))
+
+  fun typeOf(members: List<Statement>, isInterface: Bool): Statement
+    ret ClassStatement(lineRef, name, None, marked, List(), List(), noParameters, List(), members, isInterface, nameAt)
+
+  fun declaredType(): TypeSpec|None
+    let declared = _parseMaybeColonType(_bump(atName))
+    ret match(declared.v)
+      (type: TypeSpec) if _atSymbol(declared.rest, "=") => type
+      () => None
+
+  # `let (a, b) = …`: the names, when it is the value that could not be read.
+  fun destructured(): Statement|None
+    ret match(_parseParameters(atName).v)
+      (targets: List<Statement>) => DestructureStatement(lineRef, "_", None, marked, List(), List(), None, None, false,
+          targets)
+      (:ParseFailure) => None
+
+  fun left(): Statement
+    ret match(keyword)
+      (*"import") => ImportStatement(_lineAt(state), "")
+      (*"namespace") => NamespaceStatement(_lineAt(state), "")
+      (*"let") if _atSymbol(atName, "(") => destructured() ?? nothing
+      (*"fun" | "let") if isNamed => LetStatement(lineRef, name, None, marked, List(), List(), None, declaredType(),
+          false, "", nameAt)
+      (*"class" | "interface") if isNamed => typeOf(membersIn(atName), keyword == "interface")
+      (*"typealias") if isNamed => typeOf(List(), true)
+      (*"enum") if isNamed => EnumStatement(lineRef, name, None, marked, List(), List(), noParameters,
+          _variantsIn(atName, List()), true, nameAt)
+      () => nothing
+
+  let isKeywordAlone = contains(_declarationKeywords, keyword) && _isEof(_peek(afterKeyword))
+  ret isKeywordAlone ? List() : listOf(left())
+
+let _declarationKeywords = setOf("fun", "let", "class", "interface", "typealias", "enum", "instance")
+
+# The variants in the rest of a block, after `variants`, passing over what is
+# between them.
+fun [tail] _variantsIn(state: ParserState, variants: List<Statement>): List<Statement>
+  if _isEof(_peek(state))
+    ret variants
+  let read = _parseVariants(state, variants)
+  ret _variantsIn(_isEof(_peek(read.rest)) ? read.rest : _bump(read.rest), read.v)
+
+
+# ── one statement ────────────────────────────────────────────────────────────
+
+# The keyword a statement starts with, "" when it starts with none.
+fun _keywordOf(state: ParserState): String
   let token = _peek(state)
+  ret token.kind is SymbolKind ? token.text : ""
+
+fun _parseStatement(state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   let lineRef = _lineAt(state)
   let post = _lineAt(_bump(state))
-  let keyword = match(token.kind)
-    (:SymbolKind) => token.text
-    () => ""
-  ret match(keyword)
+  ret match(_keywordOf(state))
     (*"class") => _parseClass(post, _bump(state), false)
     (*"interface") => _parseClass(post, _bump(state), true)
     (*"fun") => _parseFun(post, _bump(state))
@@ -1577,9 +1725,8 @@ fun _ifStart(lets: List<Statement>, conditionAt: LineRef): LineRef
 
 fun _parseIfBody(lets: List<Statement>, condition: Expression, branchKind: Int, lineRef: LineRef, keywordAt: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret _parseStatements(state, List())
-      ?> (body: List<Statement>, rest: ParserState) => _ifStatementOf(lets, condition, body, branchKind, lineRef,
-          keywordAt, rest)
+  ret _parseStatements(state)
+      |> (body, rest) => _ifStatementOf(lets, condition, body, branchKind, lineRef, keywordAt, rest)
 
 fun _ifStatementOf(lets: List<Statement>, condition: Expression, body: List<Statement>, branchKind: Int,
     lineRef: LineRef, keywordAt: LineRef, rest: ParserState): (v: Statement|ParseFailure, rest: ParserState)
@@ -1589,8 +1736,7 @@ fun _ifStatementOf(lets: List<Statement>, condition: Expression, body: List<Stat
 # An `else` sits at its keyword: it has no condition to place it, as an `if`
 # or `else if` has, so an orphan is reported where it is written.
 fun _parseElse(lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret _parseStatements(state, List())
-      ?> (body: List<Statement>, rest: ParserState) => (ElseStatement(lineRef, body), rest)
+  ret _parseStatements(state) |> (body, rest) => (ElseStatement(lineRef, body), rest)
 
 fun _parsePath(lineRef: LineRef, state: ParserState, isNamespace: Bool): (v: Statement|ParseFailure, rest: ParserState)
   let token = _peek(state)
@@ -1714,9 +1860,16 @@ fun _parseFunctionParameters(attributes: List<Attribute>, name: String, nameAt: 
 
 fun _parseFunRet(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
     parameters: List<Statement>, lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret _parseMaybeColonType(state)
+  let parsed = _parseMaybeColonType(state)
       ?> (declared: TypeSpec|None, rest: ParserState) => _parseFunWhere(attributes, name, nameAt, generics, parameters,
           declared, lineRef, rest)
+  let isTypeOnNextLine = _atSymbol(state, ":") && state |> _bump |> _peek |> _startsLine
+  let isAllRead = _isEof(_peek(parsed.rest)) && sameLen(state.skipped, parsed.rest.skipped)
+  # A function that could not all be read, with a type that is not on the line of
+  # its `:`, may have none yet: what was read as one is then its body.
+  ret match(parsed.v)
+    (function: FunctionStatement) if isTypeOnNextLine && !isAllRead => (with function(returnType = None), parsed.rest)
+    () => parsed
 
 fun _parseFunWhere(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
     parameters: List<Statement>, returnType: TypeSpec|None, lineRef: LineRef,
@@ -1736,13 +1889,24 @@ fun _parseFunBody(attributes: List<Attribute>, name: String, nameAt: LineRef, ge
         functionParametersStatement(parameters, lineRef), body, returnType, nameAt)
 
   if _atSymbol(state, "=>")
-    ret _hardened(_parseLeadingLets(_bump(state), List()), "invalid function statement")
+    let value = _hardened(_parseLeadingLets(_bump(state), List()), "invalid function statement")
         ?> (lets: List<Statement>, rest: ParserState) => _hardened(_parseExpression(rest), "invalid function statement")
-        ?> (value: Expression, after: ParserState) => (function(BlockExpression(lineRef, lets, value, "")), after)
-  let parsedBody = _parseStatements(state, List())
-  ret match(parsedBody.v)
-    (failure: ParseFailure) => (failure, parsedBody.rest)
-    (body: List<Statement>) => (function(_funBlock(body, lineRef)), parsedBody.rest)
+        ?> (value: Expression, after: ParserState) => (BlockExpression(lineRef, lets, value, ""), after)
+    # The header was read to its end, so a value that could not be costs only itself.
+    ret match(value.v)
+      (body: Expression) => (function(body), value.rest)
+      (failure: ParseFailure) => (function(None), _skipRest(state, value.rest, failuresOf(failure)))
+  ret _parseBody(state) ?> (body: List<Statement>, rest: ParserState) => (function(_funBlock(body, lineRef)), rest)
+
+# The statements of a declaration's body, which starts a line of its own. When
+# they start on the header's, and could not all be read, it is the header that
+# could not: what is there is more of it.
+fun _parseBody(state: ParserState): (v: List<Statement>|ParseFailure, rest: ParserState)
+  let body = _parseStatements(with state(skipped = List()))
+  let skipped = body.rest.skipped
+  ret match(_startsLine(_peek(state)) ? None : _failureOf(skipped))
+    (failure: ParseFailure) => (failure, with body.rest(skipped = state.skipped))
+    () => (body.v, with body.rest(skipped = concat(state.skipped, skipped)))
 
 # __to_function: a trailing ReturnStatement becomes the block VALUE; any other
 # ending gives a Nothing value; an EMPTY body means no body at all (interface
@@ -1784,7 +1948,7 @@ fun _parseInstanceWhere(attributes: List<Attribute>, generics: List<GenericParam
 
 fun _parseInstanceBody(attributes: List<Attribute>, generics: List<GenericParameter>, pattern: TypeSpec,
     constraints: List<TypeSpec>, lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret _parseStatements(state, List())
+  ret _parseBody(state)
       ?> (body: List<Statement>, rest: ParserState) => (TraitInstanceStatement(lineRef,
           $"instance${hash6(lineRef.filename, lineRef.line, lineRef.offset)}", None, attributes, generics, constraints,
           hasAttr(attributes, "ambient"), pattern, body), rest)
@@ -1833,7 +1997,7 @@ fun _parseClassWhere(attributes: List<Attribute>, name: String, nameAt: LineRef,
 fun _parseClassBody(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
     parameters: List<Statement>, parents: List<TypeSpec>, constraints: List<TypeSpec>, isInterface: Bool,
     lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret _parseStatements(state, List())
+  ret _parseBody(state)
       ?> (body: List<Statement>, rest: ParserState) => (ClassStatement(lineRef, hashName(name, lineRef), None,
           attributes, generics, constraints, functionParametersStatement(parameters, lineRef), parents, body,
           isInterface, nameAt), rest)
@@ -1866,32 +2030,18 @@ fun _parseEnumParameters(attributes: List<Attribute>, name: String, nameAt: Line
 fun _parseEnumVariants(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
     hasParameterList: Bool, parameters: List<Statement>, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret _parseVariantList(state, List())
-      ?> (variants: List<Statement>, rest: ParserState) => (EnumStatement(lineRef, hashName(name, lineRef), None,
-          attributes, generics, List(), functionParametersStatement(parameters, lineRef), variants, hasParameterList,
-          nameAt), rest)
+  ret _parseVariants(state, List())
+      |> (variants, rest) => (EnumStatement(lineRef, hashName(name, lineRef), None, attributes, generics, List(),
+          functionParametersStatement(parameters, lineRef), variants, hasParameterList, nameAt), rest)
 
 # Variants recover exactly as statements do (see _parseStatements).
-fun _parseVariantList(state: ParserState,
-    statements: List<Statement>): (v: List<Statement>|ParseFailure, rest: ParserState)
-  ret _variantsLoop(state, statements, List())
-
-fun [tail] _variantsLoop(state: ParserState, statements: List<Statement>,
-    errors: List<ParseFailure>): (v: List<Statement>|ParseFailure, rest: ParserState)
+fun [tail] _parseVariants(state: ParserState, variants: List<Statement>): (v: List<Statement>, rest: ParserState)
   let token = _peek(state)
   if !_isSymbolToken(token, "enum")
-    ret match(_failureOf(errors))
-      (failure: ParseFailure) => (failure, state)
-      () => (statements, state)
+    ret (variants, state)
   let inner = with state(fenceLine = token.line, fenceIndent = token.indent, bracketDepth = 0, endsAtCloser = false)
-  let v = _parseEnum(_lineAt(_bump(inner)), _bump(inner))
-  ret match(v.v)
-    (failure: ParseFailure) => _variantsLoop(_blockExit(_skipFailed(inner, v.rest), state), statements,
-        concat(errors, failuresOf(failure)))
-    (statement: Statement) => !_isEof(_peek(v.rest))
-        ? _variantsLoop(_blockExit(_skipFailed(inner, v.rest), state), statements,
-            concat(errors, listOf(_hardFail("extra unexpected characters", v.rest))))
-        : _variantsLoop(_blockExit(v.rest, state), append(statements, statement), errors)
+  let read = _recovered(inner, _parseEnum(_lineAt(_bump(inner)), _bump(inner)))
+  ret _parseVariants(_blockExit(read.rest, state), concat(variants, read.statements))
 
 
 # ══ Top level ════════════════════════════════════════════════════════════════
@@ -1899,27 +2049,45 @@ fun [tail] _variantsLoop(state: ParserState, statements: List<Statement>,
 # Every error in the file, or the program. A failure carries the rest in
 # `later` (failuresOf lists them all).
 fun parseProgram(source: String, filename: String): List<Statement>|ParseFailure
-  ret match(parseSource(source, filename))
+  ret match(parseWhole(source, filename))
     (failure: ParseFailure) => failure
     (parsed: ParsedSource) => match(_failureOf(parsed.errors))
       (failure: ParseFailure) => failure
       () => fixupProgram(parsed.statements)
 
+# As much of the program as could be read, and every error in the file: what the
+# language server analyses while a file is being typed.
+fun parseRecovered(source: String, filename: String): (statements: List<Statement>, failures: List<ParseFailure>)
+  let parsed = parseSource(source, filename)
+  ret (statements = fixupProgram(parsed.statements), failures = concat(parsed.skipped, parsed.errors))
+
+# The file's tree when the whole of it could be read; a failure when parts of it
+# could not, since a tree without them is not the file: printing it would lose
+# them.
+fun parseWhole(source: String, filename: String): ParsedSource|ParseFailure
+  let parsed = parseSource(source, filename)
+  ret match(_failureOf(parsed.skipped))
+    (failure: ParseFailure) => with failure(later = concat(failure.later, parsed.errors))
+    () => parsed
+
 # The file as the parser read it, before fixupProgram — namespaces and imports
 # still in place, pipelines not yet lowered, nothing generated — with its
 # comments beside it. What the formatter prints. `errors` are what is wrong in
-# a file that could still be read as written: the program cannot be compiled,
-# but its tree can be printed.
-class [final] ParsedSource(statements: List<Statement>, comments: List<Comment>, errors: List<ParseFailure>)
+# what was read: the program cannot be compiled, but its tree can be printed.
+# `skipped` is a failure for each part that could not be read, which the tree is
+# without (_parseStatements).
+class [final] ParsedSource(statements: List<Statement>, comments: List<Comment>, errors: List<ParseFailure>,
+    skipped: List<ParseFailure>)
 
-# The file's tree and its errors; a failure when it cannot be read at all.
-fun parseSource(source: String, filename: String): ParsedSource|ParseFailure
+# The file's tree, as far as it could be read, and its errors.
+fun parseSource(source: String, filename: String): ParsedSource
   let scanned = tokenizeWithComments(source)
-  let parsed = _parseStatements(ParserState(scanned.tokens, 0, -1, filename, 0, false, List()), List())
-  ret match(parsed.v)
-    (failure: ParseFailure) => with failure(later = concat(failure.later, parsed.rest.errors))
-    (statements: List<Statement>) => ParsedSource(statements, scanned.comments,
-        concat(parsed.rest.errors, _memberSignatureViolations(statements, List())))
+  let parsed = _parseStatements(ParserState(scanned.tokens, 0, -1, filename, 0, false, List(), List()))
+  let state = parsed.rest
+  # Asked only of a file that was all read, so that a compile reports what it
+  # always has.
+  let violations = isEmpty(state.skipped) ? _memberSignatureViolations(parsed.v, List()) : List<ParseFailure>()
+  ret ParsedSource(parsed.v, scanned.comments, concat(state.errors, violations), state.skipped)
 
 # A member is a vtable slot: its signature is the interface declaration with
 # the OWNER's type args substituted, so a member function declares no `where`

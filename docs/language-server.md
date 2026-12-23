@@ -159,10 +159,10 @@ there only at the next whole analysis. The editor asks for one with the command
 `workspace/diagnostic/refresh`, the one request the server makes, so that it
 pulls every document's diagnostics again.
 
-A whole analysis that stops before the checks (the program does not parse,
-declares into a library's namespace, has an invalid regular expression, or
-does not converge) leaves no baseline, and the next analysis is of the whole
-program again. Each file is parsed only when its text has changed.
+A whole analysis that stops before the checks (the program declares into a
+library's namespace, has an invalid regular expression, or does not converge)
+leaves no baseline, and the next analysis is of the whole program again. Each
+file is parsed only when its text has changed.
 
 A declaration's unique name is where it is written, so an edit that moves one
 renames it, while the files not edited still use the name the baseline gave
@@ -180,6 +180,46 @@ file edited since the last whole analysis, from where it was then), and
 convergence resolves each name the program uses to the one it means. So the
 declarations by unique name, and every use in the converged program, are the
 whole index.
+
+## Files that do not parse
+
+The file someone is typing in seldom parses. It is analysed all the same, as
+far as it could be read, and its parse errors are reported beside what the
+analysis finds. Only the server does this: a compile stops at the parse errors,
+and the formatter refuses a file it would lose parts of.
+
+The parser skips a statement it cannot read, up to the next line that is not
+indented under it, and reads what holds the statement as if it were not there.
+So a broken line in a function's body costs that line. A broken header costs the
+declaration, which leaves its name, and a class, an interface or an enum its
+members or variants too. A value that cannot be read, after a function's `=>` or
+a `let`'s `=`, costs only itself.
+
+What was skipped may be what another declaration needs, and an error for want
+of it would only say again that the file does not parse. So a declaration is
+checked when nothing skipped can have changed what it means. Which ones that
+leaves out depends on where the parse error is:
+
+| The parse error is in | Not checked until the file parses |
+|-----------------------|-----------------------------------|
+| the body of a function, or the value of a `let`, that declares its type | that declaration, or the class or instance it is in |
+| any other part of a declaration: its header, or the body or value its type is inferred from | that declaration, and those that use it, or use one whose signature does |
+| an `import`, a `namespace`, an `instance` header, or a line that is no declaration where one should be | every declaration: any of them may need what is missing |
+
+What is not checked is still resolved, so the names in it lead where they
+should. A name whose declaration could not be read leads to where it is being
+written, from the other files as well. The declaration it had at the last whole
+analysis is not put back in its place: that is as old as the analysis, and is
+what is being changed. A name the file declared then and does not now, while it
+has parse errors, may be in what was skipped, and what uses it is not checked
+either.
+
+A file that did not parse at the last whole analysis left the others analysed
+without what could not be read of it, so once it parses, the next analysis is of
+the whole program.
+
+The rules are in `bootstrap/lsp/doubts.yafl`, and what the parser leaves of a
+skipped statement in `bootstrap/parse/parser.yafl` (`_remnant`).
 
 ## The loop
 

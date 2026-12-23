@@ -243,12 +243,12 @@ fun _withLibraries(server: Server, capture: Captured): Server
     () => server
 
 fun _reanalysed(server: Server, sources: List<LibSource>): Server
-  # With no baseline, the whole program, which leaves one; with one, the units
-  # edited since it, on the rest.
+  # With no baseline, or one that a file has outgrown, the whole program, which
+  # leaves one; with one, the units edited since it, on the rest.
   fun programAnalysed(libraries: Libraries, root: String,
       units: Dict<String, ParsedUnit>): (known: Known, baseline: Baseline|None)
     ret match(server.baseline)
-      (kept: Baseline) => editedUnits(kept, units)
+      (kept: Baseline) if !isOutgrown(kept, units) => editedUnits(kept, units)
           |> (edited) => (known = Known(kept.outcome,
               isEmpty(edited) ? outcomeOf(Set())
                   : examinedEdits(libraries, root, kept, units, edited, _defaultWarnings), edited), baseline = kept)
@@ -258,9 +258,8 @@ fun _reanalysed(server: Server, sources: List<LibSource>): Server
   let texts = fold(sources, Dict<String, String>(),
       (dictionary, source) => put(dictionary, source.fileName, source.text))
   let units = parsedUnits(server.units, sources)
-  let tests = match(programFiles(units))
-    (files: List<SourceFile>) => testEntries(programStatements(files))
-    (errors: Set<Diagnostic>) => _keptTests(server)
+  let tests = isEmpty(parseErrorsOf(units, keys(units))) ? units |> programFiles |> programStatements |> testEntries
+      : _keptTests(server)
   let found = match(server.libraries, server.root)
     (libraries: Libraries, root: String) => programAnalysed(libraries, root, units)
     (libraries: Libraries, none) => (known = _onlyErrors(Set()), baseline = server.baseline)
@@ -273,8 +272,8 @@ fun _reanalysed(server: Server, sources: List<LibSource>): Server
 fun _onlyErrors(errors: Set<Diagnostic>): Known
   ret knownAlone(outcomeOf(errors))
 
-# The tests of the analysis before: text that does not parse has none to
-# give, and an editor's list of tests should not empty while it is typed.
+# The tests of the analysis before: a file that does not parse may be missing
+# some, and an editor's list of tests should not lose them while it is typed.
 fun _keptTests(server: Server): List<TestEntry>
   ret match(server.report)
     (report: Report) => report.tests
