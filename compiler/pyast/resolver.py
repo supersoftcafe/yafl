@@ -651,25 +651,22 @@ class ResolverRoot(Resolver):
         instantiation expressed in THIS class's type params. Shadowing is
         per inheritance path (a level's hit stops that path's deeper
         search; sibling paths still contribute), and completeness is per
-        name: an unresolved parent at some level infects every name merged
-        through that level, exactly as the per-query walk behaved.
+        name: a parent not known yet at some level infects every name merged
+        through that level, exactly as the per-query walk behaved. (One that
+        is an error is no parent: classtools.known_parents.)
         absent_incomplete answers queries that miss every row."""
-        if class_name in self.__merged_members:
-            return self.__merged_members[class_name]
-        result = self.__build_merged_members(class_name, set())
-        self.__merged_members[class_name] = result
-        return result
+        if class_name not in self.__merged_members:
+            self.__merged_members[class_name] = self.__build_merged_members(class_name)
+        return self.__merged_members[class_name]
 
-    def __build_merged_members(self, class_name: str, visiting: set):
+    def __build_merged_members(self, class_name: str):
+        from pyast.classtools import known_parents
         from pyast.statement.classdef import ClassStatement
         import pyast.typespec as t
-        if class_name in visiting:
-            return None                     # defensive: cyclic implements
         found = [rs.statement for rs in self.find_type(class_name)]
         if len(found) != 1 or not isinstance(found[0], ClassStatement):
             return None                     # unresolved: queries answer INCOMPLETE
         cls = found[0]
-        visiting.add(class_name)
         rows: dict = {}
         own_keys: set = set()
         for statement in cls.parameters.flatten() + cls.statements:
@@ -680,34 +677,22 @@ class ResolverRoot(Resolver):
                 own_keys.add(key)
                 entries, comp = rows.get(key, ((), True))
                 rows[key] = (entries + ((statement, cls, None),), comp)
-        level_broken = False                # an unresolved parent at THIS level
+        parents = known_parents(cls, self)
+        level_broken = parents is None      # a parent not known yet at THIS level
         absent_incomplete = False
-        for parent in cls.implements:
-            if (isinstance(parent, t.NamedSpec)
-                    or any(isinstance(a, t.NamedSpec) for a in parent.type_params)):
+        for parent, declaration in parents or []:
+            if any(isinstance(argument, t.NamedSpec) for argument in parent.type_params):
                 level_broken = True
                 continue
-            if parent.name in self.__merged_members:
-                sub = self.__merged_members[parent.name]
-            else:
-                sub = self.__build_merged_members(parent.name, visiting)
-                self.__merged_members[parent.name] = sub
-            if sub is None:
-                level_broken = True
-                continue
-            sub_rows, sub_absent, sub_ngens = sub
-            if len(parent.type_params) != sub_ngens:
+            sub_rows, sub_absent, parameter_count = self.merged_members(parent.name)
+            if len(parent.type_params) != parameter_count:
                 continue                    # arity mismatch: EMPTY, complete
             absent_incomplete = absent_incomplete or sub_absent
-            mapping = None
+            mapping = {parameter.name: argument
+                       for parameter, argument in zip(declaration.type_params, parent.type_params)}
             for key, (entries, comp) in sub_rows.items():
                 if key in own_keys:
                     continue                # own hit shadows this path
-                if mapping is None:
-                    parent_found = [rs.statement for rs in self.find_type(parent.name)]
-                    pgens = (parent_found[0].type_params
-                             if parent_found and isinstance(parent_found[0], ClassStatement) else ())
-                    mapping = {p.name: c for p, c in zip(pgens, parent.type_params)}
                 composed = tuple(
                     (statement, owner,
                      parent if pattern is None
@@ -722,7 +707,6 @@ class ResolverRoot(Resolver):
             absent_incomplete = True
             rows = {key: (entries, comp and key in own_keys)
                     for key, (entries, comp) in rows.items()}
-        visiting.discard(class_name)
         return (rows, absent_incomplete, len(cls.type_params))
 
     def all_statements(self) -> list[s.Statement]:
@@ -934,9 +918,10 @@ class ResolverData(DelegatingResolver):
         # in any enclosing scope. Without this, a lambda parameter named `io`
         # inside a function with a parameter also named `io` triggers an
         # ambiguity error ("Resolved too many io") instead of shadowing.
+        # A scope that cannot say yet whether it binds the name hides it too.
         own = self.__find(name)
         own = own if isinstance(own, Findings) else Findings(tuple(own))
-        result = own if own else self._parent.find_data(name)
+        result = own if own or not own.complete else self._parent.find_data(name)
         self.__cache[name] = result
         return result
 

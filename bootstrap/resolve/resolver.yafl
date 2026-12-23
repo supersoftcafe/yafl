@@ -411,9 +411,8 @@ enum Resolver
   # ResolverRoot.is_boxed_leaf's lazy set), keyed boxedLeafKey(root, leaf).
   # GENERATE-only, like rrDiscriminators: only createCCode's root supplies
   # it; every other builder leaves None (nothing boxes).
-  # rrMerged: the per-pass merged member tables (mergedMembersTable) —
-  # membersOf's one-probe fast path; None on direct builders (the old
-  # per-query derivation serves).
+  # rrMerged: the per-pass merged member tables (mergedMembersTable), which
+  # answer membersOf; None on direct builders, which no trait lookup reaches.
   # rrBase: the root of the libraries beneath this layer, converged already
   # and never rebuilt (#136; Python ResolverRoot's `base`). Every answer is
   # the base's followed by this layer's own — the order one root over the
@@ -465,10 +464,12 @@ enum Resolver
     enum RGen(rgFrame: GenFrame)
 
 fun findData(resolver: Resolver, query: String): Findings
-  # The class's own members and `this` shadow the enclosing scope.
+  # The class's own members and `this` shadow the enclosing scope, and so does a
+  # class that cannot say yet whether it has the member.
   fun classBody(scope: RClassBody): Findings
-    let own = concat(classFindData(scope.rcbClass, scope.rlParent, query), thisFound(scope.rcbClass, query))
-    ret isEmpty(own) ? findData(scope.rlParent, query) : Findings(own, true)
+    let members = classFindData(scope.rcbClass, scope.rlParent, query)
+    let own = Findings(concat(members.items, thisFound(scope.rcbClass, query)), members.complete)
+    ret isEmpty(own.items) && own.complete ? findData(scope.rlParent, query) : own
 
   ret match(resolver)
     (root: RRoot) => _rootFindings(root, query, false)
@@ -518,15 +519,15 @@ fun _rootResolver(own: Statements, base: RRoot|None): RRoot
       () => acc
 
   let indexed = _withAmbient(base, own)
-  # The derived-equality analysis reads only type lookups, so a plain root over
-  # the same index serves it (the full root cannot name itself here).
+  # The derived-equality analysis and the merged member tables read only type
+  # lookups, so a plain root over the same index serves them (the full root
+  # cannot name itself here).
   let plain = RRoot((root) => false, (name) => false, indexed, None, 0, None, None, None, base)
   let program = _allStatements(plain)
   let breakers = computeBreakers(program)
   let derivable = derivableEnums(program, plain)
   ret RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
-      fold(indexed.stOrdered, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(indexed, base),
-      base)
+      fold(indexed.stOrdered, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(plain), base)
 
 fun findType(resolver: Resolver, query: String): Findings
   ret match(resolver)
@@ -618,17 +619,6 @@ fun _rootFindings(root: RRoot, query: String, wantType: Bool): Findings
 
 
 # ── what the root answers ───────────────────────────────────────────────────
-
-# The per-pass member index, when the root carries one; a miss (a direct RRoot
-# builder, or a class name the canonical key does not cover) derives per query.
-fun [tail] memberIdxHook(resolver: Resolver, className: String): MemberIdx|None
-  ret match(resolver)
-    (root: RRoot) => match(get(root.rrStmts.stMembers, className))
-      (index: MemberIdx) => index
-      () => match(root.rrBase)
-        (base: RRoot) => memberIdxHook(base, className)
-        () => None
-    (layer: RLayer) => memberIdxHook(layer.rlParent, className)
 
 # get_trait_instances: pre-lowering first-class instances (constraint discharge
 # and droppability read these before lower_instances runs).
@@ -729,49 +719,101 @@ fun whereClauses(resolver: Resolver): List<TypeSpec>
 
 class [final] MergedEntry(meStmt: Statement, meOwner: ClassStatement, mePattern: TypeSpec|None)
 class [final] MergedRow(mrEntries: List<MergedEntry>, mrComplete: Bool)
-class [final] MergedTable(mtRows: Dict<String, MergedRow>, mtAbsentInc: Bool, mtGens: List<GenericParameter>)
+# `mtUnfinished`: the class, when a parent of it, at any level, has no declaration
+# in the layers the table was built over. Only the language server has such a
+# layer: the files not edited, beneath those that are. The layer above, which may
+# hold the declaration, builds the table again.
+class [final] MergedTable(mtRows: Dict<String, MergedRow>, mtAbsentInc: Bool, mtGens: List<GenericParameter>,
+    mtUnfinished: MemberIdx|None)
 
 enum MergedOut
   enum MTable(mtoTable: MergedTable)
   enum MMissing()
 
-class [final] _MergeSource(statements: Statements, base: RRoot|None)
-
 # One class's table while its parents are merged in.
-class [final] _Merging(rows: Dict<String, MergedRow>, absentIncomplete: Bool, broken: Bool,
+class [final] _Merging(rows: Dict<String, MergedRow>, absentIncomplete: Bool, broken: Bool, unfinished: Bool,
     tables: Dict<String, MergedOut>)
 
-fun mergedMembersTable(statements: Statements): Dict<String, MergedOut>
-  ret mergedMembersTable(statements, None)
+# Every class of a root's own layer (#136); a class from beneath keeps the base's
+# table, built once when the base was, unless it is unfinished. (Python builds
+# each when first asked, over the root that asks.) The root answers type lookups
+# only.
+fun mergedMembersTable(root: RRoot): Dict<String, MergedOut>
+  let unfinished = match(root.rrBase)
+    (:RRoot(rrMerged = tables: Dict<String, MergedOut>)) => filter(keys(tables),
+        (name) => _unfinishedClass(get(tables, name)) is MemberIdx)
+    () => Set<String>()
+  ret fold(sort(union(keys(root.rrStmts.stMembers), unfinished)), Dict<String, MergedOut>(),
+      (tables, name) => _ensureTable(name, root, tables))
 
-# A layer's table (#136): this layer's classes; a parent from beneath reuses the
-# base's row, built once when the base was.
-fun mergedMembersTable(statements: Statements, base: RRoot|None): Dict<String, MergedOut>
-  let source = _MergeSource(statements, base)
-  ret fold(sort(keys(statements.stMembers)), Dict<String, MergedOut>(),
-      (tables, name) => _ensureTable(name, source, List(), tables))
+fun _unfinishedClass(merged: MergedOut|None): MemberIdx|None
+  ret match(merged)
+    (found: MTable) => found.mtoTable.mtUnfinished
+    () => None
 
-fun _ensureTable(name: String, source: _MergeSource, visiting: List<String>,
-    tables: Dict<String, MergedOut>): Dict<String, MergedOut>
+fun _ensureTable(name: String, root: RRoot, tables: Dict<String, MergedOut>): Dict<String, MergedOut>
   if contains(tables, name)
     ret tables
-  if contains(visiting, name)
-    ret put(tables, name, MMissing()) # defensive: cyclic implements
-  ret match(get(source.statements.stMembers, name))
-    (index: MemberIdx) => _buildTable(name, index, source, visiting, tables)
-    () => put(tables, name, _baseMerged(source.base, name) ?? MMissing())
+  let beneath = _baseMerged(root.rrBase, name)
+  ret match(get(root.rrStmts.stMembers, name) ?? _unfinishedClass(beneath))
+    (index: MemberIdx) => _buildTable(name, index, root, tables)
+    () => put(tables, name, beneath ?? MMissing())
 
-fun _buildTable(name: String, index: MemberIdx, source: _MergeSource, visiting: List<String>,
-    tables: Dict<String, MergedOut>): Dict<String, MergedOut>
+fun _buildTable(name: String, index: MemberIdx, root: RRoot, tables: Dict<String, MergedOut>): Dict<String, MergedOut>
   fun own(rows: Dict<String, MergedRow>, key: String): Dict<String, MergedRow>
     ret put(rows, key,
         MergedRow(map(memberBucket(index, key), (member) => MergedEntry(member, index.miClass, None)), true))
 
-  let ownRows = fold(sort(keys(index.miByKey)), Dict<String, MergedRow>(), own)
-  let merged = fold(index.miClass.implements, _Merging(ownRows, false, false, tables),
-      (state, parent) => _mergeParent(state, parent, index, source, prepend(name, visiting)))
+  fun isUndeclared(parent: TypeSpec): Bool
+    ret match(parent)
+      (resolved: ClassSpec) => isEmpty(findType(root, resolved.name).items)
+      () => false
 
-  # A broken parent means every non-own answer may be missing candidates.
+  # A parent's rows join this class's: an own hit shadows this path, and a
+  # pattern is composed with the parent as this class names it.
+  fun mergeParent(state: _Merging, known: KnownParent): _Merging
+    let parent = known.spec
+
+    fun merged(sub: MergedTable, tables: Dict<String, MergedOut>): _Merging
+      let mapping = paramMapping(sub.mtGens, parent.typeParameters)
+
+      fun composed(entry: MergedEntry): MergedEntry
+        let pattern = match(entry.mePattern)
+          (inherited: TypeSpec) => substitute(inherited, mapping)
+          () => parent
+        ret with entry(mePattern = pattern)
+
+      fun row(rows: Dict<String, MergedRow>, key: String): Dict<String, MergedRow>
+        if contains(index.miByKey, key)
+          ret rows
+        ret match(get(sub.mtRows, key))
+          (inherited: MergedRow) => match(get(rows, key))
+            (earlier: MergedRow) => put(rows, key,
+                MergedRow(concat(earlier.mrEntries, map(inherited.mrEntries, composed)),
+                    earlier.mrComplete && inherited.mrComplete))
+            () => put(rows, key, MergedRow(map(inherited.mrEntries, composed), inherited.mrComplete))
+          () => rows # unreachable: the key came from sub's keys
+
+      ret with state(rows = fold(sort(keys(sub.mtRows)), state.rows, row),
+          absentIncomplete = state.absentIncomplete || sub.mtAbsentInc,
+          unfinished = state.unfinished || sub.mtUnfinished is MemberIdx, tables = tables)
+
+    if anyNamed(parent.typeParameters)
+      ret with state(broken = true)
+    let tables = _ensureTable(parent.name, root, state.tables)
+    ret match(get(tables, parent.name))
+      (found: MTable) => sameLen(parent.typeParameters, found.mtoTable.mtGens) ? merged(found.mtoTable, tables)
+          : with state(tables = tables) # arity: EMPTY, complete
+      () => with state(broken = true, tables = tables)
+
+  let ownRows = fold(sort(keys(index.miByKey)), Dict<String, MergedRow>(), own)
+  let start = _Merging(ownRows, false, false, any(index.miClass.implements, isUndeclared), tables)
+  # One that is an error is no parent (knownParents).
+  let merged = match(knownParents(index.miClass, root))
+    (parents: List<KnownParent>) => fold(parents, start, mergeParent)
+    () => with start(broken = true)
+
+  # A parent not known yet means every non-own answer may be missing candidates.
   fun incomplete(rows: Dict<String, MergedRow>, key: String): Dict<String, MergedRow>
     if contains(index.miByKey, key)
       ret rows
@@ -781,49 +823,8 @@ fun _buildTable(name: String, index: MemberIdx, source: _MergeSource, visiting: 
 
   let rows = merged.broken ? fold(sort(keys(merged.rows)), merged.rows, incomplete) : merged.rows
   ret put(merged.tables, name,
-      MTable(MergedTable(rows, merged.absentIncomplete || merged.broken, index.miClass.typeParameters)))
-
-fun _mergeParent(state: _Merging, parent: TypeSpec, index: MemberIdx, source: _MergeSource,
-    visiting: List<String>): _Merging
-  ret match(parent)
-    (:NamedSpec) => with state(broken = true)
-    (cls: ClassSpec) => anyNamed(cls.typeParameters) ? with state(broken = true)
-        : _mergeResolvedParent(state, cls, index, source, visiting)
-    () => state # unreachable: implements entries are class or named
-
-fun _mergeResolvedParent(state: _Merging, parent: ClassSpec, index: MemberIdx, source: _MergeSource,
-    visiting: List<String>): _Merging
-  let tables = _ensureTable(parent.name, source, visiting, state.tables)
-
-  # The parent's rows join this class's: an own hit shadows this path, and a
-  # pattern is composed with the parent as this class names it.
-  fun merged(sub: MergedTable): _Merging
-    let mapping = paramMapping(sub.mtGens, parent.typeParameters)
-
-    fun composed(entry: MergedEntry): MergedEntry
-      let pattern = match(entry.mePattern)
-        (sp: TypeSpec) => substitute(sp, mapping)
-        () => parent
-      ret with entry(mePattern = pattern)
-
-    fun row(rows: Dict<String, MergedRow>, key: String): Dict<String, MergedRow>
-      if contains(index.miByKey, key)
-        ret rows
-      ret match(get(sub.mtRows, key))
-        (inherited: MergedRow) => match(get(rows, key))
-          (earlier: MergedRow) => put(rows, key,
-              MergedRow(concat(earlier.mrEntries, map(inherited.mrEntries, composed)),
-                  earlier.mrComplete && inherited.mrComplete))
-          () => put(rows, key, MergedRow(map(inherited.mrEntries, composed), inherited.mrComplete))
-        () => rows # unreachable: the key came from sub's keys
-
-    ret with state(rows = fold(sort(keys(sub.mtRows)), state.rows, row),
-        absentIncomplete = state.absentIncomplete || sub.mtAbsentInc, tables = tables)
-
-  ret match(get(tables, parent.name))
-    (found: MTable) => sameLen(parent.typeParameters, found.mtoTable.mtGens) ? merged(found.mtoTable)
-        : with state(tables = tables) # arity: EMPTY, complete
-    () => with state(broken = true, tables = tables)
+      MTable(MergedTable(rows, merged.absentIncomplete || merged.broken, index.miClass.typeParameters,
+          merged.unfinished ? index : None)))
 
 fun _baseMerged(base: RRoot|None, className: String): MergedOut|None
   ret match(base)

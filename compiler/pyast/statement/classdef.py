@@ -59,14 +59,14 @@ class ClassStatement(TypeStatement):
         if not isinstance(self.statements, list):
             raise ValueError()
 
-    def __find_locals(self, resolver: g.Resolver) -> Callable[[str],list[g.Resolved[DataStatement]]]:
+    def __find_locals(self, resolver: g.Resolver) -> Callable[[str], g.Findings[g.Resolved[DataStatement]]]:
         # `this` inside a generic class must carry the class's type
         # placeholders, otherwise its ClassSpec has zero type params and
         # any later type-check against the class's declared arity fails
         # with "Not enough type parameters".
         this_type = t.ClassSpec(self.line_ref, self.name,
                                 type_params=tuple(tp.type for tp in self.type_params))
-        def finder(query: str) -> list[g.Resolved[DataStatement]]:
+        def finder(query: str) -> g.Findings[g.Resolved[DataStatement]]:
             m = self.find_data(resolver, query)
             l = LetStatement(self.line_ref, "this", None, {}, (), None, this_type)
             s = [g.Resolved("this", l, g.ResolvedScope.LOCAL)] if "this" == query else []
@@ -93,11 +93,12 @@ class ClassStatement(TypeStatement):
             return True
         return any(slot.name == member_name for slot in self._all_slots)
 
-    def find_data(self, resolver: g.Resolver, query: str) -> list[g.Resolved[DataStatement]]:
-        return [match for match, _ in self.find_typed_data(resolver, query, {})]
+    def find_data(self, resolver: g.Resolver, query: str) -> g.Findings[g.Resolved[DataStatement]]:
+        found = self.find_typed_data(resolver, query, {})
+        return g.Findings(tuple(match for match, _ in found), found.complete)
 
     def find_typed_data(self, resolver: g.Resolver, query: str, mapping: dict[str, t.TypeSpec]
-                        ) -> list[tuple[g.Resolved[DataStatement], t.TypeSpec | None]]:
+                        ) -> g.Findings[tuple[g.Resolved[DataStatement], t.TypeSpec | None]]:
         """The members named `query`, each with its type written in the terms
         of the class the lookup started from: `mapping` binds this class's
         type parameters to that class's types (empty at the start).
@@ -113,7 +114,11 @@ class ClassStatement(TypeStatement):
         compares in this class's terms — `Wrap<X> : Render<List<X>>` makes
         `Render`'s `render(v: T)` a `render(v: List<X>)`. (The slot table can't
         answer this: it goes stale when monomorphisation re-points a class at
-        a specialised parent.)"""
+        a specialised parent.)
+
+        INCOMPLETE while this class, or one it inherits from, has yet to
+        compile: until then its parents are not known, and a member of theirs
+        may be the one that is asked for."""
         # The trailing array field is internal storage — member access to it
         # resolves to the generated accessor method (same name, see
         # create_array_accessor), not the raw field. Construction and codegen
@@ -125,15 +130,15 @@ class ClassStatement(TypeStatement):
         own = [(g.Resolved(x.name, x, g.ResolvedScope.MEMBER),
                 t.substitute_placeholders(x.get_type(), mapping, resolver))
                for x in statements if g.name_matches(x.name, query)]
-        inherited = [found
-                     for xtype, parent in c.find_classes_or_error(self.implements, resolver)
-                     if isinstance(parent, ClassStatement)
-                     for found in parent.find_typed_data(resolver, query,
-                                                         c.parent_mapping(resolver, parent, xtype, mapping))]
-        if not own:
-            return inherited
-        return own + [(match, mtype) for match, mtype in inherited
-                      if not any(c.may_override(resolver, otype, mtype) for _, otype in own)]
+        parents = c.known_parents(self, resolver)
+        if parents is None:
+            return g.Findings(tuple(own), False)
+        inherited = sum((parent.find_typed_data(resolver, query, c.parent_mapping(resolver, parent, spec, mapping))
+                         for spec, parent in parents), g.EMPTY)
+        return own + g.Findings(tuple((match, member_type) for match, member_type in inherited
+                                      if not any(c.may_override(resolver, own_type, member_type)
+                                                 for _, own_type in own)),
+                                inherited.complete)
 
 
     def get_fields(self, resolver: g.Resolver) -> list[LetStatement]:
@@ -215,7 +220,7 @@ class ClassStatement(TypeStatement):
         # `implements` is a flat list of individual interfaces (the parser splits
         # the `A | B` inheritance spelling — see __flatten_inheritance), so there
         # is no union left to unpack here.
-        resolved_inheritance = c.find_classes_or_error(self.implements, type_resolver)
+        resolved_inheritance = c.find_parents_or_error(self, type_resolver)
         resolved_classes = [(xtype, xcls) for (xtype, xcls) in resolved_inheritance if isinstance(xcls, ClassStatement)]
         classes = [xcls for (xtype, xcls) in resolved_classes]
         new_implements = [xtype for (xtype, xcls) in resolved_inheritance]
@@ -245,11 +250,15 @@ class ClassStatement(TypeStatement):
         # `class Box<T>(value: T)`) or inside a method body resolves to the
         # class's GenericPlaceholderSpec rather than failing the lookup.
         new_parameters, prm_glb, _ = self.parameters.compile(type_resolver, None)
-        statement_resolver = self._generic_scope(g.ResolverData(resolver, self.__find_locals(resolver)))
         # Member bodies resolve through the CLASS's `where` clause: a member
         # declares no generics/wheres of its own (a vtable slot has a fixed
         # signature), so each member function COMPILES under a transient copy
         # carrying the owner's clause — and the stored statement keeps none.
+        #
+        # The members they inherit come from the parents as resolved just now:
+        # what the class wrote is only a name.
+        resolved_self = dataclasses.replace(self, implements=new_implements, _all_parents=new_all_parents)
+        statement_resolver = self._generic_scope(g.ResolverData(resolver, resolved_self.__find_locals(resolver)))
         new_statements, stm_glb = u.flatten_lists(
             self.__strip_owner_wheres(x, self.__with_owner_wheres(x).compile(statement_resolver, None))
             for x in self.statements)
@@ -291,7 +300,7 @@ class ClassStatement(TypeStatement):
             return [Error(self.line_ref, "Missed compile step")]
 
         # Report any errors resolving any in the implements list
-        resolved_inheritance = c.find_classes_or_error(self.implements, resolver)
+        resolved_inheritance = c.find_parents_or_error(self, resolver)
         impl_err = [xerr for (xtype, xerr) in resolved_inheritance if isinstance(xerr, Error)]
 
         cls_type_err = [] if all(x[1].is_interface for x in resolved_inheritance if isinstance(x[1], ClassStatement)) else\

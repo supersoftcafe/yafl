@@ -153,7 +153,7 @@ interface <Name>[<TypeParams>] [: <ParentInterface>[, <ParentInterface>...]]
     ...
 ```
 
-Declares an interface — a set of function signatures that implementing classes must provide. Interfaces can extend other interfaces by listing them after `:`.
+Declares an interface — a set of function signatures that implementing classes must provide. Interfaces can extend other interfaces by listing them after `:`. An interface that extends itself, directly or through others, is an error.
 
 ```yafl
 interface Stringable<T>

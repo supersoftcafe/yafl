@@ -432,6 +432,37 @@ class TestDiagnostics(_Workspace):
         self.assertEqual([], items[2])
         self.assertEqual([], items[3])
 
+    # Both between an interface in the edited file and a use of it there.
+    _BETA_AND_GAMMA = ("namespace Main\nimport System\n"
+                       "interface Beta<T> : Alpha<T>\n  fun beta(value: T): Int\n"
+                       "interface Gamma<T> : Beta<T>\n  fun gamma(value: T): Int\n"
+                       "fun main(): Int\n  ret 0\n")
+
+    def test_the_members_of_an_interface_in_an_edited_file_are_inherited_through_the_others(self):
+        alpha = "namespace Main\nimport System\ninterface Alpha<T>\n  fun alpha(value: T): Int\n"
+        use = "fun use<T>(value: T): Int where Gamma<T>\n  ret alpha(value) + beta(value) + gamma(value)\n"
+        self._write("lib/inheriting.yafl", self._BETA_AND_GAMMA)
+        self._write("alpha.yafl", alpha + use)
+        items = self._session(self._pull(2, "alpha.yafl"),
+                              self._open("alpha.yafl", alpha + "\n" + use),
+                              self._pull(3, "alpha.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual([], items[3])
+
+    def test_an_interface_gone_from_an_edited_file_takes_only_its_members(self):
+        # Every other name in a function whose `where` inherits from it still
+        # resolves, as the others' declarations do.
+        alpha = "interface Alpha<T>\n  fun alpha(value: T): Int\n"
+        rest = "fun use<T>(value: T): Int where Gamma<T>\n  ret beta(value) + gamma(value) + 1\n"
+        header = "namespace Main\nimport System\n"
+        self._write("lib/inheriting.yafl", self._BETA_AND_GAMMA)
+        self._write("alpha.yafl", header + alpha + rest)
+        items = self._session(self._pull(2, "alpha.yafl"),
+                              self._open("alpha.yafl", header + rest),
+                              self._pull(3, "alpha.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual([], items[3])
+
     def test_a_new_file_is_analysed(self):
         self._write("main.yafl", self._CLEAN)
         items = self._session(self._pull(2, "main.yafl"),
