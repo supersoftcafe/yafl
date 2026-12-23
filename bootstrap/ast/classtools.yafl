@@ -1,8 +1,9 @@
 # bootstrap/classtools.yafl — class utilities, ported from pyast/classtools.py.
 #
-# The COMPILE-time half only: find_parents_or_error, create_slots_from_members,
-# override_inherited_slots, and the parameter flatten they rest on. The thunk
-# and fragile-base machinery is check/codegen work and waits for those stages.
+# What compile and check share: find_parents_or_error and known_parents,
+# create_slots_from_members, override_inherited_slots, and the parameter flatten
+# they rest on. The thunk and fragile-base machinery is with the class's check
+# and codegen (nodes/statement/classdef.yafl).
 namespace Bootstrap::Ast::ClassTools
 
 import System
@@ -77,52 +78,25 @@ fun _flattenTargets(targets: List<Statement>, acc: List<Statement>): List<Statem
     () => append(flat, target))
 
 
-# ── find_parents_or_error ────────────────────────────────────────────────────
-# The types a class inherits from, each with its declaration, or with the error
-# that keeps it from being a parent: check reports it, and compile and the
-# member lookup skip that parent. One that inherits from the class in its turn
-# is such an error, so every walk over the parents found here ends.
+# ── find_parents_or_error, known_parents ─────────────────────────────────────
+# What a class inherits from, asked in two ways.
 #
-# A type that names one class becomes a ClassSpec of the declaration's unique
-# name with the type params COMPILED through (aliases resolved), so allParents
-# retains parameterisation for monomorphisation. Any other stays as written.
+# findParentsOrError is for the class's own compile and check: `resolver` is the
+# scope the class is written in. Each type it names comes with its declaration,
+# or with the error that keeps it from being a parent. A type that names one
+# class becomes a ClassSpec of the declaration's unique name with the type
+# params COMPILED through (aliases resolved), so allParents retains
+# parameterisation for monomorphisation. Any other stays as written.
+#
+# knownParents is for everyone else, in any scope. It is None until the class
+# has compiled, as the names it wrote mean nothing outside its own scope. One
+# its check reports, a name that did not resolve or an interface that inherits
+# from the class in its turn, is no parent: so every walk over these ends.
 
 class [final] FoundParent(spec: TypeSpec, declaration: ClassStatement|Diagnostic)
+class [final] KnownParent(spec: ClassSpec, declaration: ClassStatement)
 
-fun findParentsOrError(cls: ClassStatement, resolver: Resolver): List<FoundParent>
-  fun declarationOrError(written: TypeSpec): ClassStatement|Diagnostic
-    fun named(name: String): ClassStatement|Diagnostic
-      let found = findType(resolver, name)
-
-      if isEmpty(found.items)
-        ret Diagnostic(written.lineRef, $"Could not find class named \"{name}\"")
-
-      ret match(soleItem(found))
-        (:Found(statement = declaration: ClassStatement)) => declaration
-        (:Found) => Diagnostic(written.lineRef, $"Found non-class named \"{name}\"")
-        () => Diagnostic(written.lineRef, $"Found too many classes named \"{name}\"")
-
-    ret match(written)
-      (spec: NamedSpec) => named(spec.name)
-      (spec: ClassSpec) => named(spec.name)
-      () => Diagnostic(written.lineRef, "Class cannot inherit from this type")
-
-  # The names on the way from the class back to itself through `ancestor`,
-  # which `path` has led to; None when `ancestor` does not lead back.
-  fun pathToClass(path: List<String>, ancestor: ClassStatement): List<String>|None
-    let longer = append(path, ancestor.name)
-
-    if ancestor.name == cls.name
-      ret longer
-
-    # A cycle further up, without this class: an error there.
-    if contains(path, ancestor.name)
-      ret None
-
-    ret firstSome(ancestor.implements, (written) => match(declarationOrError(written))
-      (parent: ClassStatement) => pathToClass(longer, parent)
-      () => None)
-
+fun findParentsOrError(child: ClassStatement, resolver: Resolver): List<FoundParent>
   fun arguments(written: TypeSpec): List<TypeSpec>
     ret match(written)
       (spec: NamedSpec) => spec.typeParameters
@@ -131,19 +105,75 @@ fun findParentsOrError(cls: ClassStatement, resolver: Resolver): List<FoundParen
 
   # The type parameters' globals are discarded exactly as Python's
   # `parameter.compile(resolver)[0]` discards them.
-  fun parentOrError(written: TypeSpec, parent: ClassStatement): FoundParent
-    let spec = ClassSpec(written.lineRef, parent.name,
+  fun unlessCircular(written: TypeSpec, parent: ClassStatement): FoundParent
+    let resolved = ClassSpec(written.lineRef, parent.name,
         map(arguments(written), (parameter) => compileSpec(parameter, resolver).soSpec))
 
-    ret match(pathToClass(listOf(cls.name), parent))
+    ret match(_cycleThrough(child, parent, resolver))
       (cycle: List<String>) => map(cycle, (name) => $"`{bareOfUnique(name)}`")
           |> (names) => join(names, " : ")
-          |> (names) => FoundParent(spec, Diagnostic(written.lineRef, $"Circular inheritance: {names}"))
-      () => FoundParent(spec, parent)
+          |> (names) => FoundParent(resolved, Diagnostic(written.lineRef, $"Circular inheritance: {names}"))
+      () => FoundParent(resolved, parent)
 
-  ret map(cls.implements, (written) => match(declarationOrError(written))
-    (parent: ClassStatement) => parentOrError(written, parent)
-    (error: Diagnostic) => FoundParent(written, error))
+  fun findParentOrError(written: TypeSpec): FoundParent
+    ret match(_declarationOrError(written, resolver))
+      (parent: ClassStatement) => unlessCircular(written, parent)
+      (error: Diagnostic) => FoundParent(written, error)
+
+  ret map(child.implements, findParentOrError)
+
+fun knownParents(child: ClassStatement, resolver: Resolver): List<KnownParent>|None
+  fun known(parents: List<KnownParent>, written: TypeSpec): List<KnownParent>
+    ret match(written)
+      (resolved: ClassSpec) => match(_declarationOrError(resolved, resolver))
+        (parent: ClassStatement) if _cycleThrough(child, parent, resolver) is None => append(parents,
+            KnownParent(resolved, parent))
+        () => parents
+      () => parents
+
+  ret child.allParents is None && !isEmpty(child.implements) ? None : fold(child.implements, List<KnownParent>(), known)
+
+fun _declarationOrError(written: TypeSpec, resolver: Resolver): ClassStatement|Diagnostic
+  fun named(name: String): ClassStatement|Diagnostic
+    let found = findType(resolver, name)
+
+    if isEmpty(found.items)
+      ret Diagnostic(written.lineRef, $"Could not find class named \"{name}\"")
+
+    ret match(soleItem(found))
+      (:Found(statement = declaration: ClassStatement)) => declaration
+      (:Found) => Diagnostic(written.lineRef, $"Found non-class named \"{name}\"")
+      () => Diagnostic(written.lineRef, $"Found too many classes named \"{name}\"")
+
+  ret match(written)
+    (spec: NamedSpec) => named(spec.name)
+    (spec: ClassSpec) => named(spec.name)
+    () => Diagnostic(written.lineRef, "Class cannot inherit from this type")
+
+# The names on the way from `child` back to itself through `parent`; None when
+# `parent` does not lead back. Only names an ancestor's own compile has resolved
+# are followed: the others mean nothing here.
+fun _cycleThrough(child: ClassStatement, parent: ClassStatement, resolver: Resolver): List<String>|None
+  fun pathToChild(path: List<String>, ancestor: ClassStatement): List<String>|None
+    let longer = append(path, ancestor.name)
+
+    fun further(written: TypeSpec): List<String>|None
+      ret match(written)
+        (resolved: ClassSpec) => match(_declarationOrError(resolved, resolver))
+          (declaration: ClassStatement) => pathToChild(longer, declaration)
+          () => None
+        () => None
+
+    if ancestor.name == child.name
+      ret longer
+
+    # A cycle further up, without `child`: an error there.
+    if contains(path, ancestor.name)
+      ret None
+
+    ret firstSome(ancestor.implements, further)
+
+  ret pathToChild(listOf(child.name), parent)
 
 
 # ── create_slots_from_members ────────────────────────────────────────────────
@@ -247,13 +277,19 @@ fun isArrayField(field: Statement): Bool
 # `Wrap<X> : Render<List<X>>` makes `Render`'s `render(v: T)` a
 # `render(v: List<X>)` (Python find_typed_data). Member access to the array
 # field resolves to the generated ACCESSOR (same name), never the raw storage.
+#
+# INCOMPLETE while this class, or one it inherits from, has yet to compile:
+# until then its parents are not known, and a member of theirs may be the one
+# that is asked for.
 
 class [final] TypedFound(tfFound: Found, tfType: TypeSpec|None)
+class [final] _TypedFindings(items: List<TypedFound>, complete: Bool)
 
-fun classFindData(cls: ClassStatement, resolver: Resolver, query: String): List<Found>
-  ret map<TypedFound, Found>(_typedData(cls, resolver, query, List()), (typed) => typed.tfFound)
+fun classFindData(cls: ClassStatement, resolver: Resolver, query: String): Findings
+  let found = _typedData(cls, resolver, query, List())
+  ret Findings(map(found.items, (typed) => typed.tfFound), found.complete)
 
-fun _typedData(cls: ClassStatement, resolver: Resolver, query: String, mapping: List<Binding>): List<TypedFound>
+fun _typedData(cls: ClassStatement, resolver: Resolver, query: String, mapping: List<Binding>): _TypedFindings
   fun found(members: List<Found>, member: Statement): List<Found>
     ret nameMatches(stmtName(member), query) ? append(members, Found(stmtName(member), member, ScMember())) : members
 
@@ -261,16 +297,14 @@ fun _typedData(cls: ClassStatement, resolver: Resolver, query: String, mapping: 
   let own = map<Found, TypedFound>(fold(declared, List<Found>(), found),
       (each) => TypedFound(each, substOpt(stmtType(each.statement), mapping)))
 
-  # `parent`'s placeholders bound to the arguments `parentSpec` gives it, those
+  # `parent`'s placeholders bound to the arguments this class gives it, those
   # rewritten by `mapping` into the terms of the class the lookup started from.
-  fun parentMapping(parent: ClassStatement, parentSpec: TypeSpec): List<Binding>
-    ret match(parentSpec)
-      (named: ClassSpec) => paramMapping(parent.typeParameters, substList(named.typeParameters, mapping))
-      () => List()
+  fun parentMapping(parent: KnownParent): List<Binding>
+    ret paramMapping(parent.declaration.typeParameters, substList(parent.spec.typeParameters, mapping))
 
-  let inherited = fold(findParentsOrError(cls, resolver), List<TypedFound>(), (acc, each) => match(each.declaration)
-    (parent: ClassStatement) => concat(acc, _typedData(parent, resolver, query, parentMapping(parent, each.spec)))
-    () => acc)
+  fun inherit(inherited: _TypedFindings, parent: KnownParent): _TypedFindings
+    let found = _typedData(parent.declaration, resolver, query, parentMapping(parent))
+    ret _TypedFindings(concat(inherited.items, found.items), inherited.complete && found.complete)
 
   # Whether a member of `own` may override one of the inherited, both in the
   # class's terms: false only when both are typed and the types definitely
@@ -280,9 +314,14 @@ fun _typedData(cls: ClassStatement, resolver: Resolver, query: String, mapping: 
       (a: TypeSpec, b: TypeSpec) => !triFalse(assignableEq(resolver, b, a))
       () => true
 
-  if isEmpty(own)
-    ret inherited
-  ret concat(own, filter(inherited, (each) => !any(own, (mine) => mayOverride(mine.tfType, each.tfType))))
+  fun withOwn(inherited: _TypedFindings): _TypedFindings
+    let kept = filter(inherited.items, (each) => !any(own, (mine) => mayOverride(mine.tfType, each.tfType)))
+    ret _TypedFindings(concat(own, kept), inherited.complete)
+
+  ret match(knownParents(cls, resolver))
+    (parents: List<KnownParent>) => fold(parents, _TypedFindings(List(), true), inherit)
+        |> (inherited) => withOwn(inherited)
+    () => _TypedFindings(own, false)
 
 # `this` inside a generic class carries the class's own placeholders: a bare
 # ClassSpec would fail the declared-arity check later.

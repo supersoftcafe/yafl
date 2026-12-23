@@ -47,10 +47,10 @@ fun _classChecks(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
     ret all(inherited, pure) ? errors : union(errors, oneErr(cls.lineRef, "Must only inherit from pure interfaces"))
 
   fun finalParents(errors: Set<Diagnostic>): Set<Diagnostic>
-    ret fold(inherited, errors, (acc, found) => match(found.declaration)
-      (parent: ClassStatement) if hasAttr(parent.attributes, "final") => add(acc,
+    ret fold(inherited, errors, (soFar, found) => match(found.declaration)
+      (parent: ClassStatement) if hasAttr(parent.attributes, "final") => add(soFar,
           Diagnostic(cls.lineRef, $"Cannot inherit from final class '{parent.name}'"))
-      () => acc)
+      () => soFar)
 
   # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
   # instantiated with a linear type) but not on a concrete class: flow analysis
@@ -226,9 +226,9 @@ fun _fragileWarnings(cls: ClassStatement, inherited: List<FoundParent>, resolver
             true, "fragile-base"))
 
   fun slotErrors(errors: Set<Diagnostic>, slot: Slot): Set<Diagnostic>
-    ret fold(inherited, errors, (acc, found) => match(found.declaration)
-      (parent: ClassStatement) => against(acc, slot, parent)
-      () => acc)
+    ret fold(inherited, errors, (soFar, found) => match(found.declaration)
+      (parent: ClassStatement) => against(soFar, slot, parent)
+      () => soFar)
 
   ret fold(createSlotsFromMembers(cls), noErrs(), slotErrors)
 

@@ -107,52 +107,76 @@ def invert_and_merge_slots(slots: list[s.ClassFunctionSlot]) -> dict[str, set[st
 
 
 def find_parents_or_error(
-        cls: s.ClassStatement,
+        child: s.ClassStatement,
         resolver: g.Resolver
 ) -> list[tuple[t.TypeSpec, s.ClassStatement|p.Error]]:
-    """The types `cls` inherits from, each with its declaration, or with the
-    error that keeps it from being a parent. One that inherits from `cls` in
-    its turn is such an error, so every walk over the parents found here ends."""
-    def declaration_or_error(written: t.TypeSpec) -> s.ClassStatement|p.Error:
-        if not isinstance(written, t.NamedSpec) and not isinstance(written, t.ClassSpec):
-            return p.Error(written.line_ref, "Class cannot inherit from this type")
-        found = resolver.find_type(written.name)
-        if not found:
-            return p.Error(written.line_ref, f"Could not find class named \"{written.name}\"")
-        if len(found) > 1:
-            return p.Error(written.line_ref, f"Found too many classes named \"{written.name}\"")
-        statement = found[0].statement
-        if not isinstance(statement, s.ClassStatement):
-            return p.Error(written.line_ref, f"Found non-class named \"{written.name}\"")
-        return statement
-
-    def path_to_class(path: list[str], ancestor: s.ClassStatement) -> list[str]|None:
-        """The names on the way from `cls` back to itself through `ancestor`,
-        which `path` has led to; None when `ancestor` does not lead back."""
-        longer = path + [ancestor.name]
-        if ancestor.name == cls.name:
-            return longer
-        if ancestor.name in path:
-            return None     # a cycle further up, without `cls`: an error there
-        parents = (declaration_or_error(written) for written in ancestor.implements)
-        paths = (path_to_class(longer, parent) for parent in parents if isinstance(parent, s.ClassStatement))
-        return next((found for found in paths if found is not None), None)
-
+    """The types `child` says it inherits from, each with its declaration, or
+    with the error that keeps it from being a parent. For its own compile and
+    check: `resolver` is the scope `child` is written in."""
     def find_parent_or_error(written: t.TypeSpec) -> tuple[t.TypeSpec, s.ClassStatement|p.Error]:
-        parent = declaration_or_error(written)
+        parent = _declaration_or_error(written, resolver)
         if isinstance(parent, p.Error):
             return written, parent
         # Preserve the written type's parameters (compiled to resolve aliases like NamedSpec)
         # so _all_parents retains parameterization info for monomorphization.
-        compiled_params = tuple(parameter.compile(resolver)[0] for parameter in written.type_params)
-        resolved = t.ClassSpec(written.line_ref, parent.name, compiled_params)
-        cycle = path_to_class([cls.name], parent)
+        compiled_parameters = tuple(parameter.compile(resolver)[0] for parameter in written.type_params)
+        resolved = t.ClassSpec(written.line_ref, parent.name, compiled_parameters)
+        cycle = _cycle_through(child, parent, resolver)
         if cycle is None:
             return resolved, parent
         names = " : ".join(f"`{g.bare_name(name)}`" for name in cycle)
         return resolved, p.Error(written.line_ref, f"Circular inheritance: {names}")
 
-    return [find_parent_or_error(written) for written in cls.implements]
+    return [find_parent_or_error(written) for written in child.implements]
+
+
+def known_parents(
+        child: s.ClassStatement,
+        resolver: g.Resolver
+) -> list[tuple[t.ClassSpec, s.ClassStatement]]|None:
+    """The parents of `child`, for any scope; None until `child` has compiled,
+    as the names it wrote mean nothing outside its own. One its check reports,
+    a name that did not resolve or an interface that inherits from `child` in
+    its turn, is no parent: so every walk over these ends."""
+    if child._all_parents is None and child.implements:
+        return None
+    found = [(resolved, _declaration_or_error(resolved, resolver))
+             for resolved in child.implements if isinstance(resolved, t.ClassSpec)]
+    return [(resolved, parent) for resolved, parent in found
+            if isinstance(parent, s.ClassStatement) and _cycle_through(child, parent, resolver) is None]
+
+
+def _declaration_or_error(written: t.TypeSpec, resolver: g.Resolver) -> s.ClassStatement|p.Error:
+    if not isinstance(written, t.NamedSpec) and not isinstance(written, t.ClassSpec):
+        return p.Error(written.line_ref, "Class cannot inherit from this type")
+    found = resolver.find_type(written.name)
+    if not found:
+        return p.Error(written.line_ref, f"Could not find class named \"{written.name}\"")
+    if len(found) > 1:
+        return p.Error(written.line_ref, f"Found too many classes named \"{written.name}\"")
+    statement = found[0].statement
+    if not isinstance(statement, s.ClassStatement):
+        return p.Error(written.line_ref, f"Found non-class named \"{written.name}\"")
+    return statement
+
+
+def _cycle_through(child: s.ClassStatement, parent: s.ClassStatement, resolver: g.Resolver) -> list[str]|None:
+    """The names on the way from `child` back to itself through `parent`; None
+    when `parent` does not lead back. Only names an ancestor's own compile has
+    resolved are followed: the others mean nothing here."""
+    def path_to_child(path: list[str], ancestor: s.ClassStatement) -> list[str]|None:
+        longer = path + [ancestor.name]
+        if ancestor.name == child.name:
+            return longer
+        if ancestor.name in path:
+            return None     # a cycle further up, without `child`: an error there
+        further = (_declaration_or_error(resolved, resolver)
+                   for resolved in ancestor.implements if isinstance(resolved, t.ClassSpec))
+        paths = (path_to_child(longer, declaration) for declaration in further
+                 if isinstance(declaration, s.ClassStatement))
+        return next((found for found in paths if found is not None), None)
+
+    return path_to_child([child.name], parent)
 
 
 def create_thunk(class_name: str, let: s.LetStatement, resolver: g.Resolver) -> cg_ir.Function:

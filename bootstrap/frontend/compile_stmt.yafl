@@ -162,11 +162,14 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
   # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
   # member declares no generics or wheres of its own: vtable slots have fixed
   # signatures); the stored statement keeps none.
+  #
+  # The members they inherit come from the parents as resolved just now: what the
+  # class wrote is only a name.
+  let resolved = with cls(implements = map(inherited, (found) => found.spec), allParents = allParents)
   let members = compileStmts(withOwnerWheres(cls.statements, cls.traitParameters),
-      genScope(cls.typeParameters, cls.traitParameters, RClassBody(outer, cls)), None, List(), List())
-  ret StmtOut(with cls(parameters = stmtOr(params, cls.parameters), implements = map(inherited, (found) => found.spec),
-      traitParameters = wheres.psSpecs, statements = stripOwnerWheres(members.statements, cls.traitParameters),
-      allParents = allParents, allSlots = slots),
+      genScope(cls.typeParameters, cls.traitParameters, RClassBody(outer, resolved)), None, List(), List())
+  ret StmtOut(with resolved(parameters = stmtOr(params, cls.parameters), traitParameters = wheres.psSpecs,
+      statements = stripOwnerWheres(members.statements, cls.traitParameters), allSlots = slots),
       concat(params.extraStatements, concat(wheres.psGlobals, members.globals)), noHints())
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well

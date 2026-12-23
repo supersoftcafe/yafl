@@ -231,9 +231,8 @@ fun anyNamed(specs: List<TypeSpec>): Bool
 # params substituted through). An interface whose name has not resolved is
 # INCOMPLETE: blocked, not absent. (On MORE than one resolution Python raises a
 # LookupError; the port answers incomplete, the nearest non-crashing reading.)
-# The root's per-pass member index serves the hot path (the trait-entry search
-# ran this 166.6M times per self-compile, one findType + one member scan
-# each); a hook miss derives per query.
+# The root's per-pass merged table answers it: the trait-entry search asks 166.6M
+# times per self-compile.
 fun membersOf(cls: ClassSpec, own: List<String>, query: String, resolver: Resolver): Findings
   # One row probe answers the whole parent chain (the merged table bakes
   # shadowing, per-name completeness and DFS parent order); substitution grounds
@@ -255,61 +254,12 @@ fun membersOf(cls: ClassSpec, own: List<String>, query: String, resolver: Resolv
               entry.meOwner, own)), row.mrComplete)
       () => table.mtAbsentInc ? incompleteFindings : emptyFindings
 
-  fun indexed(index: MemberIdx): Findings
-    if !sameLen(index.miClass.typeParameters, cls.typeParameters)
-      ret emptyFindings
-    let direct = map(memberBucket(index, query),
-        (member) => Found(stmtName(member), member, ScTrait(), cls, index.miClass, own))
-    ret isEmpty(direct) ? _parentMembers(index.miClass, cls, own, query, resolver) : Findings(direct, true)
-
-  fun derived(): Findings
-    ret match(soleItem(findType(resolver, cls.name)))
-      (:Found(statement = declared: ClassStatement)) =>
-          sameLen(declared.typeParameters, cls.typeParameters) ? classMembers(declared, cls, own, query, resolver)
-          : emptyFindings
-      (:Found) => emptyFindings
-      () => incompleteFindings
-
   ret match(mergedHook(resolver, cls.name))
     (hook: MTable) => merged(hook.mtoTable)
-    (:MMissing) => incompleteFindings # class unresolved at build
-    () => match(memberIdxHook(resolver, cls.name))
-      (index: MemberIdx) => indexed(index)
-      () => derived()
+    () => incompleteFindings # no one class has the name
 
 fun memberBucket(index: MemberIdx, query: String): List<Statement>
   ret get(index.miByKey, query) ?? List<Statement>()
-
-# A class's members are its constructor params (flattened to leaf lets) PLUS
-# its body statements. A trait find carries the interface INSTANTIATION it came
-# through and the interface's declaration: overload resolution substitutes the
-# instantiation's type args through the member's type.
-fun classMembers(declared: ClassStatement, cls: ClassSpec, own: List<String>, query: String,
-    resolver: Resolver): Findings
-  fun matched(founds: List<Found>, member: Statement): List<Found>
-    ret nameMatches(stmtName(member), query)
-        ? append(founds, Found(stmtName(member), member, ScTrait(), cls, declared, own))
-        : founds
-
-  let direct = fold(concat(flattenParams(declared.parameters), declared.statements), List<Found>(), matched)
-  ret isEmpty(direct) ? _parentMembers(declared, cls, own, query, resolver) : Findings(direct, true)
-
-# Recurse into each parent interface with this instance's type args substituted
-# (Math<TVal> : Plus<TVal>, asked as Math<Int> gives Plus<Int>). A parent that
-# has not grounded (its own name, OR any of its type args, still a NamedSpec)
-# BLOCKS the whole search.
-fun _parentMembers(declared: ClassStatement, cls: ClassSpec, own: List<String>, query: String,
-    resolver: Resolver): Findings
-  let mapping = paramMapping(declared.typeParameters, cls.typeParameters)
-
-  fun parent(sp: TypeSpec): Findings
-    ret match(sp)
-      (:NamedSpec) => incompleteFindings
-      (inherited: ClassSpec) =>
-          anyNamed(inherited.typeParameters) ? incompleteFindings : membersOf(inherited, own, query, resolver)
-      () => emptyFindings
-
-  ret fold(declared.implements, emptyFindings, (found, each) => addFindings(found, parent(substitute(each, mapping))))
 
 fun paramMapping(typeParameters: List<GenericParameter>, arguments: List<TypeSpec>): List<Binding>
   ret zipFold(typeParameters, arguments, List<Binding>(), (mapping, gen, sp) => append(mapping, Binding(gen.name, sp)))

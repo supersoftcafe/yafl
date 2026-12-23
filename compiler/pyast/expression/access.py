@@ -284,7 +284,8 @@ class DotExpression(Expression):
                 if not isinstance(cdecl, s.ClassStatement):
                     raise ValueError("A resolved class is later resolving to a wrong type. Probably a compiler bug.")
                 datas = cdecl.find_data(resolver, self.name)
-                if datas and len(datas) == 1:
+                # An incomplete search can't give a trustworthy type yet.
+                if datas.complete and len(datas) == 1:
                     return _substitute_class_type_params(
                         resolver, cspec, cdecl, datas[0].statement.get_type())
             case t.EnumSpec() as espec:
@@ -308,9 +309,13 @@ class DotExpression(Expression):
                 cdecl = cdecl[0].statement
                 if not isinstance(cdecl, s.ClassStatement):
                     raise ValueError()
-                datas = _resolve_overloads(resolver, expected_type, cdecl.find_data(resolver, self.name))
-                if len(datas) == 1:
-                    name = datas[0].unique_name
+                datas = cdecl.find_data(resolver, self.name)
+                if not datas.complete:
+                    hints = h.merge(hints, h.unsettled())
+                else:
+                    datas = _resolve_overloads(resolver, expected_type, datas)
+                    if len(datas) == 1:
+                        name = datas[0].unique_name
             case t.EnumSpec() as espec:
                 if '@' not in self.name:
                     match_field = _enum_member(resolver, espec, self.name)

@@ -128,12 +128,17 @@ fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|N
 
   # The member's declared type comes from the class's find_data (constructor
   # params AND body statements, then implemented interfaces) with the class's
-  # type params substituted through the receiver's instantiation.
+  # type params substituted through the receiver's instantiation. An incomplete
+  # search can't give a trustworthy type yet.
   fun classMember(cls: ClassSpec): TypeSpec|None
-    ret match(soleItem(findType(resolver, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => match(soleOf(Bag(classFindData(declared, resolver, name))))
-        (found: Found) => substituteClassTypeParams(resolver, cls, declared, stmtType(found.statement))
+    fun member(declared: ClassStatement): TypeSpec|None
+      let found = classFindData(declared, resolver, name)
+      ret match(soleItem(found))
+        (sole: Found) if found.complete => substituteClassTypeParams(resolver, cls, declared, stmtType(sole.statement))
         () => None
+
+    ret match(soleItem(findType(resolver, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => member(declared)
       () => None
 
   # An enum value's fields are its members, declared at its level or a parent

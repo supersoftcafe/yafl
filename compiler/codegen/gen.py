@@ -182,9 +182,10 @@ def _in_extends_order(vtables: dict[str, _Vtable]) -> list[str]:
     def visit(name: str) -> None:
         if name in emitted:
             return
-        # Pre-mark so extends cycles terminate; this also covers parents
-        # with no vtable here (foreign objects), which are marked and
-        # skipped rather than emitted.
+        # Marked before its parents, which covers those with no vtable here
+        # (foreign objects): they are marked and skipped rather than emitted.
+        # The order always exists: what a vtable extends extends nothing
+        # itself, as a class lists every interface and an interface none.
         emitted.add(name)
         vtable = vtables.get(name)
         if vtable is None:

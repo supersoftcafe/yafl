@@ -258,7 +258,8 @@ class Function:
 @dataclass(frozen=True)
 class Object:
     name: str
-    extends: tuple[str, ...]                # Full list of everything from which this inherits, all the way up to root
+    extends: tuple[str, ...]                # Full list of everything from which this inherits, all the way up to root;
+                                            # empty for an interface
     functions: tuple[tuple[str, str], ...]  # Virtual name to global name lookup including inherited members
     fields: t.ImmediateStruct               # All fields of this and parent objects in the correct order
     length_field: str|None = None           # Name of field that is the Int(32) length
