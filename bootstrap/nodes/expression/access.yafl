@@ -273,45 +273,43 @@ fun typeOfName(nm: NamedExpression, resolver: Resolver): None|TypeSpec
 
 # A field read: the base compiles with NO expectation (it is not the value the
 # receiver wants), then the read owns its own conversion.
-fun compileDot(d: DotExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
-  let base = compileExpr(d.base, resolver, None)
-
-  fun narrowedName(n: Narrowed): String
-    ret match(n)
-      (h: NfHit) => h.nfName
-      (o: Narrowed) => d.member
+fun compileDot(dot: DotExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
+  let base = compileExpr(dot.base, resolver, None)
 
   # None while the class cannot say yet which of its members have the name.
-  fun declared(cs: ClassStatement): String|None
-    let found = classFindData(cs, resolver, d.member)
+  fun declared(declaration: ClassStatement): String|None
+    let found = classFindData(declaration, resolver, dot.member)
 
     if !found.complete
       ret None
 
     ret match(soleOf(resolveOverloads(resolver, expected, found.items)))
-      (m: Found) => m.uniqueName
-      () => d.member
+      (member: Found) => member.uniqueName
+      () => dot.member
 
   # A CLASS member resolves on the DECLARATION — constructor params and body
   # statements, then implemented interfaces — disambiguated by the expected
   # shape.
-  fun ofClass(c: ClassSpec): String|None
-    ret match(soleItem(findType(resolver, c.name)))
-      (f: Found) => match(f.statement)
-        (cs: ClassStatement) => declared(cs)
-        (o: Statement) => d.member
-      () => d.member
+  fun ofClass(name: String): String|None
+    ret match(soleItem(findType(resolver, name)))
+      (:Found(statement = declaration: ClassStatement)) => declared(declaration)
+      () => dot.member
+
+  fun ofEnum(enumeration: EnumSpec): String
+    ret match(enumMember(resolver, enumeration, dot.member))
+      (hit: NfHit) => hit.nfName
+      () => dot.member
 
   # An ENUM-typed base resolves a bare member through the enum's narrowing.
   fun memberName(): String|None
     ret match(exprType(base.expression, resolver))
-      (e: EnumSpec) => contains(d.member, "@") ? d.member : narrowedName(enumMember(resolver, e, d.member))
-      (c: ClassSpec) => ofClass(c)
-      (o) => d.member
+      (enumeration: EnumSpec) => contains(dot.member, "@") ? dot.member : ofEnum(enumeration)
+      (cls: ClassSpec) => ofClass(cls.name)
+      () => dot.member
 
   let member = memberName()
-  let out = with d(base = base.expression, member = member ?? d.member)
-  ret with base(expression = converted(out, expected, resolver),
+  let read = with dot(base = base.expression, member = member ?? dot.member)
+  ret with base(expression = converted(read, expected, resolver),
       hints = member is None ? mergeHints(base.hints, unsettled()) : base.hints)
 
 # A field read: through a tuple by POSITION once names are erased (index)
@@ -430,10 +428,10 @@ fun genDot(d: DotExpression, resolver: Resolver): OperationBundle
       (l: LetStatement) => field(cs, l)
       (o: Statement) => broken($"the member of class {cs.name} is neither a function nor a field")
 
-  fun declared(cs: ClassStatement): OperationBundle
-    ret match(head(classFindData(cs, resolver, d.member).items))
-      (found: Found) => member(cs, found.statement)
-      () => broken($"class {cs.name} has no member of that name")
+  fun declared(declaration: ClassStatement): OperationBundle
+    ret match(head(classFindData(declaration, resolver, d.member).items))
+      (found: Found) => member(declaration, found.statement)
+      () => broken($"class {declaration.name} has no member of that name")
 
   fun ofClass(c: ClassSpec): OperationBundle
     ret match(soleItem(findType(resolver, c.name)))

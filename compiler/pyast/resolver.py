@@ -684,11 +684,12 @@ class ResolverRoot(Resolver):
             if any(isinstance(argument, t.NamedSpec) for argument in parent.type_params):
                 level_broken = True
                 continue
-            sub_rows, sub_absent, sub_ngens = self.merged_members(parent.name)
-            if len(parent.type_params) != sub_ngens:
+            sub_rows, sub_absent, parameter_count = self.merged_members(parent.name)
+            if len(parent.type_params) != parameter_count:
                 continue                    # arity mismatch: EMPTY, complete
             absent_incomplete = absent_incomplete or sub_absent
-            mapping = {p.name: c for p, c in zip(declaration.type_params, parent.type_params)}
+            mapping = {parameter.name: argument
+                       for parameter, argument in zip(declaration.type_params, parent.type_params)}
             for key, (entries, comp) in sub_rows.items():
                 if key in own_keys:
                     continue                # own hit shadows this path

@@ -241,8 +241,9 @@ class TestGrandparentOfAnotherNamespace(TestCase):
     Model's own compile has resolved that parent, a name in Main's interface
     waits: it used to settle for the function `node`, or for Main's own Node.
 
-    Not a `[test]` in yafl_tests/, though it is behaviour: there, what other
-    programs import makes every name wait for the second pass, and hides it."""
+    Not `[test]`s in yafl_tests/, though this is behaviour: there, an
+    `instance [ambient]` that another program declares makes every name wait
+    for the second pass, and hides it."""
     def assertInherits(self, name: str) -> None:
         self.assertEqual(21, compile_and_run_stdlib(f"""\
 namespace Core
@@ -285,3 +286,36 @@ fun main(): Int
 
     def test_an_interface_with_its_name_is_not_it(self):
         self.assertInherits("Node")
+
+    def test_its_overload_is_a_candidate(self):
+        # Read off a value: Element's `size` is no sole candidate while Node's
+        # is not known. It used to be chosen, and the call then rejected.
+        self.assertEqual(21, compile_and_run_stdlib("""\
+namespace Core
+import System
+
+interface Node
+  fun size(): Int
+    ret 21
+
+
+
+namespace Model
+import System
+import Core
+
+interface Element : Node
+  fun size(scale: Int): Int
+    ret scale * 1000
+
+
+
+namespace Main
+import System
+import Model
+
+class Leaf() : Element
+
+fun main(): Int
+  ret Leaf().size()
+"""))

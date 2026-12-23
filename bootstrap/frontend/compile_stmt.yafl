@@ -123,8 +123,8 @@ fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<Statement>):
 # tables settled on an earlier pass) and both are program identity, so the
 # fixpoint is not done until they are.
 fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
-  let r = classScope(cls, outer)
-  let inherited = findParentsOrError(cls, r)
+  let scope = classScope(cls, outer)
+  let inherited = findParentsOrError(cls, scope)
 
   fun parentSlots(slots: List<Slot>, found: FoundParent): List<Slot>
     ret match(found.declaration)
@@ -135,19 +135,17 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
   # substituted through this instantiation's type args when both sides carry
   # them, so monomorphisation and trait lookup see the concrete type.
   fun closure(parents: List<TypeSpec>, found: FoundParent): List<TypeSpec>
-    fun arguments(sp: TypeSpec): List<TypeSpec>
-      ret match(sp)
-        (named: ClassSpec) => named.typeParameters
-        () => List()
+    let arguments = match(found.spec)
+      (named: ClassSpec) => named.typeParameters
+      () => List<TypeSpec>()
 
-    fun transitive(parent: ClassStatement, acc: List<TypeSpec>): List<TypeSpec>
+    fun transitive(parent: ClassStatement, direct: List<TypeSpec>): List<TypeSpec>
       ret match(parent.allParents)
         (further: List<TypeSpec>) =>
-            isEmpty(parent.typeParameters) || isEmpty(arguments(found.spec)) ? addSpecsOnce(acc, further)
-            : fold(further, acc,
-                (out, sp) => addSpecOnce(out,
-                    substitute(sp, paramMapping(parent.typeParameters, arguments(found.spec)))))
-        () => acc
+            isEmpty(parent.typeParameters) || isEmpty(arguments) ? addSpecsOnce(direct, further)
+            : fold(further, direct,
+                (all, each) => addSpecOnce(all, substitute(each, paramMapping(parent.typeParameters, arguments))))
+        () => direct
 
     ret match(found.declaration)
       (parent: ClassStatement) => transitive(parent, addSpecOnce(parents, found.spec))
@@ -155,8 +153,8 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
 
   let slots = overrideInheritedSlots(outer, createSlotsFromMembers(cls), fold(inherited, List<Slot>(), parentSlots))
   let allParents = fold(inherited, List<TypeSpec>(), closure)
-  let params = compileStmt(cls.parameters, r, None)
-  let wheres = compileParams(cls.traitParameters, r)
+  let params = compileStmt(cls.parameters, scope, None)
+  let wheres = compileParams(cls.traitParameters, scope)
   # Members compile in the class-BODY scope: the class's fields and methods
   # (MEMBER-scoped) plus `this`, under the generic type params. Each member fn
   # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
