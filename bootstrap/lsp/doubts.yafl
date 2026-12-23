@@ -16,17 +16,21 @@
 #   * it could not be read, and is known by its name and little else;
 #   * a parse error is in its signature, or in the body or value its type is
 #     inferred from;
+#   * it is a class that may be missing a member;
 #   * its signature uses a name in doubt;
 #   * it is not in its file any more, and may be in what was skipped there.
 # A parse error in the body of a function that declares its types, or in the value
 # of a `let` that does, puts nothing in doubt: what uses it is checked as before.
 # That is most of what happens while someone types.
 #
-# Everything is in doubt when what is missing cannot be told, or may be needed
-# without being named: when there is something among the declarations that is
-# none, or an instance, an `import` or a `namespace` could not be read. A type
-# that cannot be found also holds back more than what names it, such as the
-# equality of every enum (deriveEq).
+# Everything is in doubt when what is missing cannot be told, or matters to more
+# than what names it:
+#   * something was skipped where only declarations go, or in an interface, whose
+#     members are called without naming it;
+#   * an instance, an `import` or a `namespace` could not be read;
+#   * a type is not in its file any more. No enum has equality while a type in a
+#     field of one of them cannot be found (deriveEq), and no trait is looked up
+#     while what an instance is for cannot be (resolver.yafl, _withAmbient).
 #
 # Names are compared as written, without their namespace and wherever they are
 # declared, so a name in doubt takes with it any other of the same name. The
@@ -48,14 +52,15 @@ import Bootstrap::Resolve::Scopes
 
 # ── API ──────────────────────────────────────────────────────────────────────
 
-# A declaration as the others see it: the names it gives them, and those of its
-# members; the names its signature uses; and the names that a parse error in it
-# puts in doubt.
-class [final] Signature(names: List<String>, members: List<String>, uses: Set<String>, inDoubt: List<String>)
+# A declaration as the others see it: the names it gives them, and whether they
+# are those of a type; the names of a class's members, which are reached through
+# a value, whose type names the class; the names its signature uses; and the names
+# that a parse error in it puts in doubt.
+class [final] Signature(names: List<String>, isType: Bool, members: List<String>, uses: Set<String>,
+    inDoubt: List<String>)
 
 
-# The signature of each of a unit's parsed statements. An instance is not called
-# in doubt by what it uses: whatever needs it uses that too.
+# The signature of each of a unit's parsed statements.
 fun signaturesOf(statements: List<Statement>): List<Signature>
   fun declaresTypes(function: FunctionStatement): Bool
     ret function.returnType is TypeSpec && all(flattenParams(function.parameters), (parameter) => match(parameter)
@@ -63,62 +68,64 @@ fun signaturesOf(statements: List<Statement>): List<Signature>
       () => false)
 
   # `statement` without the parts the others do not see: the bodies of functions
-  # that declare their types, a class's or an instance's included, and the values
-  # of lets that do.
+  # that declare their types, a class's included, and the values of lets that do.
+  # Of an instance they see what it is for, and not its members.
   fun seenByOthers(statement: Statement): Statement
     ret match(statement)
       (function: FunctionStatement) if declaresTypes(function) => with function(body = None)
       (binding: LetStatement) if binding.declaredType is TypeSpec => with binding(defaultValue = None)
-      (cls: ClassStatement) => with cls(statements = map(cls.statements, seenByOthers))
-      (traitInstance: TraitInstanceStatement) => with traitInstance(statements = map(traitInstance.statements,
-          seenByOthers))
+      (classStatement: ClassStatement) => with classStatement(statements = map(classStatement.statements, seenByOthers))
+      (traitInstance: TraitInstanceStatement) => with traitInstance(statements = List())
       () => statement
 
-  # The names of a class's members. They are reached through a value, whose type
-  # names the class, but an instance makes those of an interface known by
-  # themselves.
   fun membersOf(statement: Statement): List<String>
     ret match(statement)
-      (cls: ClassStatement) => flatMap(cls.statements, _namesOf)
+      (classStatement: ClassStatement) if !classStatement.isInterface => flatMap(classStatement.statements, _namesOf)
       () => List()
 
-  # The names that what was skipped of `statement` puts in doubt. Of a class that
-  # could not be read, those of its members too. Of one with parts skipped, only
-  # those of the members they are in.
+  # The names that what was skipped of `statement` puts in doubt.
   fun lostNames(statement: Statement): List<String>
-    fun ofMembers(members: List<Statement>): List<String>
-      ret flatMap(members, lostNames)
-
     ret match(statement)
       (named: NamedStatement) if !_isBroken(named) => List()
       (function: FunctionStatement) if declaresTypes(function) => List()
       (binding: LetStatement) if binding.declaredType is TypeSpec => List()
-      (cls: ClassStatement) if !isRemnant(cls) => ofMembers(cls.statements)
-      (cls: ClassStatement) => concat(_namesOf(cls), membersOf(cls))
-          |> (names) => concat(names, ofMembers(cls.statements))
-      (enumeration: EnumStatement) => concat(_namesOf(enumeration), ofMembers(enumeration.variants))
-      (traitInstance: TraitInstanceStatement) => ofMembers(traitInstance.statements)
+      (classStatement: ClassStatement) => lostInClass(classStatement)
+      (:TraitInstanceStatement) => List()
       (named: NamedStatement) => _namesOf(named)
-      # No declaration, where only declarations go: one is missing.
-      () => listOf(_anyDeclaration)
+      () => isGap(statement) ? listOf(_anyDeclaration) : List()
 
+  # Of a class or an interface that could be read, those of the members that a
+  # parse error is in; its own as well when it could not be, or may be missing a
+  # member.
+  fun lostInClass(classStatement: ClassStatement): List<String>
+    let gaps = partition(classStatement.statements, isGap)
+    let own = isRemnant(classStatement) || !isEmpty(gaps.yes) ? _namesOf(classStatement) : List<String>()
+    let missing = classStatement.isInterface && !isEmpty(gaps.yes) ? listOf(_anyDeclaration) : List<String>()
+    ret concat(concat(own, missing), flatMap(gaps.no, lostNames))
+
+  # An `import` or a `namespace` that could not be read has left no path.
+  fun lacksImport(statement: Statement): Bool
+    ret any(stmtImports(statement), (found) => match(found)
+      (imported: ImportStatement) => imported.path == ""
+      () => false)
+
+  # An instance is not put in doubt by what it uses. What needs the instance has
+  # a value of the type that it is for, and so uses that too.
   fun signature(statement: Statement): Signature
     let names = _namesOf(statement)
-    let read = _read(seenByOthers(statement))
-    # An `import` or a `namespace` that could not be read has left no path.
-    let lacksImport = contains(importPaths(stmtImports(statement), List()), "")
-    let inDoubt = lacksImport ? listOf(_anyDeclaration) : read.untyped ? names : lostNames(statement)
-    ret Signature(names, membersOf(statement), statement is TraitInstanceStatement ? Set() : read.uses, inDoubt)
+    let used = _namesUsed(seenByOthers(statement))
+    let inDoubt = lacksImport(statement) ? listOf(_anyDeclaration) : used.hasUntypedEntry ? names : lostNames(statement)
+
+    ret Signature(names, statement is TypeStatement, membersOf(statement),
+        statement is TraitInstanceStatement ? Set() : used.names, inDoubt)
 
   ret map(statements, signature)
 
 
-# The names that a unit gave the others more often `before` than it does `now`,
-# as a declaration's or as a member's.
+# The names in doubt because a unit gave them to the others more often `before`
+# than it does `now`, as a declaration's or as a member's: every name when one of
+# them was a type's.
 fun missingNames(before: List<Signature>, now: List<Signature>): List<String>
-  fun names(signatures: List<Signature>): List<String>
-    ret flatMap(signatures, (signature) => concat(signature.names, signature.members))
-
   # Each name before takes one of the same now, while there are any left.
   fun matched(found: (left: Dict<String, List<String>>, missing: List<String>),
       name: String): (left: Dict<String, List<String>>, missing: List<String>)
@@ -127,12 +134,20 @@ fun missingNames(before: List<Signature>, now: List<Signature>): List<String>
     ret isEmpty(same) ? (left = found.left, missing = append(found.missing, name))
         : (left = put(found.left, name, dropOne(same)), missing = found.missing)
 
-  ret fold(names(before), (left = groupBy(names(now), (name) => name), missing = List<String>()), matched).missing
+  # Of the names that `given` takes from a declaration, those that are missing.
+  fun missing(given: (:Signature): List<String>): List<String>
+    ret fold(flatMap(before, given), (left = groupBy(flatMap(now, given), (name) => name), missing = List<String>()),
+        matched).missing
+
+  let ownNames = missing((signature) => signature.names)
+  let types = Set(flatMap(filter(before, (signature) => signature.isType), (signature) => signature.names))
+  let everything = any(ownNames, (name) => contains(types, name)) ? listOf(_anyDeclaration) : List<String>()
+  ret concat(everything, concat(ownNames, missing((signature) => signature.members)))
 
 
-# The names in doubt in the program these signatures are of, in whose files the
-# names `missing` are no longer declared.
-fun namesInDoubt(program: List<Signature>, missing: List<String>): Set<String>
+# The names in doubt in the program these signatures are of: those that its parse
+# errors put in doubt, `others`, and what uses them.
+fun namesInDoubt(program: List<Signature>, others: List<String>): Set<String>
   # Each round adds the declarations that use what the last one added.
   fun [tail] spread(doubts: Set<String>): Set<String>
     let further = fold(program, doubts,
@@ -140,22 +155,27 @@ fun namesInDoubt(program: List<Signature>, missing: List<String>): Set<String>
 
     ret size(further) == size(doubts) ? further : spread(further)
 
-  ret spread(Set(concat(missing, flatMap(program, (signature) => signature.inDoubt))))
+  ret spread(Set(concat(others, flatMap(program, (signature) => signature.inDoubt))))
 
 
-# The declarations among `statements`, as parsed or as analysed, that are not to
-# be checked when `doubts` are the names in doubt in the program: their unique
-# names.
-fun unsureAmong(statements: List<Statement>, doubts: Set<String>): Set<String>
+# The declarations that are not to be checked when `doubts` are the names in
+# doubt in the program: their unique names. They are among the declarations as
+# `parsed`, and among those that the program has once `analysed`, which has more:
+# the equality of an enum is one.
+fun unsureAmong(parsed: List<Statement>, analysed: List<Statement>, doubts: Set<String>): Set<String>
+  fun usesDoubts(statement: Statement, used: _NamesUsed): Bool
+    ret _isBroken(statement) || _anyIn(used.names, doubts) || any(_namesOf(statement), (name) => contains(doubts, name))
+
+  # A tuple's entry with no type is a parse error only as parsed. Once analysed,
+  # it is one whose type could not be told, which is an error to show.
+  fun isUnsureAsParsed(statement: Statement): Bool
+    let used = _namesUsed(statement)
+    ret used.hasUntypedEntry || usesDoubts(statement, used)
+
   fun isUnsure(statement: Statement): Bool
-    let read = _read(statement)
+    ret usesDoubts(statement, _namesUsed(statement))
 
-    ret _isBroken(statement)
-        || read.untyped
-        || _anyIn(read.uses, doubts)
-        || any(_namesOf(statement), (name) => contains(doubts, name))
-
-  ret Set(map(filter(statements, isUnsure), stmtName))
+  ret Set(map(concat(filter(parsed, isUnsureAsParsed), filter(analysed, isUnsure)), stmtName))
 
 
 # ── what a declaration names ─────────────────────────────────────────────────
@@ -166,10 +186,13 @@ fun unsureAmong(statements: List<Statement>, doubts: Set<String>): Set<String>
 let _anyDeclaration = "instance"
 
 
-# The names a statement gives the others: its own, and an enum's variants'.
+# The names a statement gives the others: its own, an enum's variants', and an
+# interface's members', which an instance makes known by themselves.
 fun _namesOf(statement: Statement): List<String>
   ret match(statement)
     (enumeration: EnumStatement) => prepend(bareOfUnique(enumeration.name), flatMap(enumeration.variants, _namesOf))
+    (classStatement: ClassStatement) if classStatement.isInterface => prepend(bareOfUnique(classStatement.name),
+        flatMap(classStatement.statements, _namesOf))
     (destructure: DestructureStatement) => flatMap(destructure.targets, _namesOf)
     (:TraitInstanceStatement) => listOf(_anyDeclaration)
     (binding: LetStatement) if hasAttr(binding.attributes, "trait") => listOf(bareOfUnique(binding.name),
@@ -179,30 +202,31 @@ fun _namesOf(statement: Statement): List<String>
 
 
 # The names a statement uses, as written and without their namespace; and
-# whether an entry of a tuple type in it has no type, the one parse error that
-# skips nothing.
-class [final] _Read(uses: Set<String>, untyped: Bool)
+# whether an entry of a tuple type in it has no type. The parser reports that one
+# and keeps what it read, so no mark tells of it.
+class [final] _NamesUsed(names: Set<String>, hasUntypedEntry: Bool)
 
 
-fun _read(statement: Statement): _Read
-  fun used(read: _Read, name: String): _Read
-    ret with read(uses = add(read.uses, bareOfUnique(name)))
+fun _namesUsed(statement: Statement): _NamesUsed
+  fun named(used: _NamesUsed, name: String): _NamesUsed
+    ret with used(names = add(used.names, bareOfUnique(name)))
 
-  fun inExpression(read: _Read, expression: Expression): _Read
+  fun inExpression(used: _NamesUsed, expression: Expression): _NamesUsed
     ret match(expression)
-      (named: NamedExpression) => used(read, named.name)
-      (dotted: DotExpression) => used(read, dotted.member)
-      () => read
+      (reference: NamedExpression) => named(used, reference.name)
+      (dotted: DotExpression) => named(used, dotted.member)
+      () => used
 
-  fun inSpec(read: _Read, spec: TypeSpec): _Read
+  fun inSpec(used: _NamesUsed, spec: TypeSpec): _NamesUsed
     ret match(spec)
-      (named: NamedSpec) => used(read, named.name)
-      (tuple: TupleSpec) if any(tuple.entries, (entry) => entry.type is None) => with read(untyped = true)
-      () => read
+      (reference: NamedSpec) => named(used, reference.name)
+      (tuple: TupleSpec) if any(tuple.entries, (entry) => entry.type is None) => with used(hasUntypedEntry = true)
+      () => used
 
-  ret walkStatement(statement, emptyResolver, _Read(setOf(_anyDeclaration), false),
-      Walk<_Read>((read, _resolver, expression) => (state = inExpression(read, expression), replacement = None),
-          unchangedStatement<_Read>, (read, _resolver, spec) => (state = inSpec(read, spec), replacement = None))).state
+  ret walkStatement(statement, emptyResolver, _NamesUsed(setOf(_anyDeclaration), false),
+      Walk<_NamesUsed>((used, _resolver, expression) => (state = inExpression(used, expression), replacement = None),
+          unchangedStatement<_NamesUsed>,
+          (used, _resolver, spec) => (state = inSpec(used, spec), replacement = None))).state
 
 
 fun _anyIn(names: Set<String>, among: Set<String>): Bool

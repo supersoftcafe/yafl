@@ -182,18 +182,24 @@ fun _baseOf(layers: List<List<SourceFile>>): RRoot|None
 # (doubts.yafl).
 
 # A unit as last parsed: its text, the statements that could be read, its parse
-# errors, and its declarations as the other units see them.
+# errors, and its declarations as the other units see them. `whole` are those as
+# they were when it last had no parse errors, none when it never was seen so.
 class [final] ParsedUnit(text: String, statements: List<Statement>, errors: Set<Diagnostic>,
-    signatures: List<Signature>)
+    signatures: List<Signature>, whole: List<Signature>)
 
 # Every unit of `sources`, parsed again only when its text is not the one
 # `cache` holds for it.
 fun parsedUnits(cache: Dict<String, ParsedUnit>, sources: List<LibSource>): Dict<String, ParsedUnit>
   fun parsedUnit(source: LibSource): ParsedUnit
+    fun latest(lastWhole: List<Signature>): ParsedUnit
+      let parsed = parseUnit(source)
+      let signatures = signaturesOf(parsed.statements)
+      ret ParsedUnit(source.text, parsed.statements, parsed.errors, signatures,
+          isEmpty(parsed.errors) ? signatures : lastWhole)
+
     ret match(get(cache, source.fileName))
-      (cached: ParsedUnit) if cached.text == source.text => cached
-      () => parseUnit(source)
-          |> (parsed) => ParsedUnit(source.text, parsed.statements, parsed.errors, signaturesOf(parsed.statements))
+      (cached: ParsedUnit) => cached.text == source.text ? cached : latest(cached.whole)
+      () => latest(List())
 
   ret fold(sources, Dict<String, ParsedUnit>(),
       (units: Dict<String, ParsedUnit>, source: LibSource) => put(units, source.fileName, parsedUnit(source)))
@@ -219,24 +225,20 @@ fun parseErrorsOf(units: Dict<String, ParsedUnit>, names: Set<String>): Set<Diag
     () => errors)
 
 # The names that parse errors leave in doubt anywhere in the program; None when
-# it has no parse errors. `earlier` are the units the rest of the program was
-# analysed with, if it was: what one of them declared, and it does not now that
-# it has parse errors, may be in what was skipped.
-fun _doubtsOf(units: Dict<String, ParsedUnit>, earlier: Dict<String, ParsedUnit>): Set<String>|None
-  fun signatures(name: String): List<Signature>
-    ret match(get(units, name))
-      (unit: ParsedUnit) => unit.signatures
-      () => List()
-
-  fun missing(name: String): List<String>
-    ret match(get(earlier, name), get(units, name))
-      (before: ParsedUnit, now: ParsedUnit) if !isEmpty(now.errors) => missingNames(before.signatures, now.signatures)
-      () => List()
+# it has no parse errors. What a unit with parse errors declared when it last had
+# none, and does not now, may be in what was skipped. `earlier` are the names
+# that were in doubt when the units not edited since were analysed: what was found
+# of those units may be wrong about them until the next whole analysis.
+fun _doubtsOf(units: Dict<String, ParsedUnit>, earlier: Set<String>): Set<String>|None
+  fun missing(unit: ParsedUnit): List<String>
+    ret isEmpty(unit.errors) ? List() : missingNames(unit.whole, unit.signatures)
 
   if isEmpty(parseErrorsOf(units, keys(units)))
     ret None
-  let names = sort(keys(units))
-  ret namesInDoubt(flatMap(names, signatures), flatMap(names, missing))
+  let parsed = flatMap(sort(keys(units)), (name) => match(get(units, name))
+    (unit: ParsedUnit) => listOf(unit)
+    () => List<ParsedUnit>())
+  ret namesInDoubt(flatMap(parsed, (unit) => unit.signatures), concat(flatMap(parsed, missing), sort(earlier)))
 
 
 # ── what an analysis finds ───────────────────────────────────────────────────
@@ -285,11 +287,11 @@ fun knownErrors(known: Known, unit: String): Set<Diagnostic>
 class [final] IndexedFile(file: SourceFile, index: Statements)
 
 # The program as the last whole analysis left it: each unit as parsed then; its
-# files as converged, and as prepared for the checks, both in file order; and
-# what was found. The regex globals are the file `$regexes` (fixGlobalRegexes),
-# which is never edited.
+# files as converged, and as prepared for the checks, both in file order; the
+# names that were in doubt; and what was found. The regex globals are the file
+# `$regexes` (fixGlobalRegexes), which is never edited.
 class [final] Baseline(units: Dict<String, ParsedUnit>, converged: List<IndexedFile>, prepared: List<IndexedFile>,
-    outcome: Outcome)
+    doubts: Set<String>, outcome: Outcome)
 
 # Whether a unit that did not parse when `baseline` was made does now. The rest
 # of the program was analysed without what could not be read of it, so it is
@@ -310,13 +312,16 @@ fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, Pars
   fun withIndexes(files: List<SourceFile>): List<IndexedFile>
     ret powerMap(files, (file) => IndexedFile(file, indexStatements(file.statements)))
 
+  let doubts = _doubtsOf(units, Set())
+
   fun baselineOf(layer: LayerOutcome): Baseline|None
     ret match(layer.files)
-      (files: LayerFiles) => Baseline(units, withIndexes(files.converged), withIndexes(files.prepared), layer.outcome)
+      (files: LayerFiles) => Baseline(units, withIndexes(files.converged), withIndexes(files.prepared),
+          doubts ?? Set<String>(), layer.outcome)
       () => None
 
-  ret _layerExamined(libraries, root, programFiles(units), parseErrorsOf(units, keys(units)), _doubtsOf(units, Dict()),
-      libraries.base, libraries.checked, None, enabled)
+  ret _layerExamined(libraries, root, programFiles(units), parseErrorsOf(units, keys(units)), doubts, libraries.base,
+      libraries.checked, None, enabled)
       |> (layer) => Examined(layer.outcome, baselineOf(layer))
 
 
@@ -356,7 +361,7 @@ fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units:
 
   ret _filesOf(fold(edited, units, renamed), sort(edited))
       |> (files) => _layerExamined(libraries, root, files, parseErrorsOf(units, edited),
-          _doubtsOf(units, baseline.units), rootResolverOfIndexes(others(baseline.converged), libraries.base),
+          _doubtsOf(units, baseline.doubts), rootResolverOfIndexes(others(baseline.converged), libraries.base),
           rootResolverOfIndexes(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
 
 # The edited units' regex literals become globals of their own layer, named
@@ -482,15 +487,19 @@ fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, 
     enabled: Set<String>): LayerOutcome
   let statements = programStatements(files)
 
+  # The unique names of the declarations that parse errors leave unsure, now that
+  # the layer is analysed as `analysed`.
+  fun unsureIn(analysed: List<SourceFile>): Set<String>
+    ret match(doubts)
+      (names: Set<String>) => unsureAmong(statements, programStatements(analysed), names)
+      () => Set()
+
   # Rule 2 (#136), no orphan instances, then the check phase: on the layer's
   # prepared files alone, resolving against those beneath, and against the
-  # declarations that are not checked. Those are the unsure ones, as parsed and
-  # as prepared, which has some of its own, such as the equality of an enum. The
-  # folder may hold several programs (examples/), so mains are not counted.
+  # declarations left unsure, which are not checked. The folder may hold several
+  # programs (examples/), so mains are not counted.
   fun diagnostics(converged: List<SourceFile>, prepared: List<SourceFile>): Set<Diagnostic>
-    let unsure = match(doubts)
-      (names: Set<String>) => unsureAmong(concat(statements, programStatements(prepared)), names)
-      () => Set<String>()
+    let unsure = unsureIn(prepared)
 
     fun isSure(statement: Statement): Bool
       ret !contains(unsure, stmtName(statement))
@@ -506,9 +515,23 @@ fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, 
       (ok: AnOk) => ok.warnings
       (failed: AnFailed) => union(failed.errors, failed.warnings)
 
-  # A layer that does not settle may be waiting for what could not be read.
+  # The errors of a layer that does not settle, but for those in a declaration
+  # left unsure, which may be waiting for what could not be read.
   fun unsettled(diverged: CvDiverged): Set<Diagnostic>
-    ret doubts is None ? diverged.errors : Set()
+    let unsure = unsureIn(diverged.lastFiles)
+
+    fun startsBy(statement: Statement, place: LineRef): Bool
+      let start = statement.lineRef
+      ret start.filename == place.filename
+          && (start.line < place.line || start.line == place.line && start.offset <= place.offset)
+
+    # An error is in the last declaration of its file to start by it.
+    fun isSure(error: Diagnostic): Bool
+      ret match(head(takeLastOne(filter(statements, (statement) => startsBy(statement, error.lineRef)))))
+        (declaration: Statement) => !contains(unsure, stmtName(declaration))
+        () => true
+
+    ret filter(diverged.errors, isSure)
 
   # The diagnostics, with the layer's uses and declarations: from the converged
   # statements, and the type names from the parsed ones.

@@ -190,10 +190,13 @@ and the formatter refuses a file it would lose parts of.
 
 The parser skips a statement it cannot read, up to the next line that is not
 indented under it, and reads what holds the statement as if it were not there.
-So a broken line in a function's body costs that line. A broken header costs the
-declaration, which leaves its name, and a class, an interface or an enum its
-members or variants too. A value that cannot be read, after a function's `=>` or
-a `let`'s `=`, costs only itself.
+So a broken line in a function's body costs the statement it is in, which may be
+that line or every arm of a `ret match(…)`. A broken header costs the
+declaration, which leaves its name, the parameters before the one being typed,
+and the statements under it. A value that cannot be read, after a function's
+`=>` or a `let`'s `=`, costs only itself. A `let` typed at the left of a body
+has nothing under it, so the lines after it are left to the declaration they
+were in.
 
 What was skipped may be what another declaration needs, and an error for want
 of it would only say again that the file does not parse. So a declaration is
@@ -204,19 +207,34 @@ leaves out depends on where the parse error is:
 |-----------------------|-----------------------------------|
 | the body of a function, or the value of a `let`, that declares its type | that declaration, or the class or instance it is in |
 | any other part of a declaration: its header, or the body or value its type is inferred from | that declaration, and those that use it, or use one whose signature does |
-| an `import`, a `namespace`, an `instance` header, or a line that is no declaration where one should be | every declaration: any of them may need what is missing |
+| a line of a class that is no declaration | the class, and those that use it, or use one whose signature does |
+| an `import`, a `namespace`, an `instance` header, or a line of a file or an interface that is no declaration | every declaration: any of them may need what is missing |
+
+A name that the file declared when it last parsed, and does not now, may also be
+in what was skipped. What uses it is not checked, and when it was a type's,
+nothing is, since a type that cannot be found holds back more than what names
+it: no enum has equality while a type in a field of one of them is missing.
 
 What is not checked is still resolved, so the names in it lead where they
 should. A name whose declaration could not be read leads to where it is being
 written, from the other files as well. The declaration it had at the last whole
 analysis is not put back in its place: that is as old as the analysis, and is
-what is being changed. A name the file declared then and does not now, while it
-has parse errors, may be in what was skipped, and what uses it is not checked
-either.
+what is being changed.
 
 A file that did not parse at the last whole analysis left the others analysed
-without what could not be read of it, so once it parses, the next analysis is of
-the whole program.
+without what could not be read of it. What was in doubt then stays so until the
+next one, which is made as soon as that file parses.
+
+The limits of this:
+
+- Names lead nowhere in the statement that was skipped, nor where they need what
+  a header lost: a parameter after the one being typed, a result type, or a
+  field of an enum.
+- Names in doubt are compared without their namespace, so another declaration of
+  the same name goes unchecked too.
+- What a file declared when it last parsed is known only if the server has seen
+  it parse. In one that has had parse errors from the start, a declaration cut
+  down to its keyword is not missed, and what uses it is reported.
 
 The rules are in `bootstrap/lsp/doubts.yafl`, and what the parser leaves of a
 skipped statement in `bootstrap/parse/parser.yafl` (`_remnant`).
