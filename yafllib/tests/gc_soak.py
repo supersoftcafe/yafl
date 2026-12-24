@@ -227,7 +227,15 @@ HANG_GDB = ["-ex", "set pagination off", "-ex", "info threads", "-ex", "thread a
             "-ex", "p stage", "-ex", "p gc_stage_executors", "-ex", "p gc_pages_in_flight",
             "-ex", "p gc_ring_writers", "-ex", "p reprocess_page_head", "-ex", "p reprocess_page_tail",
             "-ex", "p reprocess_overflow_flag", "-ex", "p epoch",
-            "-ex", "p pages_to_scan", "-ex", "p pages_to_prune"]
+            "-ex", "p pages_to_scan", "-ex", "p pages_to_prune",
+            # And the scheduler's (thread.c).
+            "-ex", "p _sleepers", "-ex", "p _searching", "-ex", "p _away", "-ex", "p _jobs_done",
+            *(argument for worker in range(8) for argument in (
+                "-ex", f"p _deques[{worker}]",
+                "-ex", f'printf "asleep %d, woken %d, inbox %p\\n", _queues->array[{worker}].asleep, '
+                       f"_queues->array[{worker}].woken, _queues->array[{worker}].head")),
+            "-ex", "thread apply all p gc_thread_info.thread_state",
+            "-ex", "thread apply all p gc_alloc_tl.safe_point_request"]
 
 
 def hang_dump(pid):
@@ -334,6 +342,7 @@ def soak(combos, binaries, args, logdir, total):
         last_line = (out.strip().splitlines() or [""])[-1][:160]
         print(f"FAIL {combo.build} {combo.test} {combo.profile} run {run}: {describe(rc)} "
               f"({seconds:.1f}s) {last_line}", flush=True)
+        print(out[-20000:], flush=True)   # in CI, the log files are only in an artifact
         if args.stop_on_fail:
             stopped.add(combo)
 
