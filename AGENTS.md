@@ -1,11 +1,44 @@
 # AGENTS.md
 
-Guidance for coding agents (and people) working in this repository.
+YAFL is a functional language. The Python compiler is in `compiler/`; `bootstrap/` is its port to YAFL (the
+self-hosting compiler, built as `build/yaflc`); the C runtime is `yafllib/`.
 
-The Python compiler is in `compiler/`; `bootstrap/` is its port to YAFL (the self-hosting compiler, built as
-`build/yaflc`); the C runtime is `yafllib/`. The two compilers must stay in step: a change to one is made in the other.
+- **Changing code?** Follow [Coding](#coding), whether you are a person or an agent.
+- **Reviewing a pull request?** Follow [REVIEW.md](REVIEW.md).
 
-**Reviewing a pull request:** follow [PR reviews](#pr-reviews) below.
+## Coding
+
+### Make the smallest change that properly solves the problem
+
+1. Before editing, read the code you will change and its callers. Say what is wrong and which functions must change.
+2. Edit in place. Do not rewrite, move, rename or reformat code the task does not need changed. If a rewrite is the
+   right fix, stop and propose it.
+3. Existing code that looks odd may be there for a reason. Find out why before removing it.
+4. Fix the cause. Do not add a special case, raise a limit, suppress a warning or drop an error.
+5. For a bug, write the failing test first.
+6. Make the same change in both compilers, with the same mechanism, names and data structures.
+
+### Before you say it is done
+
+Read `git diff` as a reviewer who did not write it.
+
+- For each hunk: does the task need it, and what input breaks it?
+- For each deleted line: what did it do, and what does that now?
+
+Revert what you cannot justify, then run the tests that cover the change.
+
+### Write code like this
+
+- **Names** are whole words, locals and lambda parameters included: `statement`, not `stmt`.
+- **Helpers** are nested inside their only caller; a top-level `_name` has several callers.
+- **Values:** `with` to change one, a top-level `let` for a constant, `|>` for steps, `Dict`/`Set` for lookup by key.
+- **Functions:** top-level ones declare their parameter types. State goes down as parameters and comes back as results.
+- **Enums:** a field every variant carries belongs on the root. A walker names every variant, with no catch-all arm.
+- **Effects** are statements, never `let _x = call(…)`: an unused `let` may be removed.
+- **Errors:** invalid input is a located error from `check()`, never a crash. Ambiguity is an error, never a tie-break.
+- **Stages:** each has one lowering file with one entry point. Conversions are inserted before codegen, never in it.
+- **Tests** of behaviour are YAFL `[test]`s ([where they go](#commands)), and never depend on timing.
+- **Text** is British English; comments say why, not what. YAFL layout is [docs/style.md](docs/style.md).
 
 ## Commands
 
@@ -66,69 +99,13 @@ build/yaflc [-O 0|1|2|3] ... (identical arguments; finds System via -L or YAFL_P
 does not, as it only builds the port.
 Output is C code piped through `clang` (requires `libyafl` at link time). Use `-c` to emit C without linking. `--profile` instruments the whole program (exact call counters + sampled CPU time; the binary writes `callgrind.out.<pid>` + `.folded` at exit — see `docs/profiling-design.md`). Heap profiling: `YAFL_HEAPPROF=<path>` makes any binary write a live-heap census (massif format); adding `YAFL_HEAPPROF_SAMPLE=<bytes>` in a `--profile` binary also writes a pprof `inuse_space` profile by allocation site — see `docs/heap-profiling-design.md`.
 
-## Architecture
+## Finding your way
 
-**yafl** is a functional language. Both compilers have the same pipeline; this section describes the Python one in
-`compiler/`. The port in `bootstrap/` has the same stages under its own folders (`parse/`, `resolve/`, `types/`,
-`lower/`, `ir/`, `codegen/`, `driver/`).
+- [docs/compiler-internals.md](docs/compiler-internals.md): how the compiler works, its module map, and every pass
+  with its ordering constraint.
+- [docs/reference.md](docs/reference.md): the language. [docs/README.md](docs/README.md) lists everything else.
 
-```
-Source (.yafl)
-  → tokenize()             parsing/tokenizer.py
-  → parse()                parsing/parser.py
-  → compile() fixpoint     compiler.py  (re-runs until the AST stops changing)
-  → AST lowering passes    lowering/
-  → codegen to IR          codegen/
-  → IR lowering passes     lowering/
-  → C source               (passed to clang)
-```
-
-### Key modules
-
-Paths below are under `compiler/`.
-
-**`pyast/`** — The typed AST used throughout compilation (theory of operation: `docs/compiler-internals.md`):
-- `statement/` — `Statement` hierarchy, one kind per submodule: `base.py` (protocol + shared bases), `function.py`, `classdef.py`, `lets.py`, `types.py`, `control.py`. Statements have `compile()`, `check()`, and `generate()` methods.
-- `expression/` — Expression nodes, same one-kind-per-submodule layout.
-- `typespec/` — The type system: `specs.py` (representations: `BuiltinSpec`, `NamedSpec`, `TupleSpec`, `CombinationSpec`, `CallableSpec`, `ClassSpec`, `GenericPlaceholderSpec`) and `algebra.py` (`merge` — the one directional type merge, docs/type-merge-design.md — `refine`, `pattern_binding`, `substitute_placeholders`, `solve_trait_constraint`).
-- `resolver.py` — Name resolution (`Resolver`, `ResolverRoot`, `AddScopeResolution`, `OperationBundle`).
-- `source_files.py` — The program as its source files (`SourceFile`, `program_statements`, `each_file`,
-  `each_file_reporting`, `each_file_with`, `scan_each_file`, `scan_each_file_to_list`, `scan_each_file_to_set`,
-  `root_resolver_of_files`): every stage from the parse to the end of AST lowering takes and returns a list of files,
-  and a root resolver is the files' own indexes merged (#253). A lowering that needs only a file's own statements takes
-  them and the driver maps it over the files; one that reads the rest of the program or reports something takes the
-  files and builds what it reads itself. What it gathers from the whole program it finds in each file on its own, and
-  joins in file order.
-
-**`lowering/`** — transformation passes; the full ordered list with each pass's
-ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in the order they run:
-1. `drops.py` — affine auto-release: unused `[linear]` bindings consume via their `Drop` instance (runs between convergence and checks).
-2. `linearity.py` — linear-type checking (exactly-once, after drops, before monomorphisation).
-3. `generics.py` — Monomorphise generics (name-mangles as `name$generic$type_sig`). The compile fixpoint then runs
-   again, and each node of an instantiated body places its own `ConvertExpression`: there is no conversion pass, and
-   generate never converts.
-4. `tail_loop.py` / `ast_inline.py` — `[tail]` recursion → loops; AST-level inlining.
-5. `strings.py` / `integers.py` — Lower literal constants.
-6. `lower_lazy_lets.py` / `lambdas.py` — `[lazy]` thunking, then closure conversion.
-7. `inlining.py` / `async_lower.py` / `trim.py` and friends — IR-level, after codegen: inline, task lowering (async by default, sync when provable), dead-code elimination between most passes.
-
-**`codegen/`** — IR and C emission:
-- `gen.py` — `Application` holds a file's (or the program's) functions/objects/globals; `gen` makes each file's C
-  and merges it into the final C.
-- `application_files.py` — the program as its files from codegen on (`ApplicationFile`, `each_file`, `each_function`,
-  `scan_each_file`, `entity_files`): the same two shapes of pass as in `source_files.py`, and what belongs to no one
-  file is in the program's own, the last.
-- `ir.py` — `Function`, `Object`, `Global` IR nodes.
-- `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
-- `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).
-- `param.py` — Parameter/variable IR (`StackVariable`, `GlobalFunction`, `NewStruct`, etc.).
-- `perfecthash.py` — Used for vtable dispatch.
-
-**`compiler.py`** — Orchestrates the full pipeline. `compile_project()` is the entry point `main.py` uses. `__converge()` re-runs `stmt.compile()` on each statement until the AST converges; `__iterate_and_compile()` then runs the checks and the AST lowering passes, and `__create_c_code()` the codegen and IR passes.
-
-**`parsing/`** — `parselib.py`, the parser combinator library (`Parser`, `Result`, `Error`); `tokenizer.py` (`Token`, `TokenKind`); `parser.py`.
-
-### Language concepts
+## Language concepts
 
 - **Namespaces** declared with `namespace Name`; names are qualified as `Namespace::Name`.
 - **`typealias`** gives a type another name (`typealias Float : Float64`, `typealias None : ()`); the built-in
@@ -142,7 +119,7 @@ ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in th
 - **`match`** destructures union types.
 - `main()` must return `System::Int` (bigint) with no parameters.
 
-### stdlib
+## stdlib
 
 `compiler/stdlib/` is the `System` library, used by both compilers (the build stages it as `build/stage/system.yl`;
 the Python compiler loads it when `use_stdlib=True`). Its folders mirror the namespaces they hold — `System/`,
@@ -151,118 +128,3 @@ the Python compiler loads it when `use_stdlib=True`). Its folders mirror the nam
 relative path as its zip entry name, so a library presents identical names in
 an identical order however it is shipped. The name feeds `LineRef.hash6`, and
 so feeds every generated symbol.
-
-## PR reviews
-
-How a pull request on this repository is reviewed, by a person or an agent.
-
-A review **reads and reports**. It does not edit files, commit, push, or post to GitHub. Whoever asked for the review
-decides what to act on.
-
-### 1. Gather the inputs
-
-Given a PR number (or a branch, when there is no PR yet):
-
-```
-gh pr view <N> --json title,body,headRefName,baseRefName,closingIssuesReferences
-gh pr diff <N>                        # or: git diff origin/main...<branch>
-gh pr checks <N>                      # CI state
-gh issue view <M>                     # each issue the PR closes
-```
-
-- Read the PR description and the issue: the review judges the change against what it set out to do.
-- Read the diff in full, then the surrounding code of every hunk that is not obvious on its own. A finding about code
-  you have not read is a guess.
-- Note the CI state. A red or missing run is a finding in itself (House rules, **Process**).
-
-### 2. What to judge, in order
-
-1. **Correctness.** Does it do what the issue asks, for every input it accepts? Look for mis-compilation, a case a
-   `match` misses, an error that is built and then dropped, an assumption that holds only because of pass order.
-2. **Parity.** The YAFL compiler in `bootstrap/` is a *port* of the Python compiler in `compiler/`. A change to one
-   needs the same change in the other: same mechanism, same helpers, mirrored names, same data structures (a Python
-   `dict`/`set` is a `Dict`/`Set` in the port, never a list scanned for its key). A difference between the two is a
-   finding unless the PR says why.
-3. **Clarity of purpose.** Can a reader tell what each new function, type and file is *for* from its name and its
-   header comment? Comments explain why, not what.
-4. **Navigation.** Can a reader find their way: the entry point of a file first, sections with banners, related code
-   together, the same order in both compilers?
-5. **Maintainability.** Will the next change be easy and safe? Look for duplicated logic, data repeated where it should
-   be shared, workarounds standing in for a fix, and code that only works by accident.
-6. **House rules** (below).
-7. **Generated code.** A design that predictably produces poor C (needless heap allocation, redundant loads and
-   stores, missed constant folding) is worth a finding. The compiler's own speed is not, unless the PR is about it.
-
-If a decision looks odd but is intentional and sound, say so instead of flagging it.
-
-### 3. House rules
-
-Each rule below has been asked for in an earlier review. A breach is a finding.
-
-**YAFL code**
-- A value rebuilt from another value of the same type is `with v(changed = …)`, never a constructor call that copies
-  the unchanged fields across. A constructor call is for a new value.
-- Data every variant of an enum carries is a field of the enum's root (or of a middle level), not a copy in each
-  variant with an accessor function to read it.
-- A constant is a top-level `let`, never a zero-argument `fun`.
-- Top-level functions declare their parameter types. Untyped parameters are for nested functions and lambdas only.
-- A value that flows through several steps is a `|>` pipeline, one stage per line with `|>` at the start of the line,
-  not nested calls read inside out.
-- An effect is a statement. Never `let _x = call(…)` to run a call for its effect: an unused `let` may be removed.
-- Lookup by key uses a `Dict` or `Set`; a `List` is for iteration.
-- No mutable state shared between functions: context goes down as parameters, results come back as values.
-- Layout follows `docs/style.md` (`yaflc --format-check` must pass).
-
-**Both compilers**
-- A name is made of whole words a reader can say: `destructure`, `statement`, `line`, never `d`, `st`, `stmt`, `lr`,
-  `acc`. A helper takes no letter prefix (`destructureSlotType`, not `dSlotType`), and no word loses its vowels
-  (`rewriteStatements`, not `rwStmts`). Locals and lambda parameters included.
-- A helper used by one function is nested inside it; a top-level `_name` is for a helper with several callers.
-- Each pipeline stage has its own lowering file with a single entry point.
-- A walker over the AST or the IR handles every variant. A catch-all arm silently skips a variant added later.
-- Invalid input produces a located error from `check()`, never a crash.
-- An error, once found, is returned. It is never dropped, filtered out or turned into a default.
-- Compiler warnings are never filtered or suppressed: an unused-parameter warning means a use was deleted.
-- Ambiguity is an error. No "most specific wins" rule, no tie-break.
-- A limit (stack size, pass count) is never raised to make a failure go away; the cause is found and fixed.
-- Code generation never converts a value: conversions are inserted explicitly before it.
-
-**Tests**
-- A bug fix comes with a test that fails without the fix.
-- A behaviour test is a `[test]` in `compiler/yafl_tests/` (compiler behaviour) or `compiler/stdlib_tests/` (the
-  stdlib), one namespace per test, the program written out as it would be used. Python tests are only for what a
-  `[test]` cannot check: compile errors and warnings, the shape of the emitted C, runs that need a special environment.
-- No test that depends on timing or luck to pass.
-
-**Text**
-- British English (behaviour, optimise, colour).
-- Do not use "spelling" to mean a form or way of writing something; say what is meant.
-
-**Process**
-- CI is green on the PR's latest commit, or the review says which job failed and why.
-- The change does what its issue asks, and no more. Unrelated changes belong in their own PR.
-
-### 4. The report
-
-Start with one or two sentences: what the PR does and whether it is ready to merge.
-
-Then the findings, most severe first:
-
-- **critical** — wrong output, a crash, data loss, a parity break that changes behaviour.
-- **major** — a house-rule breach, a maintainability or navigation problem, a missing test.
-- **minor** — naming, comments, small tidy-ups.
-
-Each finding gives:
-
-1. where: `path:line` (a range if needed);
-2. the problem, in one sentence;
-3. why it matters;
-4. the fix, concretely: the code it should become when that is short.
-
-When the same problem appears in many places, report it once with the count and a few locations, and say how to find
-the rest (a `grep`, for example).
-
-Questions for the author go in their own section at the end, one per line, each one answerable on its own. Never mix a
-question into a finding.
-
-Close with the one or two things most worth fixing first, and anything that is done particularly well.

@@ -1,0 +1,48 @@
+# Reviewing a pull request
+
+For a person or an agent. A review **reads and reports**: it does not edit the branch, commit or push. The rules the
+code is judged by are in [AGENTS.md, Coding](AGENTS.md#coding); this page is how to judge it.
+
+## Gather
+
+```
+gh pr view <N> --json title,body,headRefName,baseRefName,closingIssuesReferences
+gh pr diff <N>                        # no PR yet: git diff origin/main...<branch>
+gh pr checks <N>
+gh issue view <M>                     # each issue the PR closes
+```
+
+Read the issue, the whole diff, and the code around every hunk that is not obvious on its own. A finding about code you
+have not read is a guess.
+
+## Judge, in this order
+
+1. **Correctness.** Does it do what the issue asks, for every input it accepts? Look for mis-compilation, a case a
+   `match` misses, an error built and then dropped, an assumption that holds only because of pass order.
+2. **Needless change.** Flag every hunk the issue does not need. For each deleted line, find what it did and check
+   that something still does it.
+3. **Parity.** `bootstrap/` is a port of `compiler/`: both have the change, with the same mechanism, names and data
+   structures, unless the PR says why not.
+4. **Clarity.** A reader can tell what each new function, type and file is for, and find their way: the entry point
+   first, related code together, the same order in both compilers.
+5. **Maintainability.** Duplicated logic, a workaround standing in for a fix, code that works by accident.
+6. **The coding rules**, and a test that fails without the fix.
+7. **Generated code.** A design that predictably produces poor C. The compiler's own speed only if the PR is about it.
+
+**Prove it where practical:** back a suspected bug with a small program that fails, and quote what it did. Say which
+findings you proved and which you only read. A red or missing CI run is a finding: name the job and why it failed.
+
+If a decision looks odd but is sound, say so instead of flagging it.
+
+## Report
+
+Start with one or two sentences: what the PR does, and whether it is ready to merge. Then the findings, worst first:
+
+- **critical**: wrong output, a crash, data loss, a parity break that changes behaviour.
+- **major**: a broken coding rule, needless change, a maintainability problem, a missing test.
+- **minor**: naming, comments, small tidy-ups.
+
+Each gives `path:line`, the problem in one sentence, why it matters, and the concrete fix. Report a repeated problem
+once, with the count and how to find the rest. Put questions for the author in their own section at the end.
+
+No findings is a valid result. Do not pad the report.
