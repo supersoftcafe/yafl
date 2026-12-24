@@ -15,6 +15,10 @@ name: full-gate
 # slice: a Python build of the port is the longest single step, and three in
 # series made that the slowest job. -O3, the [test] folders at it, the
 # collector stress test and the examples run on both, for the runtime.
+#
+# A pull request, or commits to main, that change only files no test reads run
+# nothing: `plan` looks at the files. It is not a `paths` filter, which would
+# leave a required check waiting for ever, where a skipped job counts as passed.
 on:
   pull_request:
     branches: [main]
@@ -38,14 +42,59 @@ jobs:
   # Python build of the port, the one the fast path reuses.
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       slices: ${{ steps.plan.outputs.slices }}
     steps:
+      # The history without its contents: only file names are compared.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      # A pull request is compared with main, all of it on every push. Main is
+      # compared with its last commit that passed, not with the push before:
+      # that run may have failed, or been cancelled by this one. Whatever is
+      # not listed here as untested is tested. docs/style.md is: the suite
+      # checks its examples.
+      - id: changes
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=HEAD^1   # HEAD is the pull request merged into main
+          else
+            base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-gate.yml/runs?branch=main&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty')
+          fi
+          tested=false
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}"; then
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+            while IFS= read -r file; do
+              case "$file" in
+                docs/style.md|.github/workflows/full-gate.yml) ;;
+                ''|*.md|LICENSE|.github/workflows/*) continue ;;
+              esac
+              echo "needs testing: $file"
+              tested=true
+            done <<< "$files"
+          else
+            echo "no earlier commit to compare with"
+            tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
       - id: plan
         env:
+          TESTED: ${{ steps.changes.outputs.tested }}
           FULL: ${{ github.event_name != 'workflow_dispatch' || inputs.full }}
         run: |
-          if [ "$FULL" = true ]; then
+          if [ "$TESTED" = false ]; then
+            slices='[]'
+          elif [ "$FULL" = true ]; then
             slices='[
               {"id": "x64-o3-suite1of3", "runner": "ubuntu-latest",    "args": "--full --levels 3 --suite-shard 1/3",     "cache": true},
               {"id": "x64-suite2of3",    "runner": "ubuntu-latest",    "args": "--full --levels none --suite-shard 2/3",  "cache": false},
@@ -66,6 +115,7 @@ jobs:
 
   full-protocol:
     needs: plan
+    if: needs.plan.outputs.slices != '[]'
     strategy:
       fail-fast: false
       matrix:
