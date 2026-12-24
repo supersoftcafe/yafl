@@ -149,12 +149,18 @@ static void finish_cycle(void) {
         if (++guard > 1000000) fail("cycle did not finish", gc_debug_stage());
 }
 
-// In a frame of its own, so no copy of the address lingers for the conservative
-// stack scan; scrub() overwrites what the frame left. Built below a gap, as
-// test_gc_pump_window explains.
+// Whatever handles H's address does it in a frame of its own, never in
+// _entrypoint's, so no copy lingers for the conservative stack scan; scrub()
+// overwrites what the frame left, before each cycle that must not find H. Built
+// below a gap, as test_gc_pump_window explains.
 static void __attribute__((noinline)) build(void) {
     g_H = (uintptr_t)object_create(&holder_vt);
     g_anchor = object_create(&anchor_vt);   // the bump fills H's page first
+    if (page_of((uintptr_t)g_anchor) != page_of(g_H)) fail("setup: the anchor is not on H's page", 0);
+}
+
+static void __attribute__((noinline)) check_h_survived(void) {
+    if (gc_debug_object_state((object_t*)g_H) != 1) fail("H was marked, and reclaimed", 0);
 }
 
 static void __attribute__((noinline)) build_below(void) {
@@ -178,13 +184,13 @@ static void _entrypoint(object_t* self, fun_t cont) {
     while (gc_debug_stage() != GC_STAGE_IDLE) gc_debug_step();
 
     build_below();
-    if (page_of((uintptr_t)g_anchor) != page_of(g_H)) fail("setup: the anchor is not on H's page", 0);
     scrub();
 
     start_cycle();
     finish_cycle();
     if (g_step != HOLDING) fail("the first cycle's probe did not run", g_step);
-    if (gc_debug_object_state((object_t*)g_H) != 1) fail("H was marked, and reclaimed", 0);
+    check_h_survived();
+    scrub();
 
     start_cycle();
     g_step = SECOND_CYCLE;
