@@ -21,7 +21,7 @@ typedef struct {
     int32_t  high;
 } range_t;
 
-VTABLE_DECLARE_STRUCT(range_vtable, 0);
+VTABLE_DECLARE_STRUCT(range_vtable, 16);   // it has no functions, but a vtable_t is this long with assertions on
 static struct range_vtable _range_vtable = {
     .object_size              = sizeof(range_t),
     .array_el_size            = 0,
@@ -59,6 +59,11 @@ static void _run_leaf(int32_t leaf) {
 static object_t* _range_body(object_t* self, object_t* yielded) {
     (void)yielded;
     int32_t low = ((range_t*)self)->low, high = ((range_t*)self)->high;
+    if (low < 0 || low >= high || high > LEAVES) {
+        printf("a range from %d to %d: its object has been overwritten\n", low, high);
+        _finish(1);
+        return NULL;
+    }
     if (high - low == 1) {
         _run_leaf(low);
         return NULL;
