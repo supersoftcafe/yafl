@@ -3,7 +3,8 @@ name: claude-review
 # Claude reviews each pull request when it is opened and again on every push,
 # following REVIEW.md. It runs on aarch64, whose weaker memory ordering makes
 # it the harder machine for the runtime, so anything the review builds or runs
-# is tested there. A newer push cancels a review still in progress.
+# is tested there. A newer push cancels a review still in progress. The check
+# fails when the review says the pull request is not ready.
 #
 # It is given the workflow's own token, not the Claude GitHub App's, so the
 # permissions below are all it has: it can comment, but not push. Its comments
@@ -96,3 +97,20 @@ jobs:
                 ✅ Looks good: no findings (abc1234)
                 ⚠️ Ready to merge, 2 minor findings (abc1234)
                 ❌ Not ready: 1 critical, 1 major (abc1234)
+              ❌ fails this check: use it only when something must be fixed before merging.
+
+      # No verdict on this commit is a failure too: the review did not finish.
+      - name: Verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          first_lines=$(gh api --paginate "$COMMENTS" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .body | split("\n")[0]')
+          verdict=$(grep -F "(${HEAD_SHA:0:7}" <<< "$first_lines" | tail -n 1 || true)
+          case "$verdict" in
+            ✅*|⚠*) echo "$verdict" ;;
+            ❌*) echo "::error::$verdict"; exit 1 ;;
+            *) echo "::error::the review left no verdict on ${HEAD_SHA:0:7}"; exit 1 ;;
+          esac
