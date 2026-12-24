@@ -17,8 +17,9 @@ name: full-gate
 # collector stress test and the examples run on both, for the runtime.
 #
 # A pull request, or commits to main, that change only files no test reads run
-# nothing: `plan` looks at the files. It is not a `paths` filter, which would
-# leave a required check waiting for ever, where a skipped job counts as passed.
+# nothing: `plan` looks at the files. The last job, `gate`, reports either way,
+# so it is the check for branch protection to require: a `paths` filter would
+# report nothing, and skipped slices do not report under their own names.
 on:
   pull_request:
     branches: [main]
@@ -202,3 +203,18 @@ jobs:
             build/protocol-runs/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The one result of the run, whichever slices it had. `always`, because a job
+  # skipped after a failure or a cancellation would count as passed.
+  gate:
+    needs: [plan, full-protocol]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          SLICES: ${{ needs.full-protocol.result }}
+        run: |
+          echo "plan: $PLAN, slices: $SLICES"
+          [ "$PLAN" = success ] && { [ "$SLICES" = success ] || [ "$SLICES" = skipped ]; }
