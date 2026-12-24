@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A file that does not parse is analysed as far as it can be read: its other
+  errors stay, and so do go to definition and find references, there and in the
+  files that use it.
+
 - Only the files edited since the last whole analysis are analysed as you
   type; the command **YAFL: Analyse the Whole Workspace** analyses every file
   again. An edit to a large workspace is answered in about a second.

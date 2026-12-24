@@ -159,10 +159,10 @@ there only at the next whole analysis. The editor asks for one with the command
 `workspace/diagnostic/refresh`, the one request the server makes, so that it
 pulls every document's diagnostics again.
 
-A whole analysis that stops before the checks (the program does not parse,
-declares into a library's namespace, has an invalid regular expression, or
-does not converge) leaves no baseline, and the next analysis is of the whole
-program again. Each file is parsed only when its text has changed.
+A whole analysis that stops before the checks (the program declares into a
+library's namespace, has an invalid regular expression, or does not converge)
+leaves no baseline, and the next analysis is of the whole program again. Each
+file is parsed only when its text has changed.
 
 A declaration's unique name is where it is written, so an edit that moves one
 renames it, while the files not edited still use the name the baseline gave
@@ -180,6 +180,75 @@ file edited since the last whole analysis, from where it was then), and
 convergence resolves each name the program uses to the one it means. So the
 declarations by unique name, and every use in the converged program, are the
 whole index.
+
+## Files that do not parse
+
+The file someone is typing in seldom parses. It is analysed all the same, as
+far as it could be read, and its parse errors are reported beside what the
+analysis finds. Only the server does this: a compile stops at the parse errors,
+and the formatter refuses a file it would lose parts of.
+
+The parser skips a statement it cannot read, up to the next line that is not
+indented under it, and reads what holds the statement as if it were not there.
+So a broken line in a function's body costs the statement it is in, which may be
+that line or every arm of a `ret match(…)`. A broken header costs the
+declaration, which leaves its name, its parameters or fields, and the statements
+under it. A parameter that cannot be read is known by its name, so that the uses
+of it do not lead to something else that is called the same. A value that cannot
+be read, after a function's `=>` or a `let`'s `=`, costs only itself. A `let`
+typed at the left of a body has nothing under it, so the lines after it are left
+to the declaration they were in.
+
+What was skipped may be what another declaration needs, and an error for want
+of it would only say again that the file does not parse. So a declaration is
+checked when nothing skipped can have changed what it means. Which ones that
+leaves out depends on where the parse error is:
+
+| The parse error is in | Not checked until the file parses |
+|-----------------------|-----------------------------------|
+| the body of a function, or the value of a `let`, that declares its type | that declaration, or the class or instance it is in |
+| any other part of a declaration: its header, or the body or value its type is inferred from | that declaration, and those that use it, or one whose signature does, or a member of an instance that gives it |
+| a line of a class that starts no declaration | the class, and those that use it, or use one whose signature does |
+| a `namespace`; a line of a file or an interface that starts no declaration; or a declaration whose name cannot be told, when there are lines under it | every declaration: any of them may need what is missing |
+
+A name that the file declared when it last parsed, and does not now, may also be
+in what was skipped: that of a declaration being renamed, or whose attributes are
+being typed. What uses it is not checked. When it was a type's, nothing is, since
+a type that cannot be found holds back more than what names it: no enum has
+equality while a type in a field of one of them is missing. Nor is anything when
+the file has an `import` or an `instance` fewer than it had, which any declaration
+may need.
+
+That is known only if the server has seen the file parse. While it has not, every
+declaration goes unchecked when an `import` cannot be read, or when the name of a
+declaration cannot be told or may not be all there.
+
+What is not checked is still resolved, so the names in it lead where they
+should. A name whose declaration could not be read leads to where it is being
+written, from the other files as well. The declaration it had at the last whole
+analysis is not put back in its place: that is as old as the analysis, and is
+what is being changed.
+
+A file that did not parse at the last whole analysis left the others analysed
+without what could not be read of it. What was in doubt then stays so until the
+next one, which is made as soon as that file parses.
+
+The limits of this:
+
+- Names lead nowhere in the statement that was skipped, nor where they need what
+  a header lost: the type of a parameter, a type parameter, a result type, or a
+  field of an enum.
+- A name whose own declaration was skipped leads to another that it could be of,
+  if there is one: a local whose `let` is gone, or one overload of several.
+- Names in doubt are compared without their namespace, so another declaration of
+  the same name goes unchecked too.
+- What a file has declared since it last parsed is not missed when it loses its
+  name again, and what uses it is reported. So is what uses a declaration that has
+  lost its keyword, but not the space after it, in a file that the server has not
+  seen parse: that line is read as part of the declaration above it.
+
+The rules are in `bootstrap/lsp/doubts.yafl`, and what the parser leaves of a
+skipped statement in `bootstrap/parse/parser.yafl` (`_remnant`).
 
 ## The loop
 
