@@ -18,6 +18,8 @@
 #     inferred from;
 #   * it is a class that may be missing a member;
 #   * its signature uses a name in doubt;
+#   * it is a member of an instance that gives what calls it a type in doubt,
+#     which the instance alone names;
 #   * it is not in its file any more, and may be in what was skipped there.
 # A parse error in the body of a function that declares its types, or in the value
 # of a `let` that does, puts nothing in doubt: what uses it is checked as before.
@@ -25,12 +27,17 @@
 #
 # Everything is in doubt when what is missing cannot be told, or matters to more
 # than what names it:
-#   * something was skipped where only declarations go, or in an interface, whose
-#     members are called without naming it;
-#   * an instance, an `import` or a `namespace` could not be read;
-#   * a type is not in its file any more. No enum has equality while a type in a
-#     field of one of them cannot be found (deriveEq), and no trait is looked up
-#     while what an instance is for cannot be (resolver.yafl, _withAmbient).
+#   * a line that starts no declaration was skipped, or a declaration with lines
+#     under it whose name cannot be told, where only declarations go or in an
+#     interface, whose members are called without naming it;
+#   * a `namespace` could not be read;
+#   * a type, an instance or an import is not in its file any more. No enum has
+#     equality while a type in a field of one of them cannot be found (deriveEq),
+#     and no trait is looked up while what an instance is for cannot be
+#     (resolver.yafl, _withAmbient);
+#   * a declaration has lost its name, or may have, or an import could not be read,
+#     in a file that was never seen without parse errors, so that nothing says what
+#     it was.
 #
 # Names are compared as written, without their namespace and wherever they are
 # declared, so a name in doubt takes with it any other of the same name. The
@@ -54,13 +61,15 @@ import Bootstrap::Resolve::Scopes
 
 # A declaration as the others see it: the names it gives them, and whether they
 # are those of a type; the names of a class's members, which are reached through
-# a value, whose type names the class; the names its signature uses; and the names
-# that a parse error in it puts in doubt.
+# a value, whose type names the class; the names its signature uses, and those
+# that are in doubt when one of these is, the `followers`; the names that a parse
+# error in it puts in doubt; and whether it may have lost a name (isNameless). The
+# imports of a unit have one too, which gives what an instance does for each.
 class [final] Signature(names: List<String>, isType: Bool, members: List<String>, uses: Set<String>,
-    inDoubt: List<String>)
+    followers: List<String>, inDoubt: List<String>, lacksName: Bool)
 
 
-# The signature of each of a unit's parsed statements.
+# The signatures of a unit's parsed statements.
 fun signaturesOf(statements: List<Statement>): List<Signature>
   fun declaresTypes(function: FunctionStatement): Bool
     ret function.returnType is TypeSpec && all(flattenParams(function.parameters), (parameter) => match(parameter)
@@ -103,28 +112,65 @@ fun signaturesOf(statements: List<Statement>): List<Signature>
     let missing = classStatement.isInterface && !isEmpty(gaps.yes) ? listOf(_anyDeclaration) : List<String>()
     ret concat(concat(own, missing), flatMap(gaps.no, lostNames))
 
-  # An `import` or a `namespace` that could not be read has left no path.
-  fun lacksImport(statement: Statement): Bool
-    ret any(stmtImports(statement), (found) => match(found)
-      (imported: ImportStatement) => imported.path == ""
+  fun lacksName(statement: Statement): Bool
+    ret match(statement)
+      (enumeration: EnumStatement) => any(enumeration.variants, (variant) => isGap(variant) || lacksName(variant))
+      (classStatement: ClassStatement) => any(classStatement.statements, isNameless)
+      () => isNameless(statement)
+
+  # What calls a member of an instance need not name the types that the instance is
+  # for. A value of one that the member takes comes from something that does name
+  # it. One of a type that the member gives, by its result or in a call of a
+  # function it is given, comes from the member alone.
+  fun memberSignature(member: FunctionStatement): Signature
+    let parameters = partition(flattenParams(member.parameters), (parameter) => match(parameter)
+      (binding: LetStatement) => binding.declaredType is CallableSpec
       () => false)
 
-  # An instance is not put in doubt by what it uses. What needs the instance has
-  # a value of the type that it is for, and so uses that too.
-  fun signature(statement: Statement): Signature
+    let given = _namesUsed(with member(parameters = functionParametersStatement(parameters.yes, member.lineRef),
+        body = member.returnType is None ? member.body : None))
+
+    let taken = _namesUsed(functionParametersStatement(parameters.no, member.lineRef))
+
+    ret Signature(List(), false, List(), filter(given.names, (name) => !contains(taken.names, name)), _namesOf(member),
+        List(), false)
+
+  fun ofInstance(own: Signature, traitInstance: TraitInstanceStatement): List<Signature>
+    ret prepend(with own(followers = List()), flatMap(traitInstance.statements, (member) => match(member)
+      (function: FunctionStatement) => listOf(memberSignature(function))
+      () => List()))
+
+  fun signature(statement: Statement): List<Signature>
     let names = _namesOf(statement)
     let used = _namesUsed(seenByOthers(statement))
-    let inDoubt = lacksImport(statement) ? listOf(_anyDeclaration) : used.hasUntypedEntry ? names : lostNames(statement)
 
-    ret Signature(names, statement is TypeStatement, membersOf(statement),
-        statement is TraitInstanceStatement ? Set() : used.names, inDoubt)
+    let own = Signature(names, statement is TypeStatement, membersOf(statement), used.names, names,
+        used.hasUntypedEntry ? names : lostNames(statement), lacksName(statement))
 
-  ret map(statements, signature)
+    ret match(statement)
+      (traitInstance: TraitInstanceStatement) => ofInstance(own, traitInstance)
+      () => listOf(own)
+
+  # Every declaration has the imports of its part of the file, its namespace among
+  # them. One that could not be read has left no path.
+  fun ofImports(): Signature
+    fun isRead(statement: Statement): Bool
+      ret match(statement)
+        (imported: ImportStatement) => imported.path != ""
+        () => true
+
+    let imports = flatMap(statements, stmtImports)
+    let lines = Set(map(filter(imports, isRead), (statement) => statement.lineRef.line))
+
+    ret Signature(map(sort(lines), (line) => _anyDeclaration), false, List(), Set(), List(), List(),
+        !all(imports, isRead))
+
+  ret append(flatMap(statements, signature), ofImports())
 
 
 # The names in doubt because a unit gave them to the others more often `before`
-# than it does `now`, as a declaration's or as a member's: every name when one of
-# them was a type's.
+# than it does `now`, as a declaration's or as a member's: every name when one is
+# missing as a type's.
 fun missingNames(before: List<Signature>, now: List<Signature>): List<String>
   # Each name before takes one of the same now, while there are any left.
   fun matched(found: (left: Dict<String, List<String>>, missing: List<String>),
@@ -139,10 +185,16 @@ fun missingNames(before: List<Signature>, now: List<Signature>): List<String>
     ret fold(flatMap(before, given), (left = groupBy(flatMap(now, given), (name) => name), missing = List<String>()),
         matched).missing
 
-  let ownNames = missing((signature) => signature.names)
-  let types = Set(flatMap(filter(before, (signature) => signature.isType), (signature) => signature.names))
-  let everything = any(ownNames, (name) => contains(types, name)) ? listOf(_anyDeclaration) : List<String>()
-  ret concat(everything, concat(ownNames, missing((signature) => signature.members)))
+  let types = missing((signature) => signature.isType ? signature.names : List())
+  let everything = isEmpty(types) ? List<String>() : listOf(_anyDeclaration)
+  ret concat(everything, concat(missing((signature) => signature.names), missing((signature) => signature.members)))
+
+
+# The names in doubt because a declaration of a unit has lost its name, or may
+# have, when nothing says what the unit had before: every name, since any may be
+# the one.
+fun unknownNames(now: List<Signature>): List<String>
+  ret any(now, (signature) => signature.lacksName) ? listOf(_anyDeclaration) : List()
 
 
 # The names in doubt in the program these signatures are of: those that its parse
@@ -151,7 +203,7 @@ fun namesInDoubt(program: List<Signature>, others: List<String>): Set<String>
   # Each round adds the declarations that use what the last one added.
   fun [tail] spread(doubts: Set<String>): Set<String>
     let further = fold(program, doubts,
-        (found, signature) => _anyIn(signature.uses, found) ? fold(signature.names, found, add) : found)
+        (found, signature) => _anyIn(signature.uses, found) ? fold(signature.followers, found, add) : found)
 
     ret size(further) == size(doubts) ? further : spread(further)
 
@@ -181,8 +233,8 @@ fun unsureAmong(parsed: List<Statement>, analysed: List<Statement>, doubts: Set<
 # ── what a declaration names ─────────────────────────────────────────────────
 
 # What every statement uses and no source can name, so that when it is in doubt
-# everything is. It is the name of an instance, which has none of its own: any
-# declaration may need one.
+# everything is. It is the name of an instance and of an import, which have none of
+# their own: any declaration may need one.
 let _anyDeclaration = "instance"
 
 
@@ -195,6 +247,7 @@ fun _namesOf(statement: Statement): List<String>
         flatMap(classStatement.statements, _namesOf))
     (destructure: DestructureStatement) => flatMap(destructure.targets, _namesOf)
     (:TraitInstanceStatement) => listOf(_anyDeclaration)
+    (binding: LetStatement) if isNameless(binding) => List()
     (binding: LetStatement) if hasAttr(binding.attributes, "trait") => listOf(bareOfUnique(binding.name),
         _anyDeclaration)
     (named: NamedStatement) => listOf(bareOfUnique(named.name))

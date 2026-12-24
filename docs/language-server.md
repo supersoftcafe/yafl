@@ -192,11 +192,12 @@ The parser skips a statement it cannot read, up to the next line that is not
 indented under it, and reads what holds the statement as if it were not there.
 So a broken line in a function's body costs the statement it is in, which may be
 that line or every arm of a `ret match(…)`. A broken header costs the
-declaration, which leaves its name, the parameters before the one being typed,
-and the statements under it. A value that cannot be read, after a function's
-`=>` or a `let`'s `=`, costs only itself. A `let` typed at the left of a body
-has nothing under it, so the lines after it are left to the declaration they
-were in.
+declaration, which leaves its name, its parameters or fields, and the statements
+under it. A parameter that cannot be read is known by its name, so that the uses
+of it do not lead to something else that is called the same. A value that cannot
+be read, after a function's `=>` or a `let`'s `=`, costs only itself. A `let`
+typed at the left of a body has nothing under it, so the lines after it are left
+to the declaration they were in.
 
 What was skipped may be what another declaration needs, and an error for want
 of it would only say again that the file does not parse. So a declaration is
@@ -206,14 +207,21 @@ leaves out depends on where the parse error is:
 | The parse error is in | Not checked until the file parses |
 |-----------------------|-----------------------------------|
 | the body of a function, or the value of a `let`, that declares its type | that declaration, or the class or instance it is in |
-| any other part of a declaration: its header, or the body or value its type is inferred from | that declaration, and those that use it, or use one whose signature does |
-| a line of a class that is no declaration | the class, and those that use it, or use one whose signature does |
-| an `import`, a `namespace`, an `instance` header, or a line of a file or an interface that is no declaration | every declaration: any of them may need what is missing |
+| any other part of a declaration: its header, or the body or value its type is inferred from | that declaration, and those that use it, or one whose signature does, or a member of an instance that gives it |
+| a line of a class that starts no declaration | the class, and those that use it, or use one whose signature does |
+| a `namespace`; a line of a file or an interface that starts no declaration; or a declaration whose name cannot be told, when there are lines under it | every declaration: any of them may need what is missing |
 
 A name that the file declared when it last parsed, and does not now, may also be
-in what was skipped. What uses it is not checked, and when it was a type's,
-nothing is, since a type that cannot be found holds back more than what names
-it: no enum has equality while a type in a field of one of them is missing.
+in what was skipped: that of a declaration being renamed, or whose attributes are
+being typed. What uses it is not checked. When it was a type's, nothing is, since
+a type that cannot be found holds back more than what names it: no enum has
+equality while a type in a field of one of them is missing. Nor is anything when
+the file has an `import` or an `instance` fewer than it had, which any declaration
+may need.
+
+That is known only if the server has seen the file parse. While it has not, every
+declaration goes unchecked when an `import` cannot be read, or when the name of a
+declaration cannot be told or may not be all there.
 
 What is not checked is still resolved, so the names in it lead where they
 should. A name whose declaration could not be read leads to where it is being
@@ -228,13 +236,16 @@ next one, which is made as soon as that file parses.
 The limits of this:
 
 - Names lead nowhere in the statement that was skipped, nor where they need what
-  a header lost: a parameter after the one being typed, a result type, or a
+  a header lost: the type of a parameter, a type parameter, a result type, or a
   field of an enum.
+- A name whose own declaration was skipped leads to another that it could be of,
+  if there is one: a local whose `let` is gone, or one overload of several.
 - Names in doubt are compared without their namespace, so another declaration of
   the same name goes unchecked too.
-- What a file declared when it last parsed is known only if the server has seen
-  it parse. In one that has had parse errors from the start, a declaration cut
-  down to its keyword is not missed, and what uses it is reported.
+- What a file has declared since it last parsed is not missed when it loses its
+  name again, and what uses it is reported. So is what uses a declaration that has
+  lost its keyword, but not the space after it, in a file that the server has not
+  seen parse: that line is read as part of the declaration above it.
 
 The rules are in `bootstrap/lsp/doubts.yafl`, and what the parser leaves of a
 skipped statement in `bootstrap/parse/parser.yafl` (`_remnant`).

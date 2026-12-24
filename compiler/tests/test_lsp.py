@@ -591,6 +591,10 @@ class TestDiagnostics(_Workspace):
             "let (low, high) = limits()\n"
             "fun main(): Int\n  ret low + high\n",
             "let (low, high) = limits()\n", "let (low, high) = limits(\n"),
+        "the type of what gives the program names": (
+            "let (low, high): (:Int, :Int) = (1, 2)\n"
+            "fun main(): Int\n  ret low + high\n",
+            "let (low, high): (:Int, :Int) = (1, 2)\n", "let (low, high): List<Int\n"),
         "the types in a tuple": (
             "fun pair(): (:Int, :Int)\n  ret (1, 2)\n"
             "fun main(): Int\n  let (a, b) = pair()\n  ret a + b\n",
@@ -651,6 +655,25 @@ class TestDiagnostics(_Workspace):
             "instance [ambient] Named<Int>\n  fun nameOf(value: Int): Label\n    ret Label(\"int\")\n"
             "fun main(): Int\n  ret length(nameOf(1).text)\n",
             "class [final] Label(text: String)\n", "class [final] Label(text: String\n"),
+        "a class that only an instance names, given by its member": (
+            "class [final] Label(text: String)\n"
+            "interface Convert<A, B>\n  fun convert(value: A): B\n"
+            "instance [ambient] Convert<Int, Label>\n  fun convert(value: Int): Label\n    ret Label(\"int\")\n"
+            "fun main(): Int\n  ret length(convert(1).text)\n",
+            "class [final] Label(text: String)\n", "class [final] Label(\n"),
+        "a class that only an instance names, given by a member that has no result type": (
+            "class [final] Label(text: String)\n"
+            "interface Source<T>\n  fun make(n: Int): T\n"
+            "instance [ambient] Source<Label>\n  fun make(n: Int) => Label(\"int\")\n"
+            "fun main(): Int\n  ret length(make(1).text)\n",
+            "class [final] Label(text: String)\n", "class [final] Label(\n"),
+        "a class that only an instance names, given to the caller's function": (
+            "class [final] Label(text: String)\n"
+            "interface Source<T>\n  fun using(n: Int, use: (:T): Int): Int\n"
+            "instance [ambient] Source<Label>\n  fun using(n: Int, use: (:Label): Int): Int\n"
+            "    ret use(Label(\"int\"))\n"
+            "fun main(): Int\n  ret using(1, (label) => length(label.text))\n",
+            "class [final] Label(text: String)\n", "class [final] Label(\n"),
         "an interface's member": (
             "interface Named<T>\n  fun nameOf(value: T): String\n  fun sizeOf(value: T): Int\n"
             "instance [ambient] Named<Int>\n  fun nameOf(value: Int): String\n    ret \"int\"\n"
@@ -673,6 +696,12 @@ class TestDiagnostics(_Workspace):
             "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
             "fun main(): Int\n  ret same(Red(), Blue()) ? 1 : size(setOf(1))\n",
             "import System::Containers\n", "import System::\n"),
+        "an import, with another keyword before it": (
+            "enum Many(items: List<Int>)\n"
+            "enum Colour\n  enum Red()\n  enum Blue()\n"
+            "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
+            "fun main(): Int\n  ret same(Red(), Blue()) ? 1 : size(setOf(1))\n",
+            "import System::Containers\n", "fun import System::Containers\n"),
         "a namespace": (
             "fun main(): Int\n  ret Other::helper()\n"
             "namespace Other\nimport System\nfun helper(): Int\n  ret 0\n",
@@ -687,6 +716,18 @@ class TestDiagnostics(_Workspace):
             "fun total(a: Int, b: Int): Int\n  let x = a * 2\n  ret x + b\n"
             "fun main(): Int\n  ret total(1, 2)\n",
             "  let x = a * 2\n", "  let x = a * 2\nlet y = 2\nlet z = x.\n"),
+        "a keyword at the left of a body": (
+            "fun total(a: Int): Int\n  ret a\n"
+            "fun main(): Int\n  ret total(1)\n",
+            "fun total(a: Int): Int\n", "fun total(a: Int): Int\nclass\n"),
+        "an import at the left of a body": (
+            "fun total(a: Int): Int\n  ret a\n"
+            "fun main(): Int\n  ret total(1)\n",
+            "fun total(a: Int): Int\n", "fun total(a: Int): Int\nimport\n"),
+        "a namespace, begun above other declarations": (
+            "fun total(a: Int): Int\n  ret a\n"
+            "fun main(): Int\n  ret total(1)\n",
+            "fun total(a: Int): Int\n", "namespace Main::\nfun total(a: Int): Int\n"),
         "a line at the left of a class's members": (
             "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n  fun half(): Int\n    ret x / 2\n"
             "fun main(): Int\n  ret Point(1).twice() + Point(4).half()\n",
@@ -725,6 +766,63 @@ class TestDiagnostics(_Workspace):
                 expected = self._parse_errors(text)
                 self.assertEqual(expected, self._summary(items[f"{name}, edited"]))
                 self.assertEqual(expected, self._summary(items[f"{name}, analysed"]))
+
+    # As _HALF_TYPED, where the name is not what is written after the keyword.
+    _MISREAD = {
+        "a function's name": (
+            "fun twice(n: Int): Int\n  ret n * 2\nfun main(): Int\n  ret twice(1)\n",
+            "fun twice(n: Int): Int\n", "fun twi\n"),
+        "a function's name, run into its parameter's": (
+            "fun total(points: Int): Int\n  ret points\nfun main(): Int\n  ret total(1)\n",
+            "fun total(points: Int): Int\n", "fun totalpoints: Int): Int\n"),
+        "a class's name, run into its field's": (
+            "class [final] Point(x: Int, y: Int)\nfun main(): Int\n  ret Point(1, 2).x\n",
+            "class [final] Point(x: Int, y: Int)\n", "class [final] Pointx: Int, y: Int)\n"),
+        "a class's attribute, for its name": (
+            "class [final] Point(x: Int)\nfun main(): Int\n  ret Point(1).x\n",
+            "class [final] Point(x: Int)\n", "class final] Point(x: Int)\n"),
+        "a constant's attribute, for its name": (
+            "let [const] limit: Int = 5\nfun main(): Int\n  ret limit\n",
+            "let [const] limit: Int = 5\n", "let const] limit: Int = 5\n"),
+        "an interface's name, run into its type parameter's": (
+            "interface Named<T>\n  fun nameOf(value: T): String\n"
+            "instance [ambient] Named<Int>\n  fun nameOf(value: Int): String\n    ret \"int\"\n"
+            "enum Colour\n  enum Red()\n  enum Blue()\n"
+            "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
+            "fun main(): Int\n  ret length(nameOf(1))\n",
+            "interface Named<T>\n", "interface NamedT>\n"),
+        "an enum's name, run into its field's": (
+            "enum Shape(name: String)\n  enum Circle()\nfun size(shape: Shape): Int\n  ret length(shape.name)\n"
+            "fun main(): Int\n  ret size(Circle(\"c\"))\n",
+            "enum Shape(name: String)\n", "enum Shapename: String)\n"),
+        "a variant's keyword": (
+            "enum Shape\n  enum Circle(radius: Int)\n  enum Square(side: Int)\n"
+            "fun main(): Int\n  ret Circle(2).radius\n",
+            "  enum Circle(radius: Int)\n", "  enu Circle(radius: Int)\n"),
+        "a class's name, gone with what is under it": (
+            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+            "fun main(): Int\n  ret Point(1).twice()\n",
+            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n", "class\n"),
+        "a member's name, gone with what is under it": (
+            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+            "fun origin(): Point\n  ret Point(0)\nfun main(): Int\n  ret origin().twice()\n",
+            "  fun twice(): Int\n    ret x * 2\n", "  fun\n"),
+    }
+
+    def test_a_file_never_seen_without_a_parse_error_brings_no_other(self):
+        # Nothing says what names it should have.
+        asked, half_typed = [], {}
+        for index, (name, (program, line, typed)) in enumerate((self._HALF_TYPED | self._MISREAD).items()):
+            text = self._USES + program
+            self.assertEqual(1, text.count(line), name)
+            half_typed[name] = text.replace(line, typed)
+            unit = f"typed{index}.yafl"
+            asked += [self._open(unit, half_typed[name]), self._pull(name, unit),
+                      _notification("textDocument/didClose", {"textDocument": {"uri": self._uri(unit)}})]
+        items = self._session(*asked)
+        for name, text in half_typed.items():
+            with self.subTest(typing=name):
+                self.assertEqual(self._parse_errors(text), self._summary(items[name]))
 
     # `uses` gives `helper` the wrong type, and `other` names what is not there.
     _WITH_ERRORS = ("namespace Main\nimport System\n"
@@ -801,6 +899,40 @@ class TestDiagnostics(_Workspace):
         text = self._WITH_ERRORS + "impo\n"
         self._assert_all_shown(text, text.replace("  let more = n + 1\n", "  let more = n +\n"))
 
+    def test_a_file_never_seen_without_a_parse_error_brings_none_in_another(self):
+        # No enum has equality while the type that an instance is for is missing.
+        named = "namespace Main\nimport System\ninterface NamedT>\n  fun nameOf(value: T): String\n"
+        self._write("lib/named.yafl", named)
+        self._write("main.yafl", "namespace Main\nimport System\n"
+                                 "instance [ambient] Named<Int>\n  fun nameOf(value: Int): String\n    ret \"int\"\n"
+                                 "enum Colour\n  enum Red()\n  enum Blue()\n"
+                                 "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
+                                 "fun main(): Int\n  ret length(nameOf(1))\n")
+        items = self._session(self._pull(2, "main.yafl"), self._pull(3, "lib/named.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual(self._parse_errors(named), self._summary(items[3]))
+
+    def test_a_declaration_begun_hides_nothing(self):
+        # The file has all that it had when it last parsed.
+        for typed in ("fun", "fun [inline", "class [final]", "let [const", "enum [", "instance [ambient", "import",
+                      "import System::"):
+            with self.subTest(typed=typed):
+                self._assert_all_shown(self._WITH_ERRORS, self._WITH_ERRORS + typed + "\n")
+
+    def test_a_variant_that_keeps_its_name_hides_only_what_uses_it(self):
+        # It is a type and its constructor's name: that the constructor cannot be
+        # read is not that a type is missing.
+        text = self._WITH_ERRORS + "enum Colour\n  enum Red()\n  enum Green()\n"
+        self._assert_all_shown(text, text.replace("  enum Green()\n", "  enum Green)\n"))
+
+    def test_a_type_that_an_instance_takes_hides_only_what_uses_it(self):
+        # What compares two of them has them from something that names the type.
+        text = (self._WITH_ERRORS + "class [final] Money(pence: Int)\n"
+                "instance [ambient] BasicPlus<Money>\n"
+                "  fun `+`(left: Money, right: Money): Money\n    ret Money(left.pence + right.pence)\n"
+                "fun sum(a: Int, b: Int): String\n  ret a + b\n")
+        self._assert_all_shown(text, text.replace("Money(pence: Int)\n", "Money(pence:\n"))
+
     def test_a_stray_line_in_a_class_hides_only_what_uses_the_class(self):
         # Its members are reached through a value, whose type names the class.
         # Those of an interface can be called without naming it.
@@ -810,13 +942,21 @@ class TestDiagnostics(_Workspace):
                 "fun other(): Int\n  ret nosuch\n")
         self._assert_all_shown(text, text.replace("  fun half(): Int\n", "  fu half(): Int\n"))
 
-    def test_what_is_nested_on_the_line_of_a_header_is_read_once(self):
+    def test_what_is_nested_under_a_header_is_read_once(self):
         # Read twice at each level, these would take 2^60 steps.
         depth = 60
-        text = self._USES + "".join(f"{'  ' * level}class C{level}() let a{level}: Int\n" for level in range(depth))
-        text += "  " * depth + "let x = (\n"
-        items = self._session(self._open("main.yafl", text), self._pull(2, "main.yafl"))
-        self.assertEqual(self._parse_errors(text), self._summary(items[2]))
+        nested = {
+            "a function on the line of a header": "class C{0} fun f{0}(): Int\n{1}  let a{0} = 1\n",
+            "a typealias on the line of a header": "class C{0} typealias A{0}: Int\n",
+            "an instance on the line of a header": "fun f{0}() instance Sized<Int>\n",
+            "more after a header of two lines": "fun f{0}(a: Int,\n{1}    b: Int) a b\n",
+        }
+        for name, header in nested.items():
+            with self.subTest(nested=name):
+                text = self._USES + "".join("  " * level + header.format(level, "  " * level) for level in range(depth))
+                text += "  " * depth + "let x = (\n"
+                items = self._session(self._open("main.yafl", text), self._pull(2, "main.yafl"))
+                self.assertEqual(self._parse_errors(text), self._summary(items[2]))
 
     def test_a_value_that_cannot_be_read_costs_only_itself(self):
         # What is before it says what `helper` and `limit` are, so what uses
@@ -1221,6 +1361,79 @@ class TestNavigation(_Workspace):
         expected = [(main, 2, 13), (main, 8, 4), (main, 3, 6), (main, 2, 21), (main, 5, 20)]
         self.assertEqual(expected, [self._start(got[id_]) for id_ in range(10, 15)])
         self.assertEqual(expected, [self._start(got[id_]) for id_ in range(20, 25)])
+
+    # A header that has the name of something else in it, whole and half typed. The
+    # name is `total`, and the last use of it is of the one in the header.
+    _HIDES_TOTAL = {
+        "a parameter after the one being typed": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "text: String", "text: "),
+        "the parameter being typed": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "total: Int)", "total: )"),
+        "a parameter with no `,` before it": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "String, total", "String total"),
+        "a parameter with no `:` after it": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "total: Int)", "total Int)"),
+        "a parameter after a `)` that has no `(`": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "text: String", "text: :String)"),
+        "a parameter after a `]` that has no `[`": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "text: String", "text: String]"),
+        "a parameter after a bracket that is not closed": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "text: String", "text: List<(String"),
+        "a parameter after a bracket that is not closed, and before a `,`": (
+            "fun shown(text: String, total: Int): Dict<Int, Int>\n  ret put(Dict<Int, Int>(), 1, total)\n",
+            "text: String", "text: String|("),
+        "a parameter with a `(` for its `:`": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "total: Int)", "total( Int)"),
+        "the last parameter, with no `)` after it": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "total: Int): Int", "total: Int"),
+        "a parameter, with no `(` before it": (
+            "fun shown(text: String, total: Int): Int\n  ret total\n",
+            "shown(text", "showntext"),
+        "a parameter after type parameters that cannot be read": (
+            "fun shown<T>(text: T, total: Int): Int\n  ret total\n",
+            "<T>", "<T, >"),
+        "a parameter of a function in another": (
+            "fun outer(): Int\n  fun shown(text: String, total: Int): Int\n    ret total\n  ret shown(\"a\", 1)\n",
+            "text: String", "text: "),
+        "a field": (
+            "class [final] Shown(text: String, total: Int)\n  fun twice(): Int\n    ret total\n",
+            "text: String", "text: "),
+        "a local that a tuple gives": (
+            "fun shown(): Int\n  let (text, total) = (1, 2)\n  ret total\n",
+            "total) = (1, 2)", "total = (1, 2)"),
+    }
+
+    def test_a_name_in_a_header_that_cannot_be_read_hides_any_other(self):
+        import re
+        for name, (program, whole, typed) in self._HIDES_TOTAL.items():
+            with self.subTest(typing=name):
+                text = "namespace Main\nimport System\nimport System::Containers\nlet total: Int = 5\n" + program
+                self.assertEqual(1, text.count(whole))
+                asked, expected = [], []
+                for version, source in enumerate((text, text.replace(whole, typed)), 1):
+                    places = [(line, found.start()) for line, row in enumerate(source.splitlines())
+                              for found in re.finditer("total", row)]
+                    expected.append((self._uri("main.yafl"), *places[1]))
+                    asked += [self._open("main.yafl", source, version),
+                              self._at(10 + version, "textDocument/definition", "main.yafl", *places[-1])]
+                got = self._session(*asked)
+                self.assertEqual(expected, [self._start(got[11]), self._start(got[12])])
+
+    def test_a_call_below_a_list_that_is_not_closed_is_no_parameter(self):
+        text = ("namespace Main\nimport System\n"
+                "fun total(): Int => 5\n"
+                "fun shown(n: Int,\n  total()\n  ret total() + n\n")
+        got = self._session(self._open("main.yafl", text), self._at(2, "textDocument/definition", "main.yafl", 5, 6))
+        self.assertEqual((self._uri("main.yafl"), 2, 4), self._start(got[2]))
 
     def test_a_declaration_that_cannot_be_read_is_still_found(self):
         # From a file that was not edited, whose uses are as the last whole

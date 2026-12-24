@@ -183,15 +183,15 @@ fun _baseOf(layers: List<List<SourceFile>>): RRoot|None
 
 # A unit as last parsed: its text, the statements that could be read, its parse
 # errors, and its declarations as the other units see them. `whole` are those as
-# they were when it last had no parse errors, none when it never was seen so.
+# they were when it last had no parse errors, None when it never was seen so.
 class [final] ParsedUnit(text: String, statements: List<Statement>, errors: Set<Diagnostic>,
-    signatures: List<Signature>, whole: List<Signature>)
+    signatures: List<Signature>, whole: List<Signature>|None)
 
 # Every unit of `sources`, parsed again only when its text is not the one
 # `cache` holds for it.
 fun parsedUnits(cache: Dict<String, ParsedUnit>, sources: List<LibSource>): Dict<String, ParsedUnit>
   fun parsedUnit(source: LibSource): ParsedUnit
-    fun latest(lastWhole: List<Signature>): ParsedUnit
+    fun latest(lastWhole: List<Signature>|None): ParsedUnit
       let parsed = parseUnit(source)
       let signatures = signaturesOf(parsed.statements)
       ret ParsedUnit(source.text, parsed.statements, parsed.errors, signatures,
@@ -199,7 +199,7 @@ fun parsedUnits(cache: Dict<String, ParsedUnit>, sources: List<LibSource>): Dict
 
     ret match(get(cache, source.fileName))
       (cached: ParsedUnit) => cached.text == source.text ? cached : latest(cached.whole)
-      () => latest(List())
+      () => latest(None)
 
   ret fold(sources, Dict<String, ParsedUnit>(),
       (units: Dict<String, ParsedUnit>, source: LibSource) => put(units, source.fileName, parsedUnit(source)))
@@ -226,12 +226,17 @@ fun parseErrorsOf(units: Dict<String, ParsedUnit>, names: Set<String>): Set<Diag
 
 # The names that parse errors leave in doubt anywhere in the program; None when
 # it has no parse errors. What a unit with parse errors declared when it last had
-# none, and does not now, may be in what was skipped. `earlier` are the names
+# none, and does not now, may be in what was skipped. When it never was seen
+# without, only it can say that a name is missing. `earlier` are the names
 # that were in doubt when the units not edited since were analysed: what was found
 # of those units may be wrong about them until the next whole analysis.
 fun _doubtsOf(units: Dict<String, ParsedUnit>, earlier: Set<String>): Set<String>|None
   fun missing(unit: ParsedUnit): List<String>
-    ret isEmpty(unit.errors) ? List() : missingNames(unit.whole, unit.signatures)
+    if isEmpty(unit.errors)
+      ret List()
+    ret match(unit.whole)
+      (whole: List<Signature>) => missingNames(whole, unit.signatures)
+      () => unknownNames(unit.signatures)
 
   if isEmpty(parseErrorsOf(units, keys(units)))
     ret None
