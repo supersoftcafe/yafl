@@ -46,6 +46,11 @@ EXPORT struct task_vtable TASK_STR_VTABLE = {
     .implements_array         = VTABLE_IMPLEMENTS(0),
 };
 
+// A thread that is not a worker has no deque, and so no room for forks.
+static _Atomic(uint8_t) _no_deque = DEQUE_FULL;
+EXPORT thread_local _Atomic(uint8_t)* yafl_worker_note = &_no_deque;
+EXPORT thread_local worker_t yafl_worker;
+
 // Compiler-facing vtable aliases (obj_task, obj_task_obj, obj_task_str) are defined as
 // macros in yafl.h so they expand to constant expressions usable inside
 // VTABLE_IMPLEMENTS' static initializer.
@@ -57,7 +62,8 @@ EXPORT struct task_vtable TASK_STR_VTABLE = {
 // (callback = the body) and deferred completions (state already COMPLETE).
 HIDDEN void _task_fire(void* self) {
     task_t* task = (task_t*)self;
-    atomic_store(&task->state, TASK_COMPLETE);
+    // Release is enough: nothing here has to be ordered before a later load.
+    atomic_store_explicit(&task->state, TASK_COMPLETE, memory_order_release);
     fun_t cb = task->callback;
     if (cb.f) {
         // Single-fire: clear the stored copy before invoking. A fired
@@ -75,9 +81,11 @@ HIDDEN void _task_fire(void* self) {
 // All task_t subclasses must initialise through here to ensure thread_id is set.
 EXPORT object_t* task_init(object_t* self) {
     task_t* task = (task_t*)self;
-    atomic_store(&task->state, TASK_PENDING);
+    // A new task is this thread's alone: whatever publishes it (a queue, a
+    // frame, a return) orders these stores, so they need no order themselves.
+    atomic_store_explicit(&task->state, TASK_PENDING, memory_order_relaxed);
     task->thread_id = thread_current_id();
-    atomic_store(&task->next, (task_t*)NULL);
+    atomic_store_explicit(&task->next, (task_t*)NULL, memory_order_relaxed);
     return NULL;
 }
 
@@ -121,57 +129,76 @@ EXPORT object_t* task_complete(object_t* self) {
     // registering concurrently either sees COMPLETE and posts itself, or
     // its CALLBACK state is seen here.)
     if (old == TASK_CALLBACK)
+        thread_work_next(self);
+    return NULL;
+}
+
+
+// Like task_complete, for a caller that goes on with work of its own
+// (lazy_release): the continuation goes where another worker can take it.
+EXPORT object_t* task_complete_deferred(object_t* self) {
+    if (atomic_exchange(&((task_t*)self)->state, TASK_COMPLETE) == TASK_CALLBACK)
         thread_work_post(self);
     return NULL;
 }
 
 
-// Like task_complete, but if a callback is registered, queue the task for
-// the worker loop to fire instead of running it inline. The caller's frame
-// returns immediately; the callback runs in a clean stack later. Use this
-// when finishing a task inside another callback — synchronous task_complete
-// would cascade through the callback chain and overflow the C stack on
-// deep trampoline recursion.
-EXPORT object_t* task_complete_deferred(object_t* self) {
-    return task_complete(self);   // completion always defers now
+// What future_yield answers: complete, and the same for every fork, so making
+// a fork allocates nothing.
+static task_t _yielded __attribute__((aligned(GC_ALLOC_GRANULE))) = {
+    .type = VTABLE_TAG_CONST(&TASK_VTABLE), .state = TASK_YIELDED };
+
+HIDDEN object_t* task_yielded(void) {
+    return (object_t*)&_yielded;
+}
+
+
+// Store a continuation into `task`, a word at a time. Copied whole, gcc spills
+// the two registers it arrives in and reloads them as one vector, which no
+// store buffer can forward: a stall of about 20 ns on every call.
+static inline void _set_callback(task_t* task, fun_t callback) {
+    GC_WRITE_BARRIER_IN(task, task->callback, 1);
+    task->callback.o = callback.o;
+    task->callback.f = callback.f;
 }
 
 
 EXPORT object_t* task_on_complete(object_t* self, fun_t callback) {
     task_t* task = (task_t*)self;
+    // The one yielded task stands for every fork: the continuation is all
+    // there is to one, and the deque holds it by value.
+    if (task == &_yielded) {
+        thread_fork(callback);
+        return NULL;
+    }
     // Publishes the continuation: once the caller suspends, the task's
     // callback.o is the only reference to that continuation state, and the
-    // task may be one this cycle never scans (born after its thread's root scan).
-    GC_STORE_PUBLISH_IN(task, task->callback, 1, callback);
+    // task may be one this cycle never scans (born after its thread's root
+    // scan). The value is shaded, not the field, as the task may have
+    // completed, and cleared it, by now. It needs no fence after the store: if
+    // the flag reads down here, this thread has yet to acknowledge the cycle,
+    // and none scans before it has (THE OPENING HANDSHAKE, object.c).
+    _set_callback(task, callback);
     int32_t expected = TASK_PENDING;
-    if (atomic_compare_exchange_strong(&task->state, &expected, TASK_CALLBACK))
+    bool registered = atomic_compare_exchange_strong(&task->state, &expected, TASK_CALLBACK);
+    GC_MARK_SEEN(callback.o);
+    if (registered)
         return NULL;
     // Task already complete: defer all the same — running the continuation
     // here would nest it in the REGISTRANT's frames with the same pinned
     // ancestry problem as a completion-side cascade.
-    if (expected == TASK_YIELDED) {
-        atomic_store(&task->state, TASK_COMPLETE);
-        thread_work_post_parallel(self);
-    } else {
-        thread_work_post(self);
-    }
+    thread_work_post(self);
     return NULL;
 }
 
 
 // A `[future]` function's first step: hand the rest of the body to a worker.
 // The returned task is already complete, so the caller suspends on it and
-// returns its own task; registering the continuation (task_on_complete) is
-// what posts it, round-robin like any spawn — idle workers sleep on their own
-// queues, so this thread's queue would wake nobody. Registering BEFORE posting
-// is the point: a task posted first could fire while its continuation is
-// still being stored, and run it twice. When the pool is not accepting, the
-// body runs in place: NULL is an ordinary sync None.
-EXPORT object_t* future_yield(object_t* self) {
-    (void)self;
-    if (!thread_work_accepting())
+// returns its own task; registering the continuation (task_on_complete) puts
+// it on this worker's deque, where any idle worker can steal it. When the pool
+// is not accepting, the body runs in place: NULL is an ordinary sync None.
+EXPORT object_t* future_yield_slowly(void) {
+    if (!thread_fork_wanted())
         return NULL;
-    object_t* task = task_create(NULL);
-    atomic_store(&((task_t*)task)->state, TASK_YIELDED);
-    return (object_t*)((uintptr_t)task | PTR_TAG_TASK);
+    return (object_t*)((uintptr_t)&_yielded | PTR_TAG_TASK);
 }

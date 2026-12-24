@@ -1421,8 +1421,8 @@ typedef struct task_s {
     _Atomic(struct task_s*) next;          // intrusive queue link
 } task_t;
 
-// task_t.state. TASK_YIELDED: complete, and registering a continuation posts
-// it to ANOTHER worker's queue instead of this one's (future_yield).
+// task_t.state. TASK_YIELDED is the one task that stands for every fork: a
+// continuation registered on it is the fork (future_yield).
 #define TASK_PENDING  0
 #define TASK_CALLBACK 1
 #define TASK_COMPLETE 2
@@ -1470,7 +1470,26 @@ EXTERN object_t* task_create     (object_t* self);
 EXTERN object_t* task_obj_create (object_t* self);
 EXTERN object_t* task_complete   (object_t* self);
 EXTERN object_t* task_on_complete(object_t* self, fun_t callback);
+HIDDEN object_t* task_yielded(void);   // the task every fork's body is told has completed
+HIDDEN void thread_fork(fun_t body);   // a [future] function's body, onto this worker's deque
+HIDDEN bool thread_fork_wanted(void);
+HIDDEN void thread_work_next(object_t* task);   // a completed task, for this worker to fire next
 EXTERN void _task_fire(void* self); // worker-loop entry: fire a queued task's callback once, on a clean dispatch frame
+
+// What a worker keeps for itself.
+//
+// What its deque says of its room for more forks (THE BACKLOG, thread.c).
+enum { NOTHING_NOTED, DEQUE_FULL, WORKER_HUNGRY };
+
+typedef struct {
+    char*      deep;     // the stack is deep below this address
+    int32_t    id;
+} worker_t;
+
+EXTERN thread_local worker_t yafl_worker;
+// What its deque says of its room; never NULL. Not a field of the above, which is all
+// zero at first: with a value in it, it would be copied into every new thread.
+EXTERN thread_local _Atomic(uint8_t)* yafl_worker_note;
 
 // Defer completion to a worker iteration. Same effect as task_complete
 // except the registered callback (if any) runs in a fresh stack frame
@@ -1479,17 +1498,28 @@ EXTERN void _task_fire(void* self); // worker-loop entry: fire a queued task's c
 EXTERN object_t* task_complete_deferred(object_t* self);
 
 // A `[future]` function's entry: a complete task, TASK-tagged, whose
-// continuation is posted to another worker when registered — or NULL, when
-// the pool is not accepting, to run the body in place.
-EXTERN object_t* future_yield(object_t* self);
+// continuation becomes a fork when registered — or NULL, when the pool is not
+// accepting, to run the body in place. That is the case to be quick about: there
+// may be a million such calls to every fork.
+EXTERN object_t* future_yield_slowly(void);
+INLINE object_t* future_yield(object_t* self) {
+    (void)self;
+    char here;
+    if (LIKELY(atomic_load_explicit(yafl_worker_note, memory_order_relaxed) == DEQUE_FULL)
+            && LIKELY((uintptr_t)&here > (uintptr_t)yafl_worker.deep))
+        return NULL;
+    return future_yield_slowly();
+}
 
-// Post task to its designated worker thread (task->thread_id).
+// Queue a task whose callback is ready to run: on this worker, where an idle one
+// can steal it, or, from a thread that is not a worker, on its creator.
 EXTERN void thread_work_post(object_t* task);
-// Round-robin post across workers — use when spreading parallel work.
+// The same, answering NULL: use when spreading parallel work.
 EXTERN object_t* thread_work_post_parallel(object_t* task);
 // Advisory backpressure: true while the runnable backlog is small enough that
 // [future]s should fork; false asks them to evaluate in place.
-// Threshold = YAFL_TASK_BACKLOG (default 1024) queued tasks per worker.
+// Threshold = YAFL_TASK_BACKLOG (default 1024) queued tasks for each worker, in
+// all the workers' deques together.
 EXTERN bool thread_work_accepting(void);
 // Create an ad-hoc dispatch task from a fun_t and post it to the current thread.
 // Returns NULL; the object_t* return makes the symbol usable from the YAFL

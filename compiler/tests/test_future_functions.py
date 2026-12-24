@@ -41,6 +41,26 @@ class TestFutureFunctions(TestCase):
         # once and the body runs on the caller's thread. Same answer.
         self.assertEqual(42, compile_and_run_stdlib(_DOUBLE, env={"YAFL_TASK_BACKLOG": "0"}))
 
+    def test_deep_recursion_past_a_full_pool(self):
+        # Every level leaves a fork behind it, so the pool fills on the way
+        # down and the calls below run in place: they must not fill the C stack.
+        # One worker and a backlog of one, so no timing decides it.
+        self.assertEqual(241, compile_and_run_stdlib(_HDR + """\
+fun [future] beside(level: System::Int): System::Int
+  ret level % 7
+
+fun [future] down(level: System::Int): System::Int
+  if level == 0
+    ret 0
+
+  let left = beside(level)
+  let below = down(level - 1)
+  ret (left + below) % 1009
+
+fun main(): System::Int
+  ret down(1000000) % 256
+""", timeout=60, env={"YAFL_THREADS": "1", "YAFL_TASK_BACKLOG": "1"}))
+
     def test_future_takes_no_arguments(self):
         src = _DOUBLE.replace("[future]", "[future(1)]")
         self.assertIn("[future] takes no arguments", compile_errors(src))

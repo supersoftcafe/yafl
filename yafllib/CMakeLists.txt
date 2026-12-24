@@ -296,6 +296,15 @@ add_yafl_test(test_gc_fwd_chain)
 # child's address — it cannot demonstrate the hazard it describes. Kept in
 # tests/ as documentation, not registered.
 add_yafl_test(test_parallel)
+# test_fork_once: every fork runs exactly once, through steals, races for a
+# worker's last fork, and workers that fall asleep and are woken.
+add_yafl_test(test_fork_once)
+# test_backlog: how many forks may wait is a limit on the whole pool, not on each
+# worker.
+add_yafl_test(test_backlog)
+# test_turns: older work and finished IO run though a worker keeps making new
+# work, and so does a fork past a full deque.
+add_yafl_test(test_turns)
 add_yafl_test(test_prof)
 add_yafl_test(test_heapprof)
 add_yafl_test(test_heapprof2)

@@ -3,11 +3,7 @@
 // Design: post N tasks via thread_work_post_parallel; verify:
 //   1. All N tasks complete (the counter reaches 0).
 //   2. thread_work_post_parallel returns NULL (confirming the new return type).
-//   3. The round-robin counter distributes tasks: first post always goes to
-//      queue index 1 (not 0), confirmed by checking that tasks in odd slots
-//      were completed — we cannot guarantee *which* thread ran them due to
-//      work-stealing, but we CAN verify the function return value and
-//      that all tasks complete exactly once.
+// Which worker runs a task is not checked: any idle one may steal it.
 
 #include "../yafl.h"
 #include <stdatomic.h>

@@ -130,6 +130,9 @@ TESTS = {
     "test_large_objects":    (120, {}),
     "test_io_stress":        (300, {}),
     "test_parallel":         (60,  {}),
+    # The workers' deques: their memory ordering is what a fork lost or run twice
+    # would show.
+    "test_fork_once":        (300, {}),
     "test_str":              (60,  {}),
     # Compiled YAFL (tests/gc_stress.yafl): the builders, futures and memoize
     # that generated code uses. Linked against the variant's libyafl.a, which
