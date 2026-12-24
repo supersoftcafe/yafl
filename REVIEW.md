@@ -19,8 +19,10 @@ have not read is a guess.
 
 1. **Correctness.** Does it do what the issue asks, for every input it accepts? Look for mis-compilation, a case a
    `match` misses, an error built and then dropped, an assumption that holds only because of pass order.
-2. **Needless change.** Flag every hunk the issue does not need. For each deleted line, find what it did and check
-   that something still does it.
+2. **Needless change.** First compare the size of the diff with the size of the problem. Working code rewritten where an
+   edit would have done is a **major** finding: say what the smaller change would be. A rewrite is fine when the issue
+   asks for it, or when the PR says why an edit would not do and the reason holds up against the code. Then flag every
+   hunk the issue does not need, and for each deleted line, find what it did and check that something still does it.
 3. **Parity.** `bootstrap/` is a port of `compiler/`: both have the change, with the same mechanism, names and data
    structures, unless the PR says why not.
 4. **Clarity.** A reader can tell what each new function, type and file is for, and find their way: the entry point
@@ -41,6 +43,8 @@ Start with one or two sentences: what the PR does, and whether it is ready to me
 - **critical**: wrong output, a crash, data loss, a parity break that changes behaviour.
 - **major**: a broken coding rule, needless change, a maintainability problem, a missing test.
 - **minor**: naming, comments, small tidy-ups.
+
+Any critical or major finding still open means the PR is not ready to merge. Minor ones alone do not.
 
 Each gives `path:line`, the problem in one sentence, why it matters, and the concrete fix. Report a repeated problem
 once, with the count and how to find the rest. Put questions for the author in their own section at the end.
