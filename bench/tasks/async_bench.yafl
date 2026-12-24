@@ -1,0 +1,338 @@
+# async_bench — what the async and task framework costs, in ordinary code (#258).
+#
+#   async_bench <mode> <rounds> <work>
+#
+# Every mode does as little work of its own as it can, so that what is left is
+# the framework. Compare a mode with `none`, which does nothing `rounds` times.
+#
+#   sync      20 calls deep, none of which can suspend
+#   hot       20 deep; the innermost could suspend and never does
+#   suspend   20 deep; the innermost is a [future], so every level suspends and
+#             is resumed
+#   loop      a [tail] loop that awaits a [future] at every one of 20 turns
+#   join2     start 2 [future]s, then use both results
+#   join8     start 8, then use them all
+#   lazy      a `let [future]`, read at once
+#   fib       fib(work), both recursive calls [future]: forks and joins, and
+#             next to nothing else
+#   fibnone   the same with no [future]
+#   forkone   a [future] call and the same amount of work here, then a join;
+#             `work` sets the spin steps of each half
+#   forknone  the same work with no [future]
+#   spread    start 8 [future]s of `work` spin steps each, then use them all
+#   spreadnone  the same work with no [future]
+#   chain     a [future] that awaits itself, `work` levels deep: no level may
+#             use the C stack for good
+#   comb      the same with a fork beside every level, awaited last, so that the
+#             backlog fills on the way down
+#   exists    20 questions to the file system, each awaited before the next
+#   exists8   8 asked at once, then all awaited
+#   beside    `work` questions, each awaited before the next, while a fork
+#             computes that takes far longer, and which nobody waits for
+#
+#   build/yaflc -O3 -L build/stage -o build/async_bench bench/tasks/async_bench.yafl
+namespace Bench::AsyncBench
+
+import System
+import System::Containers
+
+let depth: Int = 20
+let modulus: Int = 1000000007
+
+
+# ── the innermost calls ──────────────────────────────────────────────────────
+
+fun [inline(never)] plainLeaf(value: Int): Int
+  ret value + 1
+
+
+fun [future] futureLeaf(value: Int): Int
+  ret value + 1
+
+
+# Suspends only for a negative value, which no caller passes.
+fun [inline(never)] maybeLeaf(value: Int): Int
+  ret value < 0 ? futureLeaf(value) : value + 1
+
+
+# ── chains and loops ─────────────────────────────────────────────────────────
+
+fun mixed(level: Int, below: Int): Int
+  ret (below * 31 + level) % modulus
+
+
+fun [inline(never)] syncChain(level: Int, value: Int): Int
+  ret level == 0 ? plainLeaf(value) : mixed(level, syncChain(level - 1, value))
+
+
+fun [inline(never)] hotChain(level: Int, value: Int): Int
+  ret level == 0 ? maybeLeaf(value) : mixed(level, hotChain(level - 1, value))
+
+
+fun [inline(never)] suspendChain(level: Int, value: Int): Int
+  ret level == 0 ? futureLeaf(value) : mixed(level, suspendChain(level - 1, value))
+
+
+fun [tail] awaitLoop(turn: Int, total: Int): Int
+  ret turn == 0 ? total : awaitLoop(turn - 1, mixed(turn, total + futureLeaf(turn)))
+
+
+# ── joins ────────────────────────────────────────────────────────────────────
+
+fun [inline(never)] joinTwo(value: Int): Int
+  let a = futureLeaf(value)
+  let b = futureLeaf(value + 1)
+  ret a + b
+
+
+fun [inline(never)] joinEight(value: Int): Int
+  let a = futureLeaf(value)
+  let b = futureLeaf(value + 1)
+  let c = futureLeaf(value + 2)
+  let d = futureLeaf(value + 3)
+  let e = futureLeaf(value + 4)
+  let f = futureLeaf(value + 5)
+  let g = futureLeaf(value + 6)
+  let h = futureLeaf(value + 7)
+  ret a + b + c + d + e + f + g + h
+
+
+fun [inline(never)] futureLet(value: Int): Int
+  let [future] a = plainLeaf(value)
+  ret a + 1
+
+
+fun [future] fib(n: Int): Int
+  if n < 2
+    ret n
+
+  let a = fib(n - 1)
+  let b = fib(n - 2)
+  ret a + b
+
+
+fun fibNone(n: Int): Int
+  ret n < 2 ? n : fibNone(n - 1) + fibNone(n - 2)
+
+
+# ── one fork, with work to share ─────────────────────────────────────────────
+
+fun [tail] spin(value: Int32, steps: Int32): Int32
+  if steps <= 0i32
+    ret value
+
+  let a = value ^ value << 13i32
+  let b = a ^ a >> 17i32 & 32767i32
+  ret spin(b ^ b << 5i32, steps - 1i32)
+
+
+fun [inline(never)] half(value: Int, work: Int32): Int
+  ret Int(spin(truncateToInt32(value) + 1i32, work) & 65535i32)
+
+
+fun [future] forkedHalf(value: Int, work: Int32): Int
+  ret half(value, work)
+
+
+fun forkOne(value: Int, work: Int32): Int
+  let there = forkedHalf(value, work)
+  let here = half(value + 1, work)
+  ret there + here
+
+
+fun forkNone(value: Int, work: Int32): Int
+  let there = half(value, work)
+  let here = half(value + 1, work)
+  ret there + here
+
+
+fun spreadEight(value: Int, work: Int32): Int
+  let a = forkedHalf(value, work)
+  let b = forkedHalf(value + 1, work)
+  let c = forkedHalf(value + 2, work)
+  let d = forkedHalf(value + 3, work)
+  let e = forkedHalf(value + 4, work)
+  let f = forkedHalf(value + 5, work)
+  let g = forkedHalf(value + 6, work)
+  let h = forkedHalf(value + 7, work)
+  ret a + b + c + d + e + f + g + h
+
+
+fun spreadNone(value: Int, work: Int32): Int
+  let a = half(value, work)
+  let b = half(value + 1, work)
+  let c = half(value + 2, work)
+  let d = half(value + 3, work)
+  let e = half(value + 4, work)
+  let f = half(value + 5, work)
+  let g = half(value + 6, work)
+  let h = half(value + 7, work)
+  ret a + b + c + d + e + f + g + h
+
+
+# ── deep recursion ───────────────────────────────────────────────────────────
+
+fun [future] chain(level: Int): Int
+  ret level == 0 ? 0 : (chain(level - 1) + level) % modulus
+
+
+fun [future] tooth(level: Int): Int
+  ret level % 7
+
+
+fun [future] comb(level: Int): Int
+  if level == 0
+    ret 0
+
+  let beside = tooth(level)
+  let below = comb(level - 1)
+  ret (beside + below) % modulus
+
+
+# ── file system ──────────────────────────────────────────────────────────────
+
+fun there(path: String): Int
+  ret System::IO::exists(path) ? 1 : 0
+
+
+fun [tail] askOneByOne(turn: Int, total: Int): Int
+  ret turn == 0 ? total : askOneByOne(turn - 1, total + there("/"))
+
+
+fun [inline(never)] askEight(): Int
+  let a = there("/")
+  let b = there("/")
+  let c = there("/")
+  let d = there("/")
+  let e = there("/")
+  let f = there("/")
+  let g = there("/")
+  let h = there("/")
+  ret a + b + c + d + e + f + g + h
+
+
+fun [tail] compute(pieces: Int, total: Int): Int
+  ret pieces == 0 ? total : compute(pieces - 1, (total + half(pieces, 100000i32)) % modulus)
+
+
+fun [inline(never)] askBeside(questions: Int): Int
+  let [future] computed = compute(5000, 0)
+  let asked = askOneByOne(questions, 0)
+  ret asked < 0 ? computed : asked
+
+
+# ── entry point ──────────────────────────────────────────────────────────────
+
+# A mode is a function that `repeat` calls once a round, so that every mode, and
+# `none` with them, pays the same for being chosen.
+fun runNone(value: Int, work: Int32): Int
+  ret 0
+
+
+fun runSync(value: Int, work: Int32): Int
+  ret syncChain(depth, value)
+
+
+fun runHot(value: Int, work: Int32): Int
+  ret hotChain(depth, value)
+
+
+fun runSuspend(value: Int, work: Int32): Int
+  ret suspendChain(depth, value)
+
+
+fun runLoop(value: Int, work: Int32): Int
+  ret awaitLoop(depth, value)
+
+
+fun runJoinTwo(value: Int, work: Int32): Int
+  ret joinTwo(value)
+
+
+fun runJoinEight(value: Int, work: Int32): Int
+  ret joinEight(value)
+
+
+fun runLazy(value: Int, work: Int32): Int
+  ret futureLet(value)
+
+
+fun runFib(value: Int, work: Int32): Int
+  ret fib(Int(work))
+
+
+fun runFibNone(value: Int, work: Int32): Int
+  ret fibNone(Int(work))
+
+
+fun runChain(value: Int, work: Int32): Int
+  ret chain(Int(work))
+
+
+fun runComb(value: Int, work: Int32): Int
+  ret comb(Int(work))
+
+
+fun runExists(value: Int, work: Int32): Int
+  ret askOneByOne(depth, value)
+
+
+fun runExistsEight(value: Int, work: Int32): Int
+  ret askEight()
+
+
+fun runBeside(value: Int, work: Int32): Int
+  ret askBeside(Int(work))
+
+
+fun modeNamed(name: String): (:Int, :Int32): Int
+  ret name == "sync" ? runSync
+      : name == "hot" ? runHot
+      : name == "suspend" ? runSuspend
+      : name == "loop" ? runLoop
+      : name == "join2" ? runJoinTwo
+      : name == "join8" ? runJoinEight
+      : name == "lazy" ? runLazy
+      : name == "fib" ? runFib
+      : name == "fibnone" ? runFibNone
+      : name == "forkone" ? forkOne
+      : name == "forknone" ? forkNone
+      : name == "spread" ? spreadEight
+      : name == "spreadnone" ? spreadNone
+      : name == "chain" ? runChain
+      : name == "comb" ? runComb
+      : name == "exists" ? runExists
+      : name == "exists8" ? runExistsEight
+      : name == "beside" ? runBeside
+      : runNone
+
+
+fun [tail] repeat(run: (:Int, :Int32): Int, round: Int, rounds: Int, work: Int32, total: Int): Int
+  ret round >= rounds ? total : repeat(run, round + 1, rounds, work, (total + run(round, work)) % modulus)
+
+
+fun main(): Int
+  fun number(text: String): Int
+    ret match(parseInt(text))
+      (value: Int) => value
+      () => 0
+
+  let arguments = System::args()
+
+  let mode = match(head(arguments))
+    (mode: String) => mode
+    () => "none"
+
+  let numbers = map(dropOne(arguments), number)
+
+  let rounds = match(head(numbers))
+    (value: Int) => value
+    () => 1
+
+  let work = match(head(drop(numbers, 1)))
+    (value: Int) => value
+    () => 0
+
+  let total = repeat(modeNamed(mode), 0, rounds, truncateToInt32(work), 0)
+  println(mode + " checksum " + String(total))
+  ret 0

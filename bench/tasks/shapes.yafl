@@ -1,0 +1,246 @@
+# Whole programs of many shapes, for run_tasks.py: trees, lists, loops and sorts, with
+# some calls [future] and with leaves of any size.
+#
+#   shapes <mode> <rounds> <size> <work>
+#
+# `work` is steps of `spin` for each leaf, about 1.6 ns each; for `sort` it is the
+# length down to which a list is halved.
+
+namespace Bench::Shapes
+
+import System
+import System::Containers
+
+let modulus: Int = 1000000007
+
+
+fun [tail] spin(value: Int32, steps: Int32): Int32
+  if steps <= 0i32
+    ret value
+
+  let a = value ^ value << 13i32
+  let b = a ^ a >> 17i32 & 32767i32
+  ret spin(b ^ b << 5i32, steps - 1i32)
+
+
+fun [inline(never)] leaf(value: Int, work: Int32): Int
+  ret Int(spin(truncateToInt32(value) + 1i32, work) & 65535i32)
+
+
+# an uneven tree: one side much smaller than the other
+fun [future] uneven(n: Int, work: Int32): Int
+  if n < 1
+    ret leaf(n + 7, work)
+
+  let a = uneven(n - 1, work)
+  let b = uneven(n - 6, work)
+  ret (a + b) % modulus
+
+
+# solutions of n queens below a row: as many forks a level as there are safe columns
+fun safe(columns: Int, up: Int, down: Int, column: Int): Bool
+  let bit = 1 << column
+  ret (columns | up | down) & bit == 0
+
+
+fun [future] place(n: Int, row: Int, columns: Int, up: Int, down: Int): Int
+  ret row == n ? 1 : tryColumns(n, row, columns, up, down, 0)
+
+
+fun tryColumns(n: Int, row: Int, columns: Int, up: Int, down: Int, column: Int): Int
+  if column == n
+    ret 0
+
+  if safe(columns, up, down, column)
+    let bit = 1 << column
+    let here = place(n, row + 1, columns | bit, (up | bit) << 1 & 65535, (down | bit) >> 1)
+    let others = tryColumns(n, row, columns, up, down, column + 1)
+    ret here + others
+
+  ret tryColumns(n, row, columns, up, down, column + 1)
+
+
+# the sum over a range, halved down to single elements
+fun [future] range(low: Int, high: Int, work: Int32): Int
+  if high - low == 1
+    ret leaf(low, work)
+
+  let middle = (low + high) / 2
+  let a = range(low, middle, work)
+  let b = range(middle, high, work)
+  ret (a + b) % modulus
+
+
+# the same with only one side forked, as it is most often written
+fun halves(low: Int, high: Int, work: Int32): Int
+  if high - low == 1
+    ret leaf(low, work)
+
+  let middle = (low + high) / 2
+  let a = halvesForked(low, middle, work)
+  let b = halves(middle, high, work)
+  ret (a + b) % modulus
+
+
+fun [future] halvesForked(low: Int, high: Int, work: Int32): Int
+  ret halves(low, high, work)
+
+
+# a loop with one fork ahead of it
+fun [future] forkedLeaf(value: Int, work: Int32): Int
+  ret leaf(value, work)
+
+
+fun [tail] window(turn: Int, before: Int, total: Int, work: Int32): Int
+  if turn == 0
+    ret (total + before) % modulus
+
+  let next = forkedLeaf(turn, work)
+  let here = leaf(turn + 1, work)
+  ret window(turn - 1, next, (total + here + before) % modulus, work)
+
+
+# leaves from nothing to a hundred times `work`, in no order
+fun [future] mixed(low: Int, high: Int, work: Int32): Int
+  if high - low == 1
+    let size = low * 7919 % 101
+    ret leaf(low, work * truncateToInt32(size * size / 100))
+
+  let middle = (low + high) / 2
+  let a = mixed(low, middle, work)
+  let b = mixed(middle, high, work)
+  ret (a + b) % modulus
+
+
+# a list, mapped with every element forked, and lists of lists
+fun upTo(count: Int): List<Int>
+  fun [tail] build(list: List<Int>, value: Int): List<Int>
+    ret value == count ? list : build(append(list, value), value + 1)
+
+  ret build(List<Int>(), 0)
+
+
+fun mapped(size: Int, work: Int32): Int
+  ret fold(powerMap(upTo(size), (value: Int) => leaf(value, work)), 0,
+      (total: Int, value: Int) => (total + value) % modulus)
+
+
+fun nested(size: Int, work: Int32): Int
+  ret fold(powerMap(upTo(size), (value: Int) => mapped(size, work)), 0,
+      (total: Int, value: Int) => (total + value) % modulus)
+
+
+# makes and drops memory as it goes
+fun [future] lists(low: Int, high: Int): List<Int>
+  if high - low < 9
+    ret single(low, high, List<Int>())
+
+  let middle = (low + high) / 2
+  let a = lists(low, middle)
+  let b = lists(middle, high)
+  ret concat(a, b)
+
+
+fun [tail] single(low: Int, high: Int, list: List<Int>): List<Int>
+  ret low == high ? list : single(low + 1, high, append(list, low))
+
+
+fun [tail] mergeOnto(a: List<Int>, b: List<Int>, done: List<Int>): List<Int>
+  ret match(head(a))
+    (x: Int) => match(head(b))
+      (y: Int) => x < y ? mergeOnto(dropOne(a), b, prepend(x, done)) : mergeOnto(a, dropOne(b), prepend(y, done))
+      () => mergeOnto(dropOne(a), b, prepend(x, done))
+    () => match(head(b))
+      (y: Int) => mergeOnto(a, dropOne(b), prepend(y, done))
+      () => done
+
+
+fun [tail] flip(a: List<Int>, onto: List<Int>): List<Int>
+  ret match(head(a))
+    (x: Int) => flip(dropOne(a), prepend(x, onto))
+    () => onto
+
+
+fun merged(a: List<Int>, b: List<Int>): List<Int>
+  ret flip(mergeOnto(a, b, List<Int>()), List<Int>())
+
+
+fun [tail] insert(x: Int, a: List<Int>, before: List<Int>): List<Int>
+  ret match(head(a))
+    (y: Int) => x > y ? insert(x, dropOne(a), prepend(y, before)) : flip(before, prepend(x, a))
+    () => flip(before, listOf(x))
+
+
+fun [tail] small(count: Int, seed: Int, done: List<Int>): List<Int>
+  ret count == 0 ? done : small(count - 1, seed * 48271 % 2147483647, insert(seed, done, List<Int>()))
+
+
+# a merge sort: long leaves that allocate, and joins longer than those
+fun [future] sorted(count: Int, seed: Int, grain: Int): List<Int>
+  if count <= grain
+    ret small(count, seed, List<Int>())
+
+  let half = count / 2
+  let a = sorted(half, seed, grain)
+  let b = sorted(count - half, (seed * 69621 + half) % 2147483647, grain)
+  ret merged(a, b)
+
+
+fun [tail] check(a: List<Int>, total: Int): Int
+  ret match(head(a))
+    (x: Int) => check(dropOne(a), (total * 31 + x) % modulus)
+    () => total
+
+
+# questions to the file system from a tree, with work beside each
+fun [future] asking(low: Int, high: Int, work: Int32): Int
+  if high - low == 1
+    let there = System::IO::exists("/")
+    ret there ? leaf(low, work) : 0
+
+  let middle = (low + high) / 2
+  let a = asking(low, middle, work)
+  let b = asking(middle, high, work)
+  ret (a + b) % modulus
+
+
+fun chosen(mode: String, size: Int, work: Int32): Int
+  ret mode == "uneven" ? uneven(size, work)
+      : mode == "queens" ? place(size, 0, 0, 0, 0)
+      : mode == "range" ? range(0, size, work)
+      : mode == "halves" ? halves(0, size, work)
+      : mode == "window" ? window(size, 0, 0, work)
+      : mode == "mixed" ? mixed(0, size, work)
+      : mode == "mapped" ? mapped(size, work)
+      : mode == "nested" ? nested(size, work)
+      : mode == "lists" ? fold(lists(0, size), 0, (total: Int, value: Int) => (total + value) % modulus)
+      : mode == "sort" ? check(sorted(size, 12345, Int(work)), 0)
+      : mode == "asking" ? asking(0, size, work)
+      : 0
+
+
+fun [tail] repeat(mode: String, rounds: Int, size: Int, work: Int32, total: Int): Int
+  ret rounds == 0 ? total : repeat(mode, rounds - 1, size, work, (total + chosen(mode, size, work)) % modulus)
+
+
+fun main(): Int
+  fun number(text: String): Int
+    ret match(parseInt(text))
+      (value: Int) => value
+      () => 0
+
+  let arguments = System::args()
+
+  let mode = match(head(arguments))
+    (mode: String) => mode
+    () => "none"
+
+  let numbers = map(dropOne(arguments), number)
+
+  fun at(index: Int): Int
+    ret match(head(drop(numbers, index)))
+      (value: Int) => value
+      () => 0
+
+  println(mode + " " + String(repeat(mode, at(0), at(1), truncateToInt32(at(2)), 0)))
+  ret 0
