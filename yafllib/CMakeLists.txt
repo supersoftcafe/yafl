@@ -253,6 +253,14 @@ set_tests_properties(test_gc_heap_goal PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;
 add_test(NAME test_gc_heap_goal_small COMMAND test_gc_heap_goal)
 set_tests_properties(test_gc_heap_goal_small PROPERTIES ENVIRONMENT
     "YAFL_GC_POISON=1;YAFL_THREADS=1;YAFL_HEAP_SIZE=48m")
+# test_gc_costly_goal: a program whose collections are costly is given more room
+# before the collector works harder, not held to the goal of a cheap one (#242).
+add_yafl_test(test_gc_costly_goal)
+set_tests_properties(test_gc_costly_goal PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
+# test_gc_tight_runs: a tight heap collects back to back while arrays that are
+# large against its free pages are allocated, and dwells again long after.
+add_yafl_test(test_gc_tight_runs)
+set_tests_properties(test_gc_tight_runs PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
 # test_gc_stalled_dwell: an allocator stalled in the reserve gate opens the next
 # cycle itself, dwell or no dwell: it allocates nothing, so none would end.
 add_yafl_test(test_gc_stalled_dwell)

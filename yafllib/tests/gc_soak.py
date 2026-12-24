@@ -90,6 +90,10 @@ ONLY_PROFILES = {
     # the dwell off.
     "test_gc_dwell":         {"default", "nogen"},
     "test_gc_heap_goal":     {"default", "nogen"},
+    "test_gc_costly_goal":   {"default", "nogen"},
+    # Its counts need generations: without them a collection of its live data
+    # alone takes most of what a dwell does.
+    "test_gc_tight_runs":    {"default"},
     "test_gc_stalled_dwell": {"default", "nogen"},
     "test_gc_pressure":      {"default", "eager", "eager1", "nogen", "oversub"},
 }
@@ -124,6 +128,8 @@ TESTS = {
     "test_gc_misaligned_root": (60, {}),
     "test_gc_dwell":         (60,  {"YAFL_THREADS": "1"}),
     "test_gc_heap_goal":     (60,  {"YAFL_THREADS": "1"}),
+    "test_gc_costly_goal":   (60,  {"YAFL_THREADS": "1"}),
+    "test_gc_tight_runs":    (60,  {"YAFL_THREADS": "1"}),
     "test_gc_stalled_dwell": (60,  {"YAFL_THREADS": "1"}),
     "test_lazy_runner":      (60,  {}),
     # test_gc_mesh picks a 64 MB heap for itself (4 workers, collector always

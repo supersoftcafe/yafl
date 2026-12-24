@@ -33,6 +33,8 @@ struct gc_thread_info {
                          // allocations may use the relocation reserve
     bool stalled;        // set while an allocation waits in the reserve gate:
                          // the cycles it drives open without a dwell
+    uint64_t traced;     // objects traced in the mark step under way, added to
+                         // the cycle's at its end
 
     struct gc_thread_info *next;
 

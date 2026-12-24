@@ -98,9 +98,8 @@ promotion. A later prune tries again.
 
 A major runs once the old generation has grown to 125% of its size after the
 last major (`GC_MAJOR_GROWTH_PERCENT`, `YAFL_GC_MAJOR_GROWTH`), once it has
-grown by more than the room up to twice the heap goal, or on request (see
-"Marking by pages and pacing", below, for why the second rule replaced "past
-half full"). It takes `old_pages` and `carded_pages` into its
+grown by more than the heap has free, or on request (see "Marking by pages and
+pacing", below, for why the second rule replaced "past half full"). It takes `old_pages` and `carded_pages` into its
 rotation and traces everything. At its prune each old page gives up its dead objects (and their
 cards) and goes straight back to old, to the list its cards decide. Deaths on
 an old page count as a promotion MISTAKE: the page promoted while still
@@ -223,9 +222,9 @@ the 6G self-compile.
 **Majors by headroom.** The old rule, a major on every cycle once the heap was
 half full, made every cycle at 1g a full trace (a quarter of its wall time).
 A major now runs on growth of the old generation, or growth beyond the free
-pages (since #242, beyond the room up to twice the heap goal, below), or a
-request, and the allocator's reserve gate asks for one before it gives up, since
-old data that died without the old generation growing triggers neither rule.
+pages, or a request, and the allocator's reserve gate asks for one before it
+gives up, since old data that died without the old generation growing triggers
+neither rule.
 
 **The dwell is 4096 pages.** Marking by pages ends a cycle sooner, so it runs
 about 37% more of them at the old dwell of 1024; the dwell is the dial between
@@ -236,36 +235,55 @@ out of memory, and this completes in about 200 s.
 
 **The dwell shortens at a goal set by what is live** (#242). It used to end, and
 the ratios to rise, once the heap was half full. That threshold was set by
-`YAFL_HEAP_SIZE`, so a program given a bigger heap held more garbage and ran no
-faster. It is now the heap goal: 125% of the pages the last cycle left live, at
+`YAFL_HEAP_SIZE`, so a program given a bigger heap held more garbage, whether or
+not that made it any faster. It is now the heap goal: 125% of the pages the last
+cycle left live, more for a program whose collections are costly (below), at
 least 512 MiB, at most half the heap. The language server on `bootstrap/` has
-about 330 MiB live; its peak RSS, over three runs each:
+about 330 MiB live, and had gained nothing by the rest. Its peak RSS, over three
+runs each:
 
 | Heap | Before | After |
 |---|---|---|
-| 1g | 584 to 587 MiB | 586 to 599 MiB |
-| 2g | 791 to 831 MiB | 609 to 617 MiB |
-| 4g | 823 to 843 MiB | 608 to 638 MiB |
+| 1g | 584 to 590 MiB | 583 to 593 MiB |
+| 2g | 785 to 849 MiB | 619 to 632 MiB |
+| 4g | 784 to 849 MiB | 617 to 631 MiB |
 
-It marks 6% more objects for that. Its CPU was 3% more on average over twelve
-pairs of runs at 2g and 4g, which ranged from 6% less to 13% more. A program that
-stays under 512 MiB, in a heap of 1g or more, is collected exactly as before. One
-with a large live set gains nothing in a roomy heap and loses nothing: the 6g
-self-compile (1.1 GiB live of a 1.8 GiB peak) marks 4% more objects, for the same
-peak and the same CPU to within 2%.
+It marks 3 to 5% more objects for that, in 0 to 4% less CPU over eight pairs of
+runs at 2g and 4g. A program that stays under 512 MiB, in a heap of 1g or more, is
+collected exactly as before.
 
-A bigger heap is still the faster one. The -O3 self-compile takes 7 to 8% less
-CPU at 6g than at 2g. CPU figures here and below come from pairs run at the same
-time, one thread and one core each, then with the cores swapped: runs made one
-after another differed by more than the effects they were to measure.
+A bigger heap is still the faster one. The -O3 self-compile takes 4% less CPU at
+6g than at 2g. At 6g it marks 3% more objects than it did, for the same peak and
+the same CPU to within 3%. CPU figures here and below come from pairs run at the
+same time, one thread and one core each, then with the cores swapped: runs made
+one after another differed by more than the effects they were to measure.
+
+**A costly program is given more room.** The self-compile and the language server
+trace some 30 objects for each page they allocate. A program with a large live set
+that keeps changing traces far more, and to it the tight goal is dear: a `Dict` of
+two million entries, about 1 GiB, replaced at random, marked 56% more objects at 4g
+under a flat 125% than before it, and took 30 to 36% more CPU. So the percentage is
+100, and one more for each object traced per page allocated, from 125 to 200. The
+`Dict` then marks what it did before, in the same CPU, and takes 28 to 31% less at
+4g than at 2g (`test_gc_costly_goal`).
 
 **Past the goal there is still a dwell**, a quarter as long and shorter as the
 room runs out. There was none, so a program with more live than half the heap
 collected without pause for good. With one, the -O3 self-compile at 2g takes
-3460 cycles where it took 5900, and 27% less CPU for 6% more peak RSS; the
-language server in 512 MiB takes 41% less CPU for 5% more. An allocator
+3340 cycles where it took 5900, and 28 to 31% less CPU for much the same peak
+RSS; the language server in 512 MiB takes 36% less CPU for 14% more. An allocator
 stalled in the reserve gate does not dwell: it allocates nothing, so the clock
 the dwell counts on would never move (`test_gc_stalled_dwell`).
+
+**Large arrays end that dwell in a tight heap**, one whose ceiling sets the goal.
+An array of many pages needs a run of free ones and never moves, and the garbage a
+dwell leaves lying takes up runs. It also raises the single pages' end of the map,
+which never comes back down. With half of a 128m heap live, most of it arrays of up
+to 4 MiB, a test program ran out of memory in 28 of 30 runs, for 8 without the
+dwell. Collecting again before giving up helped little: by then the runs were gone.
+So there is no dwell past the goal while the largest array of late is over 1/128 of
+the free pages. Over nine such settings, 90 of 360 runs then ran out of memory, for
+95 with no dwell at all (`test_gc_tight_runs`).
 
 The page allocator's density rule, from the same change, is described in
 [internals.md](internals.md).

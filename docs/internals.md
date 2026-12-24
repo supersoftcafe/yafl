@@ -39,9 +39,13 @@ Collection is proportional to allocation, exactly: each page allocated lets exec
 | scan | 6 pages per page allocated | `YAFL_GC_STEP_PAGES` |
 | prune | 64 pages per page allocated | `YAFL_GC_PRUNE_PAGES` |
 | dwell | 4096 pages (64 MiB) allocated between cycles | `YAFL_GC_IDLE_PAGES` |
-| heap goal | 125% of the live pages, at least 32768 pages (512 MiB), at most half the heap | `YAFL_GC_HEAP_GOAL`, `YAFL_GC_HEAP_GOAL_FLOOR` |
+| heap goal | 125% to 200% of the live pages, at least 32768 pages (512 MiB), at most half the heap | `YAFL_GC_HEAP_GOAL`, `YAFL_GC_HEAP_GOAL_FLOOR` |
 
-**The heap goal** is the number of pages in use the collector is content with. It follows what is live, which the end of each cycle counts, and not `YAFL_HEAP_SIZE`. The settings above hold while the heap is within its goal. Past it, both ratios double each time the room up to twice the goal halves, and the dwell drops to a quarter, then to nothing as that room runs out. So the collector works harder the further the heap outgrows its goal, and eases off as it empties. Live data is not held back: the next cycle counts it, and the goal moves up. The goal used to be half the heap whatever was live, so memory in use grew with `YAFL_HEAP_SIZE` and no speed was gained by it (#242).
+**The heap goal** is the number of pages in use the collector is content with. It follows what is live, which the end of each cycle counts, and not `YAFL_HEAP_SIZE`. The settings above hold while the heap is within its goal. Past it, both ratios double each time the room up to twice the goal halves, and the dwell drops to a quarter, then to nothing as that room runs out. So the collector works harder the further the heap outgrows its goal, and eases off as it empties. Live data is not held back: the next cycle counts it, and the goal moves up. The goal used to be half the heap whatever was live, so memory in use grew with `YAFL_HEAP_SIZE` whether or not that gained any speed (#242).
+
+Its percentage follows what collecting costs the program: 100, and one more for each object traced per page allocated, over the last sixteen cycles or so, but at least 125 and at most 200 (`gc_goal_percent_for`). A tight goal buys memory with tracing. The compiler traces some 30 objects a page, and loses next to nothing by it. A large live set that keeps changing costs hundreds a page, and is given the room instead (`test_gc_costly_goal`).
+
+In a tight heap, one whose size sets the goal, large arrays end the dwell. An object of several pages needs a run of free pages and never moves. The garbage a dwell leaves lying takes up such runs, and spreads the single pages into the runs' end of the map for good, so a program that allocates large arrays would run out of memory sooner. Past the goal there is therefore no dwell while the largest array of late (of the last 8 to 16 heapfuls of allocation) is over 1/128 of the free pages (`gc_dwell_for`, `test_gc_tight_runs`).
 
 A bigger heap is never collected harder. For the same live data and the same pages in use, raising `YAFL_HEAP_SIZE` never lowers the goal, shortens the dwell or raises the ratios (`test_gc_heap_goal`). Once half the heap is more than the goal needs, raising it further changes none of them.
 
@@ -74,7 +78,7 @@ Prune frees what was not marked. A page with nothing live goes back to the alloc
 
 A page is young until it has stayed stable across a volume of allocation, then old for good. A minor cycle traces the young pages, the mutable set and the carded old objects; a major traces everything. A card is one bit per object that records an old object that may point at a young one. This is the whole of [generations-design.md](generations-design.md).
 
-A major runs when the old generation has grown to 125% of its size after the last major (`YAFL_GC_MAJOR_GROWTH`, with a floor so small programs never run one), or when it has grown by more than the room up to twice the heap goal, or on request. The second rule is what keeps old garbage from filling the heap at a small `YAFL_HEAP_SIZE`.
+A major runs when the old generation has grown to 125% of its size after the last major (`YAFL_GC_MAJOR_GROWTH`, with a floor so small programs never run one), or when it has grown by more than the heap has free, or on request. The second rule is what keeps old garbage from filling the heap at a small `YAFL_HEAP_SIZE`.
 
 ## The page allocator
 

@@ -2,8 +2,9 @@
 // grows before the collector works harder follows what is live, whatever
 // YAFL_HEAP_SIZE allows (#242).
 //
-//   1. The two rules as arithmetic: gc_heap_goal_for and gc_dwell_for. And what
-//      they promise together: a bigger ceiling never means more collecting.
+//   1. The rules as arithmetic: gc_heap_goal_for, gc_goal_percent_for and
+//      gc_dwell_for. And what they promise together: a bigger ceiling never
+//      means more collecting.
 //   2. A program holds LIVE_PAGES and allocates garbage without end, under a
 //      ceiling of sixteen times that. Its pages in use must stay under twice
 //      the goal. The goal was half the ceiling, and it grew to that.
@@ -25,7 +26,8 @@
 #include <unistd.h>
 
 extern size_t   gc_heap_goal_for(size_t live, size_t floor, size_t ceiling, unsigned percent);
-extern uint64_t gc_dwell_for(size_t used, size_t goal, uint64_t longest);
+extern unsigned gc_goal_percent_for(uint64_t traced, uint64_t allocated, unsigned least, unsigned most);
+extern uint64_t gc_dwell_for(size_t used, size_t goal, size_t ceiling, size_t run, uint64_t longest);
 extern unsigned gc_pace_rate_for(size_t used, size_t total, unsigned base);
 extern int      gc_debug_stage(void);
 extern size_t   memory_count(void);
@@ -48,10 +50,19 @@ static void expect_goal(size_t live, size_t floor, size_t ceiling, unsigned perc
         fail("the goal", got, want);
     }
 }
-static void expect_dwell(size_t used, size_t goal, uint64_t longest, uint64_t want) {
-    uint64_t got = gc_dwell_for(used, goal, longest);
+static void expect_percent(uint64_t traced, uint64_t allocated, unsigned least, unsigned most, unsigned want) {
+    unsigned got = gc_goal_percent_for(traced, allocated, least, most);
     if (got != want) {
-        fprintf(stderr, "dwell(used=%zu, goal=%zu, longest=%zu)\n", used, goal, (size_t)longest);
+        fprintf(stderr, "percent(traced=%zu, allocated=%zu, least=%u, most=%u)\n",
+                (size_t)traced, (size_t)allocated, least, most);
+        fail("the goal's percentage", got, want);
+    }
+}
+static void expect_dwell(size_t used, size_t goal, size_t ceiling, size_t run, uint64_t longest, uint64_t want) {
+    uint64_t got = gc_dwell_for(used, goal, ceiling, run, longest);
+    if (got != want) {
+        fprintf(stderr, "dwell(used=%zu, goal=%zu, ceiling=%zu, run=%zu, longest=%zu)\n",
+                used, goal, ceiling, run, (size_t)longest);
         fail("the dwell", (size_t)got, (size_t)want);
     }
 }
@@ -75,26 +86,47 @@ static void check_arithmetic(void) {
     expect_goal(80000, floor, big, 0, big / 2);
     expect_goal(0, floor, big, 0, big / 2);
 
-    // The whole dwell up to the goal.
-    expect_dwell(0, 32768, 4096, 4096);
-    expect_dwell(32767, 32768, 4096, 4096);
+    // The percentage: one more than 100 for each object traced per page allocated.
+    expect_percent(60999, 1000, 125, 200, 160);
+    // Not under the least, for a program that traces little, nor before the first cycle.
+    expect_percent(0, 1000, 125, 200, 125);
+    expect_percent(25999, 1000, 125, 200, 125);
+    expect_percent(26000, 1000, 125, 200, 126);
+    expect_percent(0, 0, 125, 200, 125);
+    // Nor over the most, for one that traces a lot.
+    expect_percent(100000, 1000, 125, 200, 200);
+    expect_percent(UINT64_MAX, 1, 125, 200, 200);
+    // YAFL_GC_HEAP_GOAL sets both, 0 included.
+    expect_percent(60000, 1000, 150, 150, 150);
+    expect_percent(60000, 1000, 0, 0, 0);
+
+    // The whole dwell up to the goal, whatever the arrays.
+    const size_t goal = 32768, tight = 65536;   // a goal that is half the ceiling
+    expect_dwell(0, goal, big, 0, 4096, 4096);
+    expect_dwell(32767, goal, tight, 8192, 4096, 4096);
     // A quarter of it past the goal, while an eighth of the room covers that.
-    expect_dwell(32768, 32768, 4096, 1024);
-    expect_dwell(65536 - 8192, 32768, 4096, 1024);
+    expect_dwell(32768, goal, big, 0, 4096, 1024);
+    expect_dwell(65536 - 8192, goal, big, 0, 4096, 1024);
     // Then less as the room goes, and none at twice the goal or past it.
-    expect_dwell(65536 - 4096, 32768, 4096, 512);
-    expect_dwell(65535, 32768, 4096, 0);
-    expect_dwell(65536, 32768, 4096, 0);
-    expect_dwell(90000, 32768, 4096, 0);
+    expect_dwell(65536 - 4096, goal, big, 0, 4096, 512);
+    expect_dwell(65535, goal, big, 0, 4096, 0);
+    expect_dwell(65536, goal, big, 0, 4096, 0);
+    expect_dwell(90000, goal, big, 0, 4096, 0);
+    // A tight heap dwells too, until an array is over 1/128 of the free pages.
+    expect_dwell(40000, goal, tight, 0, 4096, 1024);
+    expect_dwell(40000, goal, tight, 199, 4096, 1024);
+    expect_dwell(40000, goal, tight, 200, 4096, 0);
+    // A roomy one has room for its arrays.
+    expect_dwell(40000, goal, big, 8192, 4096, 1024);
     // No goal yet (no heap): no dwell to work out.
-    expect_dwell(0, 0, 4096, 0);
+    expect_dwell(0, 0, 0, 0, 4096, 0);
 }
 
 // For the same live data and the same pages in use, raise the ceiling step by
 // step from 16 MiB to 1 TiB. The goal must never fall, the dwell never shorten
 // and the rate never rise. Otherwise a program could be given more memory and
 // spend more time collecting it.
-static void check_a_bigger_heap_is_never_collected_harder(void) {
+static void check_a_bigger_heap_is_never_collected_harder(unsigned percent, size_t run) {
     const size_t floor = 32768, first = 1024, last = (size_t)1 << 26;
     for (size_t live = 0; live <= last; live += live / 2 + 1)
         for (size_t used = 0; used <= last; used += used / 4 + 1) {
@@ -102,13 +134,14 @@ static void check_a_bigger_heap_is_never_collected_harder(void) {
             uint64_t dwell = 0;
             unsigned rate  = UINT_MAX;
             for (size_t ceiling = first; ceiling <= last; ceiling += ceiling / 8) {
-                size_t   next_goal  = gc_heap_goal_for(live, floor, ceiling, 125);
-                uint64_t next_dwell = gc_dwell_for(used, next_goal, 4096);
+                size_t   next_goal  = gc_heap_goal_for(live, floor, ceiling, percent);
+                uint64_t next_dwell = gc_dwell_for(used, next_goal, ceiling, run, 4096);
                 unsigned next_rate  = gc_pace_rate_for(used, 2 * next_goal, 6);
                 if (next_goal < goal || next_dwell < dwell || next_rate > rate) {
                     fprintf(stderr, "test_gc_heap_goal: FAIL a ceiling of %zu is collected harder than a smaller one\n"
-                            "live=%zu, used=%zu: goal %zu to %zu, dwell %zu to %zu, rate %u to %u\n",
-                            ceiling, live, used, goal, next_goal, (size_t)dwell, (size_t)next_dwell, rate, next_rate);
+                            "live=%zu, used=%zu, percent=%u, run=%zu: goal %zu to %zu, dwell %zu to %zu, rate %u to %u\n",
+                            ceiling, live, used, percent, run, goal, next_goal, (size_t)dwell, (size_t)next_dwell,
+                            rate, next_rate);
                     abort();
                 }
                 goal = next_goal; dwell = next_dwell; rate = next_rate;
@@ -180,7 +213,9 @@ int main(void) {
     char floor[16];
     snprintf(floor, sizeof floor, "%d", GOAL_FLOOR);
     check_arithmetic();
-    check_a_bigger_heap_is_never_collected_harder();
+    for (unsigned percent = 125; percent <= 200; percent += 75)
+        for (size_t run = 0; run <= 16384; run = run * 32 + 16)
+            check_a_bigger_heap_is_never_collected_harder(percent, run);
     setenv("YAFL_HEAP_SIZE", "512m", 0);
     setenv("YAFL_GC_HEAP_GOAL_FLOOR", floor, 1);
     setenv("YAFL_GC_IDLE_PAGES", "1000000000", 1);   // only the goal opens a cycle
