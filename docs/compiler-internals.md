@@ -3,7 +3,7 @@
 This document explains the *ideas* the compiler is built on, for someone reading
 the code for the first time. `architecture.md` covers the runtime and the big
 external decisions (C backend, thread pool, task-based async); this covers how
-`compiler/` itself thinks. File-level orientation lives in `AGENTS.md` at the repository root.
+`compiler/` itself thinks. The module map below says which file holds what.
 
 The pipeline:
 
@@ -41,6 +41,42 @@ origin to phrase the errors about that call in the user's terms (`cannot interpo
 slot's position. The origin is not part of a call's identity. In the port the
 field has no default, so every site that builds or rebuilds a call has to
 state what becomes of it.
+
+### Module map
+
+Paths are under `compiler/`. The port in `bootstrap/` has the same stages under its own folders (`parse/`,
+`resolve/`, `types/`, `lower/`, `ir/`, `codegen/`, `driver/`).
+
+**`pyast/`** — The typed AST used throughout compilation (§1):
+- `statement/` — `Statement` hierarchy, one kind per submodule: `base.py` (protocol + shared bases), `function.py`, `classdef.py`, `lets.py`, `types.py`, `control.py`. Statements have `compile()`, `check()`, and `generate()` methods.
+- `expression/` — Expression nodes, same one-kind-per-submodule layout.
+- `typespec/` — The type system: `specs.py` (representations: `BuiltinSpec`, `NamedSpec`, `TupleSpec`, `CombinationSpec`, `CallableSpec`, `ClassSpec`, `GenericPlaceholderSpec`) and `algebra.py` (`merge` — the one directional type merge, docs/type-merge-design.md — `refine`, `pattern_binding`, `substitute_placeholders`, `solve_trait_constraint`).
+- `resolver.py` — Name resolution (`Resolver`, `ResolverRoot`, `AddScopeResolution`, `OperationBundle`).
+- `source_files.py` — The program as its source files (`SourceFile`, `program_statements`, `each_file`,
+  `each_file_reporting`, `each_file_with`, `scan_each_file`, `scan_each_file_to_list`, `scan_each_file_to_set`,
+  `root_resolver_of_files`): every stage from the parse to the end of AST lowering takes and returns a list of files,
+  and a root resolver is the files' own indexes merged (#253). A lowering that needs only a file's own statements takes
+  them and the driver maps it over the files; one that reads the rest of the program or reports something takes the
+  files and builds what it reads itself. What it gathers from the whole program it finds in each file on its own, and
+  joins in file order.
+
+**`lowering/`** — the transformation passes, one file each; §6 lists them in order.
+
+**`codegen/`** — IR and C emission:
+- `gen.py` — `Application` holds a file's (or the program's) functions/objects/globals; `gen` makes each file's C
+  and merges it into the final C.
+- `application_files.py` — the program as its files from codegen on (`ApplicationFile`, `each_file`, `each_function`,
+  `scan_each_file`, `entity_files`): the same two shapes of pass as in `source_files.py`, and what belongs to no one
+  file is in the program's own, the last.
+- `ir.py` — `Function`, `Object`, `Global` IR nodes.
+- `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
+- `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).
+- `param.py` — Parameter/variable IR (`StackVariable`, `GlobalFunction`, `NewStruct`, etc.).
+- `perfecthash.py` — Used for vtable dispatch.
+
+**`compiler.py`** — Orchestrates the full pipeline. `compile_project()` is the entry point `main.py` uses. `__converge()` re-runs `stmt.compile()` on each statement until the AST converges; `__iterate_and_compile()` then runs the checks and the AST lowering passes, and `__create_c_code()` the codegen and IR passes.
+
+**`parsing/`** — `parselib.py`, the parser combinator library (`Parser`, `Result`, `Error`); `tokenizer.py` (`Token`, `TokenKind`); `parser.py`.
 
 
 ## 1. The node protocol
