@@ -1,0 +1,98 @@
+name: claude-review
+
+# Claude reviews each pull request when it is opened and again on every push,
+# following REVIEW.md. It runs on aarch64, whose weaker memory ordering makes
+# it the harder machine for the runtime, so anything the review builds or runs
+# is tested there. A newer push cancels a review still in progress.
+#
+# It is given the workflow's own token, not the Claude GitHub App's, so the
+# permissions below are all it has: it can comment, but not push. Its comments
+# are therefore from github-actions. Pull requests from forks are skipped by
+# the job's `if`, as they get no secrets.
+#
+# CLAUDE_CODE_OAUTH_TOKEN is made by `claude setup-token`; reviews count
+# against that subscription.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, synchronize]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      checks: read
+      statuses: read
+    steps:
+      # The pull request's own head, not its merge with main, so that line
+      # numbers match the diff; the whole history, for the diff and the version.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install build tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake gdb
+          pip install pyinstaller unittest-parallel
+
+      # The Python build of the port that full-gate keeps, so that building
+      # yaflc is quick while the compiler is unchanged. Read only: full-gate
+      # owns the entry.
+      - uses: actions/cache/restore@v6
+        with:
+          path: build/bootstrap-cache
+          key: bootstrap-${{ runner.arch }}-${{ hashFiles('compiler/**/*.py', '!compiler/tests/**', 'bootstrap/**/*.yafl', 'compiler/stdlib/**', 'yafllib/**') }}
+          restore-keys: bootstrap-${{ runner.arch }}-
+
+      - uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          # Building the port can take longer than the default ten minutes.
+          settings: |
+            {"env": {"BASH_MAX_TIMEOUT_MS": "2400000"}}
+          claude_args: |
+            --model opus
+            --allowedTools "Bash,Read,Grep,Glob,Write,mcp__github_inline_comment__create_inline_comment"
+          prompt: |
+            Review pull request ${{ github.event.pull_request.number }} of ${{ github.repository }}, following
+            REVIEW.md. Its head, ${{ github.event.pull_request.head.sha }}, is checked out here.
+            This run was started by: ${{ github.event.action }}.
+            Commit before this push, if there was one: ${{ github.event.before }}.
+
+            If you have reviewed this pull request before (comments by github-actions[bot]), review what changed since,
+            and check each earlier finding: reply in its thread if it is fixed, and do not post it again if it is not.
+            If that earlier commit is gone (a force push), review the whole diff.
+
+            The machine is aarch64 with clang, cmake and gdb. Where a small program would prove a finding, build and
+            run it: AGENTS.md has the commands. Keep scratch files in $RUNNER_TEMP. Run one compile at a time. Do not
+            run the test suites or full_protocol.py, which the full-gate workflow runs; while it is still running,
+            its checks are pending, which is not a finding.
+
+            Post the result on the pull request:
+            - each finding that belongs to a line of the diff, with mcp__github_inline_comment__create_inline_comment
+              and confirmed: true;
+            - then one summary, with the verdict, the findings that have no line, and the questions, with
+              `gh pr comment <N> --edit-last --create-if-none --body-file <file>`. Always post it, also when there is
+              nothing to report. Its first line is the verdict, counting the findings still open, earlier ones
+              included, and naming the commit reviewed. One of:
+                ✅ Looks good: no findings (abc1234)
+                ⚠️ Ready to merge, 2 minor findings (abc1234)
+                ❌ Not ready: 1 critical, 1 major (abc1234)
