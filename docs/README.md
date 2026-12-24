@@ -22,6 +22,7 @@ Documents with a status line at the top (proposal, parked, design agreed, implem
 |----------|-------------|
 | [Architecture](architecture.md) | Runtime design decisions: the parser, task-based async lowering, thread pool, virtual dispatch, and memory model |
 | [Compiler internals](compiler-internals.md) | The ideas the compiler is built on, pass by pass, for someone reading `compiler/` for the first time |
+| [Tasks and workers](tasks.md) | How work is suspended, shared between workers and resumed: frames, the deques, the thief's patience, IO |
 | [Internals](internals.md) | The garbage collector as built: stages, pacing, marking by pages, the page allocator, and where the code lives |
 | [Generations](generations-design.md) | Old stays old: a card per object marks an old object that may point at young ones; minors trace the cards; majors keep old pages old and compact sparse ones into pages born old. Mechanism, the stamp and card protocols, measurements |
 | [Enum representation](enum-representation.md) | The enum-encoding principle: minimal shared fields + tag, deconstruction, the 8-word threshold, per-variant boxing |

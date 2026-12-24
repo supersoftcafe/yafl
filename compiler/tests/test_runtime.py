@@ -469,7 +469,7 @@ fun main(): Int
 # Async tail-call optimization — structural fix for the case where an async
 # function has a Call(musttail=True) in its terminal block. Previously the
 # state-machine path would: (a) hang `strip_unused_operations` on the
-# resulting CFG cycle, and (b) never invoke `task_complete` because the
+# resulting CFG cycle, and (b) never invoke `task_finish` because the
 # musttail Call replaced the Return that drives it.
 # ---------------------------------------------------------------------------
 
@@ -485,16 +485,15 @@ class TestAsyncTailCall(TestCase):
         Before the fixes:
           - `strip_unused_operations` would hang on the musttail-induced
             CFG cycle in the generated state machine.
-          - The terminal block would never invoke `task_complete` because
+          - The terminal block would never invoke `task_finish` because
             the original Return was consumed by the musttail expansion.
 
         After the fixes:
           - Hot path keeps musttail → clang emits `return outer2(...)`
             (verified by inspecting the generated C), TCOs even at -O0.
           - State machine re-expands musttail back to Call+Return via
-            `__unroll_musttail_for_state_machine`, so `task_complete`
-            still fires on the resumed path. The state object gains a
-            `_musttail_ret_*` field that holds the temp across suspension.
+            `__unroll_musttail_for_state_machine`, so `task_finish`
+            still runs on the resumed path.
 
         outer(stdout(), 0): inner writes "?" and returns 42; outer2(42+0)=43.
         main returns that as the exit code."""

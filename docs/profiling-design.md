@@ -91,12 +91,13 @@ under `--profile`.
 - **Async**: the hot path keeps the function's name and is entered exactly
   once per logical call, so its `Calls` are logical call counts. The
   `foo$async` state machine is a separate row; its count is the number of
-  resumptions (scheduling-dependent). Time is attributed per C symbol —
+  resumptions (scheduling-dependent). So are its ways out, `foo$suspend$N`,
+  which count the times it had to wait. Time is attributed per C symbol —
   a resumed slice's samples land on `foo$async`, not on the logical awaiter.
 - **musttail**: leave-then-tail-call. The frame is genuinely replaced, so
   tail-called callers vanish from sampled stacks, as in any tail-calling
   runtime.
-- **Synthesised functions** (`$async`, lazy thunks, `$par$` callbacks,
+- **Synthesised functions** (`$async`, `$suspend$N`, lazy thunks, `$par$` callbacks,
   `__entrypoint__`) carry no source location (`fl=??`, line 0); their names
   self-describe.
 - **Pseudo-frames**: reserved ids after the N program ids make runtime work

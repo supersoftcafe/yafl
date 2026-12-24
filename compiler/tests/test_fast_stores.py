@@ -6,8 +6,8 @@ no relocation can have happened, because opening a cycle needs a safe point and
 there is none in the window.
 
 Construction codegen sets the flag on the stores it emits itself. Nothing else
-did — so the async state object, allocated at every suspension and immediately
-filled with that site's live set, paid a barrier on every save.
+did — so a suspended function's frame, allocated at every suspension and
+immediately filled with that site's live set, paid a barrier on every save.
 `lowering/fast_stores.py` proves the same predicate by dataflow and sets the
 flag there too.
 
@@ -32,10 +32,10 @@ from lowering.fast_stores import mark_fast_stores
 
 
 # `both` suspends on two `[future]` calls with two POINTER locals live across it,
-# so its state object is allocated at `$asynccommon` and then filled with
-# `prefix`/`suffix` (trailing array slots) and `my_task` (an inline field).
-# The locals are Int — a single pointer word (bigint). A String is a two-word
-# value now, saved in an inline field, so it would never reach the array.
+# so its way out, `both$suspend$1`, allocates its frame and fills it with
+# `prefix`/`suffix` (trailing array slots). The locals are Int — a single
+# pointer word (bigint). A String is a two-word value now, saved in an inline
+# field, so it would never reach the array.
 # No `namespace` declaration: the unit lands in `Main`.
 _SRC = """\
 import System
@@ -67,17 +67,18 @@ def _emit(level: int) -> str:
     return _EMITTED[level]
 
 
-def _body(emitted: str, name_prefix: str) -> str:
+def _body(emitted: str, name_prefix: str, name_suffix: str = "") -> str:
     """The C body of the first DEFINED function whose name starts with
-    `name_prefix` — never the forward declaration."""
-    pattern = re.compile(r"^[\w \*]*\b" + re.escape(name_prefix) + r"\w*\([^;]*\)\s*$",
-                         re.MULTILINE)
+    `name_prefix` and ends with `name_suffix` — never the forward
+    declaration."""
+    pattern = re.compile(r"^[\w \*]*\b" + re.escape(name_prefix) + r"\w*" + re.escape(name_suffix)
+                         + r"\([^;]*\)\s*$", re.MULTILINE)
     for m in pattern.finditer(emitted):
         if not emitted[m.end():].lstrip().startswith("{"):
             continue
         start = emitted.index("{", m.end())
         return emitted[start:emitted.index("\n}", start)]
-    raise AssertionError(f"no definition of {name_prefix}* in the emitted C")
+    raise AssertionError(f"no definition of {name_prefix}*{name_suffix} in the emitted C")
 
 
 # The barriered stores (yafl.h, "Pointer stores"); a store without a barrier is
@@ -93,25 +94,19 @@ def _barriers_on(body: str, pointer: str) -> list[str]:
 
 class TestFastStores(TestCase):
     def test_state_saves_lose_the_barrier(self):
-        """The live-set saves into the freshly allocated state object — the
+        """The live-set saves into the freshly allocated frame — the
         `->array.a[i]` slots — carry no barrier: nothing has run between the
         allocation and the store."""
-        body = _body(_emit(2), "Main__both")
-        saves = [ln for ln in _barriers_on(body, "_sv_state") if "->array" in ln]
-        self.assertEqual([], saves, body)
+        body = _body(_emit(2), "Main__both", "_suspend_1")
+        self.assertIn("_sv_state)->array", body)
+        self.assertEqual([], _barriers_on(body, "_sv_state"), body)
 
-    def test_the_store_after_the_task_allocation_keeps_its_barrier(self):
-        """`my_task` is written twice: NULL before the task allocation (fresh,
-        elided) and the task itself after it. The allocation is a safe point,
-        so the second store must keep its barrier — one, not two. The field is
-        found by what is stored in it: its name is positional after
-        lowering/canonicalise.py."""
-        body = _body(_emit(2), "Main__both")
-        field = re.search(r"_sv_state\)->(\w+), [^;]*, _sv_task\);", body)
-        self.assertIsNotNone(field, body)
-        my_task = [ln for ln in _barriers_on(body, "_sv_state")
-                   if re.search(rf"->{field.group(1)}\b", ln)]
-        self.assertEqual(1, len(my_task), body)
+    def test_a_suspension_makes_one_object(self):
+        """The frame is itself the task that the caller awaits, so nothing else
+        is allocated, and no safe point falls among the stores that fill it."""
+        body = _body(_emit(2), "Main__both", "_suspend_1")
+        self.assertEqual(1, len(re.findall(r"\b(?:frame_new|object_new|array_create|\w+_create)\(", body)), body)
+        self.assertIn("frame_new(", body)
 
     def test_the_resume_path_keeps_every_barrier(self):
         """The `$async` state machine parks through its state PARAMETER, which
@@ -175,8 +170,8 @@ class TestFastStores(TestCase):
 
     def test_o0_is_unchanged(self):
         """At -O0 the pass only CLEARS flags it cannot prove: it sets none, so
-        the state object's saves keep their barriers."""
-        body = _body(_emit(0), "Main__both")
+        the frame's saves keep their barriers."""
+        body = _body(_emit(0), "Main__both", "_suspend_1")
         saves = [ln for ln in _barriers_on(body, "_sv_state") if "->array" in ln]
         self.assertNotEqual([], saves, body)
 

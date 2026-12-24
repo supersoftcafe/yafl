@@ -4,7 +4,7 @@ Sync inference pass.
 After inlining and devirtualisation, before task lowering: prove which
 functions — and which function VALUES — can never suspend, and record it on
 the IR so the task lowering can make a call through a sync value a plain
-call (no basic-block split, no resume case, no IfTask).
+call (no basic-block split, no resume case, no test of its result).
 
 The fact lives on the function-value type: `FunctionPointer.sync`. Every call is
 a call through a function value, so one rule decides every call site:
@@ -71,8 +71,8 @@ reaches no source of suspension is proven sync. A suspension has to start
 at a source, so this is sound.
 
 A function the programmer marked `[sync]` (or a hand-built one authored
-sync) is trusted and never falls; a may-suspend call inside it keeps its
-IfTask, and reaching the cold path aborts.
+sync) is trusted and never falls; a may-suspend call inside it keeps the test
+of its result, and a running task aborts.
 
 Materialisation: `fn.sync`, `sync` on every GlobalFunction/VirtualFunction
 reference, and `FunctionPointer(sync=...)` on every function-typed StackVariable,

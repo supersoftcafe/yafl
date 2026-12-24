@@ -93,7 +93,6 @@ _ROLES: dict[tuple[type, str], Any] = {
     (o.Label, "name"): LABEL,
     (o.Jump, "name"): LABEL,
     (o.JumpIf, "label"): LABEL,
-    (o.IfTask, "target"): LABEL,
     (o.SwitchJump, "cases"): (None, LABEL),
     (o.Phi, "sources"): (LABEL, None),
     (o.NewObject, "name"): OBJ,

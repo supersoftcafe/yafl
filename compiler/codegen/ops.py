@@ -154,66 +154,6 @@ class JumpIf(Operation):
 
 
 @dataclass(frozen=True)
-class IfTask(Operation):
-    """Emit an UNLIKELY IS_TASK guard that extracts the task pointer, records
-    the call-site index, and jumps to the shared async-common block.
-
-    Replaces the JumpIf + separate cold-block pattern with a single compact op.
-    """
-    condition: RValue   # IS_TASK expression (without UNLIKELY wrapper)
-    task_source: RValue # expression from which TASK_UNTAG extracts the pointer
-    task_lhs: LValue    # where to store the untagged task pointer
-    call_id_lhs: LValue # where to store the call-site index
-    call_id: int        # the call-site index value
-    target: str         # label to jump to (always "$asynccommon")
-
-    def all_params(self) -> list[RValue]:
-        return (self.condition.flatten()
-                + self.task_source.flatten()
-                + self.task_lhs.flatten(is_reader=False)
-                + self.call_id_lhs.flatten(is_reader=False))
-
-    def rename_vars(self, renames: dict[str, str]) -> IfTask:
-        return dataclasses.replace(self,
-            condition=self.condition.rename_vars(renames),
-            task_source=self.task_source.rename_vars(renames),
-            task_lhs=self.task_lhs.rename_vars(renames),
-            call_id_lhs=self.call_id_lhs.rename_vars(renames),
-            target=renames.get(self.target, self.target))
-
-    def replace_params(self, replacer: Callable[[RValue], RValue]) -> IfTask:
-        return dataclasses.replace(self,
-            condition=self.condition.replace_params(replacer),
-            task_source=self.task_source.replace_params(replacer),
-            task_lhs=self.task_lhs.replace_params(replacer),
-            call_id_lhs=self.call_id_lhs.replace_params(replacer))
-
-    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
-        return self.condition.get_live_vars() | self.task_source.get_live_vars(), frozenset()
-
-    def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
-        cond      = self.condition.to_c(type_cache)
-        task_dst  = self.task_lhs.to_c(type_cache)
-        task_src  = self.task_source.to_c(type_cache)
-        cid_dst   = self.call_id_lhs.to_c(type_cache)
-        dst_type  = self.task_lhs.get_type().declare(type_cache)
-        return (f"    if (UNLIKELY({cond})) {{\n"
-                f"        {task_dst} = ({dst_type})TASK_UNTAG({task_src});\n"
-                f"        {cid_dst} = ((int32_t){self.call_id});\n"
-                f"        goto {mangle_name(self.target)};\n"
-                f"    }}\n")
-
-    def falls_through(self) -> bool:
-        return True
-
-    def branch_targets(self) -> tuple[str, ...]:
-        return (self.target,)
-
-    def targets(self) -> tuple[LValue, ...]:
-        return (self.task_lhs, self.call_id_lhs)
-
-
-@dataclass(frozen=True)
 class AssertNotTask(Operation):
     """Follows a call proven sync (lowering/sync_inference.py): its result
     must not be a task. A misclassification aborts here in a debug build
@@ -340,6 +280,9 @@ class NewObject(Operation): # Create a new blank instance of the named object
     # object filled in after allocation across safe points (array tabulation,
     # builders, list-builder cells); the pin costs nothing at birth.
     pinned: bool = False
+    # A suspended function's frame (lowering/async_lower.py), which the runtime
+    # allocates from the frames each worker keeps.
+    frame: bool = False
 
     def all_params(self) -> list[RValue]:
         return self.register.flatten(is_reader=False) + (self.size.flatten() if self.size else [])
@@ -362,7 +305,9 @@ class NewObject(Operation): # Create a new blank instance of the named object
         # write-barriered (the freshly created object is a pointer; the slot's
         # prior value must be marked when it is a reused/coalesced slot).
         pinned = "true" if self.pinned else "false"
-        if self.size is not None:
+        if self.frame:
+            value = f"frame_new(obj_{mangle_name(self.name)}, {self.size.to_c(type_cache)})"
+        elif self.size is not None:
             value = f"array_create(obj_{mangle_name(self.name)}, {self.size.to_c(type_cache)}, {pinned})"
         else:
             # object_new is the INLINE fast path (yafl.h): with the vtable

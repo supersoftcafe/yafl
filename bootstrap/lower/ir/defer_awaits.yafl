@@ -15,6 +15,9 @@
 # the function's own result type is not a use: its AwaitOperation is returned, and
 # async lowering's hot path hands the pending value to the caller as it stands.
 #
+# A constant loaded just before an await is for the op that needs the awaited
+# value too: loaded after the await instead, it needs no place in the frame.
+#
 # A CONSTRUCTION is the exception to "awaited where used": the values its
 # initialising stores read are awaited before its allocation, so no
 # suspension ever falls between a NewObjectOperation and those stores.
@@ -69,7 +72,7 @@ fun _defer(function: Function): Function
   let runs = _runs(ops, marking.virtual)
   let context = _Context(marking.marked, marking.rootIndex, runs.skip, _phisAt(ops), function.result, runs.runs)
   let emitted = _emit(ops, context)
-  let filled = _fillPhis(emitted.ops, emitted.edges, context)
+  let filled = _fillPhis(emitted.ops, emitted.edges, context) |> _constantsAfterAwaits
   # Every marked name is now unwritten and unread: each root became its
   # pending source and its awaited names, each virtual its projections.
   let kept = filter(structFieldsOrEmpty(function.stackVariables), (field) => !contains(context.marked, field.name))
@@ -384,3 +387,16 @@ fun _fillPhis(ops: Array<Operation>, edges: Dict<String, RValue>, context: _Cont
     (phi: PhiOperation) => (ops = push(acc.ops, filled(phi, acc.current, acc.index)), current = acc.current,
         index = acc.index + 1)
     () => (ops = push(acc.ops, op), current = acc.current, index = acc.index)).ops
+
+# Each run of constants loaded just before awaits, loaded after them instead.
+fun _constantsAfterAwaits(ops: Array<Operation>): Array<Operation>
+  fun placed(built: (ops: Array<Operation>, held: Array<Operation>),
+      op: Operation): (ops: Array<Operation>, held: Array<Operation>)
+    ret match(op)
+      (:MoveOperation(keep = *false, target = :StackVariable, source = :GlobalVariable|IntegerConstant)) =>
+          (ops = built.ops, held = push(built.held, op))
+      (:AwaitOperation) => (ops = push(built.ops, op), held = built.held)
+      () => (ops = push<Operation>(pushAll<Operation>(built.ops, built.held), op), held = Array<Operation>())
+
+  let done = fold(ops, (ops = Array<Operation>(), held = Array<Operation>()), placed)
+  ret pushAll<Operation>(done.ops, done.held)

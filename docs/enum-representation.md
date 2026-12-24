@@ -83,7 +83,7 @@ Mechanics (both compilers, kept in lockstep):
 
 Ground truth: no enum leaf in stdlib+bootstrap exceeds 64 true bytes — the
 widest pools are `Operation` at 60B (7 pointer slots + 3 byte slots + a byte tag;
-the widest inline variant, `IfTaskOperation`, is 57B) and `BeDef` — so with true
+the widest inline variant, `IfTaskOperation`, since removed, was 57B) and `BeDef` — so with true
 widths the rule fires on nothing in-tree and only on genuinely wide code.
 History, for honesty: the analysis as FIRST landed (8f25eb8) used a
 conservative estimator that charged collapsed `X|None` unions member+tag

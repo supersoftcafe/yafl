@@ -23,9 +23,8 @@ passes that introduce multi-definition or unterminated paths).
 Known exceptions:
 
   - StackVars whose name starts with `$sv_` are async-lowering scratch
-    slots (e.g. `$sv_state`, `$sv_call_id`, `$sv_async_task`). They are
-    deliberately multi-write by design — the cross-call-site machinery
-    reuses them. They're skipped for the single-definition check.
+    slots (e.g. `$sv_discard`), written by each place that needs one.
+    They're skipped for the single-definition check.
 
   - `__entrypoint__` is hand-built and bypasses the AST→IR pipeline; it
     isn't validated.

@@ -1,75 +1,83 @@
-"""Regression: the -O3 stub launch must declare its `$sv_discard` target.
+"""The stub launch (lowering/async_lower.py): a large function that may suspend
+inside a loop gets no hot path of its own. A small launcher makes its frame at
+once, saves the parameters, and runs the state machine from its entry case on
+the caller's stack.
 
-A large, looping, genuinely-async function whose result needs a synthesised
-task subtype is lowered onto the "stub launch" springboard at -O3. That
-springboard allocates the task via `task_init`, discarding the result through
-`$sv_discard` — a `keep=True` write kept only for the side effect. The launcher
-must DECLARE `$sv_discard` among its C stack vars; otherwise clang rejects the
-generated C with `use of undeclared identifier '_sv_discard'`.
-
-Found by examples/ylisp.yafl at -O3 (its `_evalArgs`/`readForm`/`main` all land
-on the stub with tuple/union results). Reproduced minimally here by forcing the
-stub threshold to zero so a small program exercises the same path.
+Large is some 256 ops, more than any other test has in one function, so the
+program is generated.
 """
+from __future__ import annotations
+
+import re
 import subprocess
-import unittest
 from pathlib import Path
 
-from tests.testutil import compile_c
-import lowering.async_lower as async_lower
+from tests.testutil import TimedTestCase as TestCase
+from tests.testutil import compile_and_run_stdlib_capture, compile_c
 
 _YAFLLIB_DIR = Path(__file__).parent.parent.parent / "yafllib"
 
-# `_spin` returns a tuple `(IO, Int)` (→ a synthesised task subtype, the path
-# that emits the `$sv_discard = task_init(...)` write), is `[tail]`-looping
-# (a back edge) and genuinely async (`writeAll` suspends). It is called from
-# two sites so it is not inlined away — exactly the shape that reaches the stub
-# launcher.
-_SRC = """\
+_STEPS = 60
+_TURNS = 5
+
+
+def _program(leaf: str) -> str:
+    """A loop whose every turn calls `leaf` _STEPS times, each on the result of
+    the one before."""
+    steps = "".join(f"  let step{number} = {leaf}(step{number - 1} * {number + 2} % 1009)\n"
+                    for number in range(1, _STEPS + 1))
+    return f"""\
 namespace Main
 import System
-import System::IO
 
-fun [tail] _spin(io: IO, n: System::Int): (io: IO, r: System::Int)
-  ret n < 1
-    ? (io, n)
-    : writeAll(io, "x") |> (io2, res) => _spin(io2, n - 1)
+fun [future] later(value: Int): Int
+  ret value + 1
 
-fun main(): System::Int
-  ret stdout()
-    |> (o) => _spin(o, 3)
-    |> (o, r1) => _spin(o, 2)
-    |> (o, r2) => (o.close(), r2)
-    |> (c, r) => r
+fun [inline(never)] atOnce(value: Int): Int
+  ret value < 0 ? later(value) : value + 1
+
+fun [tail] turns(turn: Int, step0: Int): Int
+  if turn == 0
+    ret step0
+
+{steps}  ret turns(turn - 1, step{_STEPS})
+
+fun main(): Int
+  println(String(turns({_TURNS}, 1)))
+  ret 0
 """
 
 
-class TestStubLaunchO3(unittest.TestCase):
-    def test_stub_launch_declares_sv_discard(self):
-        # Force any qualifying async function onto the stub launch so a small
-        # program exercises the path (the real threshold needs a ~256-op body).
-        saved = async_lower._STUB_THRESHOLD_OPS
-        async_lower._STUB_THRESHOLD_OPS = 0
-        try:
-            c_code = compile_c(_SRC, "stub.yafl", optimization_level=3)
-        finally:
-            async_lower._STUB_THRESHOLD_OPS = saved
+def _answer() -> int:
+    value = 1
+    for _ in range(_TURNS):
+        for number in range(1, _STEPS + 1):
+            value = value * (number + 2) % 1009 + 1
+    return value
 
-        self.assertTrue(c_code, "compilation produced no C")
-        # Guard: the test only means something if it actually reaches the
-        # stub launcher's synthesised-subtype task_init (the site of the bug).
-        self.assertIn("_sv_discard = task_init", c_code,
-                      "test no longer exercises the stub-launch task_init path")
+
+class TestStubLaunch(TestCase):
+    def test_a_large_looping_function_gets_a_stub_that_compiles_cleanly(self):
+        """The launcher declares all that it uses: it once stored to a local it
+        did not declare."""
+        c_code = compile_c(_program("later"), optimization_level=3)
+        launcher = re.search(r"^\S[^\n;]*\bMain__turns_\w{6}\([^\n;]*\)\n\{\n(.*?)^\}", c_code, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(launcher, c_code[:2000])
+        self.assertRegex(launcher.group(1), r"Main__turns_\w{6}_async\)\(_sv_state, ", launcher.group(1)[:2000])
 
         result = subprocess.run(
             ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
              "-x", "c", "-", "-O0", "-fsyntax-only", "-I", str(_YAFLLIB_DIR)],
-            input=c_code, text=True, capture_output=True, timeout=60,
-        )
-        self.assertEqual(result.returncode, 0,
-                         f"clang rejected the -O3 stub-launch C:\n{result.stderr}")
-        self.assertNotIn("_sv_discard", result.stderr)
+            input=c_code, text=True, capture_output=True, timeout=60)
+        self.assertEqual("", result.stderr)
 
+    def test_it_runs_to_the_end_on_the_callers_stack(self):
+        """`atOnce` might suspend and never does, so neither does the machine."""
+        code, printed = compile_and_run_stdlib_capture(_program("atOnce"), optimization_level=3)
+        self.assertEqual((0, f"{_answer()}\n"), (code, printed))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_it_suspends_at_every_step(self):
+        for workers in ("1", "4"):
+            code, printed = compile_and_run_stdlib_capture(_program("later"), optimization_level=3,
+                                                           env={"YAFL_THREADS": workers})
+            self.assertEqual((0, f"{_answer()}\n"), (code, printed), f"{workers} workers")

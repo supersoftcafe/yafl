@@ -16,9 +16,8 @@
 # constructor call is not a legal default, so every construction passes it
 # (usually `Dict()`); `with op(opSavedVars = …)` replaces it on any op.
 #
-# A field Python types as LValue (Move's target, IfTask's task_lhs and
-# call_id_lhs, NewObject's and Call's register, Phi's target) is an RValue
-# here: see the note at the top of Param.
+# A field Python types as LValue (Move's target, NewObject's and Call's
+# register, Phi's target) is an RValue here: see the note at the top of Param.
 namespace Bootstrap::Ir::Ops
 
 import System
@@ -35,9 +34,6 @@ enum Operation(opSavedVars: Dict<String, RValue>)
   enum JumpOperation(name: String)
   enum JumpIfOperation(label: String, condition: RValue, invert: Bool)
 
-  enum IfTaskOperation(condition: RValue, taskSource: RValue, taskLhs: RValue, callIdLhs: RValue, callId: Int,
-      target: String)
-
   # Follows a call proven sync: its result must not be a task. Aborts in a
   # debug build, compiled away in an optimised one (YAFL_ASSERT_NOT_TASK).
   enum AssertNotTaskOperation(condition: RValue)
@@ -51,8 +47,9 @@ enum Operation(opSavedVars: Dict<String, RValue>)
   # the caller already holds, parks as usual).
   enum AwaitOperation(register: RValue, source: RValue, returned: Bool)
   enum SwitchJumpOperation(condition: RValue, cases: List<SwitchCase>)
-  # pinned: born pinned.
-  enum NewObjectOperation(name: String, register: RValue, size: RValue|None, pinned: Bool)
+  # pinned: born pinned. frame: a suspended function's frame (async_lower),
+  # which the runtime allocates from the frames each worker keeps.
+  enum NewObjectOperation(name: String, register: RValue, size: RValue|None, pinned: Bool, frame: Bool = false)
 
   # deferred: its await is deferred (defer_awaits): the register holds the
   # result in its task-carrying shape and an AwaitOperation realises it later.
@@ -94,9 +91,6 @@ fun opRenameVars(op: Operation, renames: Dict<String, String>): Operation
     (move: MoveOperation) => with move(target = renamed(move.target), source = renamed(move.source))
     (jump: JumpOperation) => with jump(name = label(jump.name))
     (jumpIf: JumpIfOperation) => with jumpIf(label = label(jumpIf.label), condition = renamed(jumpIf.condition))
-    (ifTask: IfTaskOperation) => with ifTask(condition = renamed(ifTask.condition),
-        taskSource = renamed(ifTask.taskSource), taskLhs = renamed(ifTask.taskLhs),
-        callIdLhs = renamed(ifTask.callIdLhs), target = label(ifTask.target))
     (check: AssertNotTaskOperation) => with check(condition = renamed(check.condition))
     (awaited: AwaitOperation) => with awaited(register = renamed(awaited.register), source = renamed(awaited.source))
     (switchJump: SwitchJumpOperation) => with switchJump(condition = renamed(switchJump.condition),
@@ -127,9 +121,6 @@ fun opReplaceParams(op: Operation, replacer: (:RValue): RValue): Operation
   ret match(op)
     (move: MoveOperation) => with move(target = replaced(move.target), source = replaced(move.source))
     (jumpIf: JumpIfOperation) => with jumpIf(condition = replaced(jumpIf.condition))
-    (ifTask: IfTaskOperation) => with ifTask(condition = replaced(ifTask.condition),
-        taskSource = replaced(ifTask.taskSource), taskLhs = replaced(ifTask.taskLhs),
-        callIdLhs = replaced(ifTask.callIdLhs))
     (check: AssertNotTaskOperation) => with check(condition = replaced(check.condition))
     (awaited: AwaitOperation) => with awaited(register = replaced(awaited.register), source = replaced(awaited.source))
     (switchJump: SwitchJumpOperation) => with switchJump(condition = replaced(switchJump.condition))
@@ -153,18 +144,6 @@ fun opToC(op: Operation, cache: TypeCache): (text: String, cache: TypeCache)
     let paramC = toC(param, cache)
     ret (text = before + paramC.text + after, cache = paramC.cache)
 
-  fun ifTask(taskTest: IfTaskOperation): (text: String, cache: TypeCache)
-    let condition = toC(taskTest.condition, cache)
-    let destination = toC(taskTest.taskLhs, condition.cache)
-    let source = toC(taskTest.taskSource, destination.cache)
-    let callId = toC(taskTest.callIdLhs, source.cache)
-    let destinationType = declare(getType(taskTest.taskLhs), callId.cache)
-    ret (text = $"    if (UNLIKELY({condition.text})) \{\n"
-        + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
-        + $"        {callId.text} = ((int32_t){taskTest.callId});\n"
-        + $"        goto {mangleName(taskTest.target)};\n"
-        + "    }\n", cache = destinationType.cache)
-
   # Default aborts: index 0 must never reach this dispatch (heap memory is
   # zero-initialised, so 0 would be uninitialised state). Every valid resume
   # point has a case; anything else is a compiler bug to fail fast on.
@@ -178,7 +157,8 @@ fun opToC(op: Operation, cache: TypeCache): (text: String, cache: TypeCache)
     ret match(created.size)
       (size: RValue) => toC(size, cache)
           |> (sizeC) => toCStore(created.register, sizeC.cache,
-              $"array_create(obj_{mangleName(created.name)}, {sizeC.text}, {pinned})")
+              created.frame ? $"frame_new(obj_{mangleName(created.name)}, {sizeC.text})"
+                  : $"array_create(obj_{mangleName(created.name)}, {sizeC.text}, {pinned})")
       () => toCStore(created.register, cache, $"object_new(obj_{mangleName(created.name)}, {pinned})")
 
   ret match(op)
@@ -187,7 +167,6 @@ fun opToC(op: Operation, cache: TypeCache): (text: String, cache: TypeCache)
     (jump: JumpOperation) => (text = $"    goto {mangleName(jump.name)};\n", cache = cache)
     (jumpIf: JumpIfOperation) => around(jumpIf.condition, jumpIf.invert ? "    if (!(" : "    if (",
         $"{jumpIf.invert ? ")" : ""}) goto {mangleName(jumpIf.label)};\n")
-    (taskTest: IfTaskOperation) => ifTask(taskTest)
     (check: AssertNotTaskOperation) => around(check.condition, "    YAFL_ASSERT_NOT_TASK(", ");\n")
     # Unreachable: async_lower replaces every Await.
     (:AwaitOperation) => (text = "", cache = cache)
@@ -292,7 +271,6 @@ fun opGetLiveVars(op: Operation): (reads: List<RValue>, writes: List<RValue>)
   ret match(op)
     (move: MoveOperation) => writing(getLiveVars(move.source), move.target)
     (jumpIf: JumpIfOperation) => reading(getLiveVars(jumpIf.condition))
-    (ifTask: IfTaskOperation) => reading(unionLiveVars(getLiveVars(ifTask.condition), getLiveVars(ifTask.taskSource)))
     (check: AssertNotTaskOperation) => reading(getLiveVars(check.condition))
     (awaited: AwaitOperation) => (reads = listOf(awaited.source), writes = listOf(awaited.register))
     (switchJump: SwitchJumpOperation) => reading(getLiveVars(switchJump.condition))
@@ -324,10 +302,6 @@ fun allParams(op: Operation): List<RValue>
   ret match(op)
     (move: MoveOperation) => concat(written(move.target), read(move.source))
     (jumpIf: JumpIfOperation) => read(jumpIf.condition)
-    (ifTask: IfTaskOperation) => read(ifTask.condition)
-        |> (condition) => concat(condition, read(ifTask.taskSource))
-        |> (sources) => concat(sources, written(ifTask.taskLhs))
-        |> (lhs) => concat(lhs, written(ifTask.callIdLhs))
     (check: AssertNotTaskOperation) => read(check.condition)
     (awaited: AwaitOperation) => concat(written(awaited.register), read(awaited.source))
     (switchJump: SwitchJumpOperation) => read(switchJump.condition)
@@ -349,7 +323,7 @@ fun fallsThrough(op: Operation): Bool
     (:JumpOperation|SwitchJumpOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => false
     # A musttail call is emitted as `return f(...)`: the frame is replaced.
     (call: CallOperation) => !call.musttail
-    (:LabelOperation|MoveOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation|AwaitOperation|NewObjectOperation|ProfileEnterOperation|ProfileLeaveOperation|PhiOperation) =>
+    (:LabelOperation|MoveOperation|JumpIfOperation|AssertNotTaskOperation|AwaitOperation|NewObjectOperation|ProfileEnterOperation|ProfileLeaveOperation|PhiOperation) =>
         true
 
 # The labels this op can transfer control to, besides falling through.
@@ -357,7 +331,6 @@ fun branchTargets(op: Operation): List<String>
   ret match(op)
     (jump: JumpOperation) => listOf(jump.name)
     (jumpIf: JumpIfOperation) => listOf(jumpIf.label)
-    (ifTask: IfTaskOperation) => listOf(ifTask.target)
     (switchJump: SwitchJumpOperation) => map(switchJump.cases, (switchCase) => switchCase.label)
     (:LabelOperation|MoveOperation|AssertNotTaskOperation|AwaitOperation|NewObjectOperation|CallOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) =>
         List()
@@ -367,7 +340,6 @@ fun branchTargets(op: Operation): List<String>
 fun targets(op: Operation): List<RValue>
   ret match(op)
     (move: MoveOperation) => listOf(move.target)
-    (ifTask: IfTaskOperation) => listOf(ifTask.taskLhs, ifTask.callIdLhs)
     (awaited: AwaitOperation) => listOf(awaited.register)
     (newObject: NewObjectOperation) => listOf(newObject.register)
     (call: CallOperation) => listOfSome(call.register)

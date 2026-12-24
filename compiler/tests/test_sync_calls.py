@@ -1,5 +1,5 @@
 """Per-call-site sync: a call whose function value is provably sync is a
-plain call — no basic-block split, no resume case, no IfTask.
+plain call — no basic-block split, no resume case, no test of its result.
 
 Sync-ness is a flag on the function-value type (`FunctionPointer.sync`) that
 follows values through Moves, merges (AND) at Phi, flows from arguments into
@@ -23,7 +23,7 @@ import lowering.async_lower
 from codegen.application_files import ApplicationFile, program_application
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Call, IfTask
+from codegen.ops import Call, JumpIf
 from tests.testutil import TimedTestCase as TestCase
 
 
@@ -151,7 +151,7 @@ def _fn(name: str) -> Function:
 
 
 def _task_checks(fn: Function) -> int:
-    return sum(isinstance(op, IfTask) for op in fn.ops)
+    return sum(isinstance(op, JumpIf) and op.label.startswith("$wait$") for op in fn.ops)
 
 
 class TestSyncInference(TestCase):
@@ -189,7 +189,7 @@ class TestSyncInference(TestCase):
 class TestSyncCallSites(TestCase):
     def test_sync_callee_gets_no_task_check(self):
         # `mixed` suspends once (suspendy) and calls the sync `helper`
-        # twice: only the suspendy call keeps its IfTask.
+        # twice: only the suspendy call's result is tested.
         mixed = _fn("mixed")
         self.assertFalse(mixed.sync)
         self.assertEqual(1, _task_checks(mixed))

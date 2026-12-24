@@ -1,13 +1,16 @@
 # bootstrap/async_lower.yafl — task lowering, ported from
-# lowering/async_lower.py (1,827 lines; read in full — the ledger carries the
-# per-mechanism map). Each function with non-tail calls becomes: a HOT PATH
-# (original name; UNLIKELY(IS_TASK) after every non-tail call; one shared
-# $asynccommon cold tail that saves live locals to a heap state object,
-# creates the task, registers fn$async and returns the tagged task) and, for
-# non-sync functions, a STATE MACHINE fn$async($state, $completed_task)
-# dispatching on $state->idx — running on ordinary C locals, touching state
-# fields only at the two suspension boundaries. Oversized looping bodies take
-# the STUB launch instead of a duplicated hot path.
+# lowering/async_lower.py. Each function with may-suspend calls becomes: a HOT
+# PATH (original name), where wanting the result of such a call is one test, is
+# it a task?; for each such place a WAY OUT, fn$suspend$N, which the hot path
+# ends by calling when the task is still running: it saves the live locals to a
+# FRAME, a heap object that is also the task the caller awaits, suspends that on
+# the running task with fn$async as the way back in, and returns it tagged; and,
+# for non-sync functions, a STATE MACHINE fn$async($state, $completed_task)
+# dispatching on $state->idx — running on ordinary C locals, touching the frame
+# only at the two suspension boundaries, and ending with a jump to the
+# runtime's task_finish, which goes on with whoever awaits the frame. How the
+# runtime links and resumes frames is told in yafllib/yafl.h. Oversized looping
+# bodies take the STUB launch instead of a duplicated hot path.
 namespace Bootstrap::Lower::Ir::AsyncLower
 
 import System
@@ -32,15 +35,9 @@ import Bootstrap::StdlibCandidates
 # The state machine's standard parameters.
 let _stateParam: RValue = StackVariable(DataPointerType(false), "$state")
 let _completedParam = StackVariable(DataPointerType(false), "$completed_task")
-# Hot-path scratch variables, reused at every call site of one function: the
-# hot path has a single shared $asynccommon block, so one set is enough.
+
 let _scratchState = StackVariable(DataPointerType(false), "$sv_state")
-let _scratchTask: RValue = StackVariable(DataPointerType(false), "$sv_task")
 let _scratchDiscard: RValue = StackVariable(DataPointerType(false), "$sv_discard")
-# The call-site index for $asynccommon.
-let _scratchCallId = StackVariable(IntType(32), "$sv_call_id")
-# The TASK_UNTAG'd task pointer for $asynccommon.
-let _scratchAsyncTask = StackVariable(DataPointerType(false), "$sv_async_task")
 
 
 # ══ return conversion ═══════════════════════════════════════════════════════
@@ -48,31 +45,37 @@ let _scratchAsyncTask = StackVariable(DataPointerType(false), "$sv_async_task")
 # branch threading, or a source-level early return), so both emitters convert
 # every one.
 
-# State machine: the first `count` of `ops`, appended onto `acc`, with each
-# Return storing its value into my task's subtype result field, then
-# task_complete and ReturnVoid; each ReturnVoid just the last two. `count`
-# leaves out a block's splitter, which the caller emits itself (Python's
-# bb.ops[:-1]).
-fun _convertReturnsForStateMachine(acc: Array<Operation>, ops: Array<Operation>, count: Int, myTaskField: RValue,
-    result: CType, subtype: String|None): Array<Operation>
-  let completion = arrayOf<Operation>(MoveOperation(Dict(), _scratchDiscard,
-      RuntimeInvoke("task_complete", NewStruct(listOf(NamedValue("self", myTaskField))), DataPointerType(false)), true),
-      ReturnVoidOperation(Dict()))
+# The runtime's `task_finish` has a state machine's own signature, so ending with
+# a tail call to it, and its going on with a tail call to the state machine that
+# awaits this one, uses no stack however long the chain.
+let _finishName = "task_finish"
+let _finish: Operation = CallOperation(Dict(), GlobalFunction(_finishName, None, false, _finishName, true, false),
+    NewStruct(listOf(NamedValue("self", _stateParam))), None, true, true, None)
 
+let _finishFunction = Function(_finishName,
+    StructType(listOf(StructMember("this", DataPointerType(false)), StructMember("self", DataPointerType(false)))),
+    VoidType(), StructType(List()), Array<Operation>(), _finishName, _finishName, false, false, false, InlineAuto())
+
+# State machine: the first `count` of `ops`, appended onto `acc`, with each
+# Return storing its value into the frame's result field, which is where its
+# task class has it, and then the jump to task_finish; each ReturnVoid just the
+# jump. `count` leaves out a block's splitter, which the caller emits itself
+# (Python's bb.ops[:-1]).
+fun _convertReturnsForStateMachine(acc: Array<Operation>, ops: Array<Operation>, count: Int, result: CType,
+    subtype: String|None): Array<Operation>
   # A non-void Return of a function with a task subtype stores its value first.
   fun stored(done: Array<Operation>, returned: ReturnOperation): Array<Operation>
     ret match(subtype)
       (name: String) if !(result is VoidType) => push<Operation>(done,
-          MoveOperation(Dict(), ObjectField(result, myTaskField, name, "result", None, false, false), returned.value,
+          MoveOperation(Dict(), ObjectField(result, _stateParam, name, "result", None, false, false), returned.value,
               false))
       () => done
 
   fun converted(done: Array<Operation>, op: Operation): Array<Operation>
     ret match(op)
-      (returned: ReturnOperation) => pushAll<Operation>(stored(done, returned), completion)
-      (:ReturnVoidOperation) => pushAll<Operation>(done, completion)
-      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => push(done,
-          op)
+      (returned: ReturnOperation) => push<Operation>(stored(done, returned), _finish)
+      (:ReturnVoidOperation) => push<Operation>(done, _finish)
+      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|AssertNotTaskOperation) => push(done, op)
       (:SwitchJumpOperation|NewObjectOperation|CallOperation|AwaitOperation|AbortOperation) => push(done, op)
       (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => push(done, op)
 
@@ -108,7 +111,7 @@ fun _hotReturn(op: Operation, wrapped: CType): Operation
   ret match(op)
     (returned: ReturnOperation) => with returned(value = wrapValue(returned.value, wrapped))
     (call: CallOperation(musttail = *true)) => with call(resultType = wrapped)
-    (:CallOperation|LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation) => op
+    (:CallOperation|LabelOperation|MoveOperation|JumpOperation|JumpIfOperation) => op
     (:AssertNotTaskOperation|SwitchJumpOperation|NewObjectOperation|AwaitOperation|ReturnVoidOperation) => op
     (:AbortOperation|PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => op
 
@@ -120,27 +123,78 @@ fun _hotReturn(op: Operation, wrapped: CType): Operation
 fun _runtimeDiscard(name: String, arguments: List<NamedValue>): Operation
   ret MoveOperation(Dict(), _scratchDiscard, RuntimeInvoke(name, NewStruct(arguments), DataPointerType(false)), true)
 
-# The task this function will fulfil: None → the base task_t by task_create;
-# a runtime subtype (task_obj, task_str) → its `<name>_create`; any other →
-# NewObject + task_init.
-fun _emitTaskAlloc(task: RValue, subtype: String|None): Array<Operation>
-  fun created(name: String): Array<Operation>
-    ret arrayOf<Operation>(MoveOperation(Dict(), task,
-        RuntimeInvoke(name, NewStruct(listOf(NamedValue("self", NullPointer()))), DataPointerType(false)), false))
+# The frame's locals are saved: note in it where the function is, and suspend it
+# until `task` completes. The number is never 0, a frame not yet used.
+fun _suspend(frame: RValue, stateName: String, site: Int, task: RValue, function: String): Array<Operation>
+  let callback = GlobalFunction($"{function}$async", frame, false, None, false, false)
+  ret arrayOf<Operation>(MoveOperation(Dict(), ObjectField(IntType(32), frame, stateName, "idx", None, false, false),
+      IntegerConstant(site + 1, 32), false),
+      _runtimeDiscard("task_suspend", listOf(NamedValue("task", task), NamedValue("cb", callback))))
 
-  ret match(subtype)
-    (name: String) if contains(runtimeTaskSubtypes, name) => created($"{name}_create")
-    (name: String) => arrayOf<Operation>(NewObjectOperation(Dict(), name, task, None, false),
-        _runtimeDiscard("task_init", listOf(NamedValue("task", task))))
-    () => created("task_create")
+# The result of `task` has been read for the last time: its frame can be used
+# again.
+fun _release(task: RValue): Operation
+  ret _runtimeDiscard("task_release", listOf(NamedValue("task", task)))
 
-# State-machine cold-block tail: write idx, register fn$async on the
-# in-flight task (already a clean task_t pointer), return.
-fun _emitSuspendToAsync(indexField: RValue, index: Int, untaggedTask: RValue, function: String): Array<Operation>
-  let callback = GlobalFunction($"{function}$async", _stateParam, false, None, false, false)
-  ret arrayOf<Operation>(MoveOperation(Dict(), indexField, IntegerConstant(index, 32), false),
-      _runtimeDiscard("task_on_complete", listOf(NamedValue("task", untaggedTask), NamedValue("cb", callback))),
-      ReturnVoidOperation(Dict()))
+# Each local's parent among those that whole-value copies connect it to; two
+# whose roots (_copyRoot) differ never hold the same pending result.
+fun _copies(blocks: List<_BasicBlock>): Dict<String, String>
+  fun joined(parents: Dict<String, String>, op: Operation): Dict<String, String>
+    ret match(op)
+      (:MoveOperation(target = target: StackVariable, source = source: StackVariable)) => put(parents,
+          _copyRoot(parents, target.name), _copyRoot(parents, source.name))
+      () => parents
+
+  ret fold(blocks, Dict<String, String>(), (parents, block) => fold(block.ops, parents, joined))
+
+fun [tail] _copyRoot(parents: Dict<String, String>, name: String): String
+  let parent = get(parents, name) ?? name
+  ret parent == name ? name : _copyRoot(parents, parent)
+
+# Neither the pending value `awaited` takes nor a copy of it is live after.
+fun _awaitedForTheLastTime(awaited: AwaitOperation, live: Dict<String, RValue>, copies: Dict<String, String>): Bool
+  ret match(awaited.source)
+    (source: StackVariable) => all(values(live),
+        (variable) => _copyRoot(copies, stackVarName(variable)) != _copyRoot(copies, source.name))
+    () => false
+
+# The blocks with an announcement after every deferred call that other work
+# follows before its await: the runtime starts what a chain of suspended calls
+# awaits only once the whole chain has suspended, and that must not wait for
+# the work (yafl.h, ANNOUNCING). Reading other pending results is not work:
+# each either suspends or costs nothing.
+fun _announced(blocks: List<_BasicBlock>): List<_BasicBlock>
+  let flat = fold(blocks, Array<Operation>(),
+      (ops: Array<Operation>, block: _BasicBlock) => pushAll<Operation>(ops, block.ops))
+  let labels = labelIndex(flat)
+
+  # From `index` on, with the pending result under any of `names`.
+  fun [tail] worksFirst(index: Int, names: Set<String>, followed: Set<String>): Bool
+    if index >= size(flat)
+      ret true
+    ret match(flat[index])
+      (:MoveOperation(target = target: StackVariable, source = source: StackVariable)) if contains(names,
+          source.name) => worksFirst(index + 1, add(names, target.name), followed)
+      (:MoveOperation|LabelOperation) => worksFirst(index + 1, names, followed)
+      (:AwaitOperation(source = source: StackVariable)) if contains(names, source.name) => false
+      (:AwaitOperation) => worksFirst(index + 1, names, followed)
+      (jump: JumpOperation) if !contains(followed, jump.name) => worksFirst(get(labels, jump.name) ?? size(flat), names,
+          add(followed, jump.name))
+      (:ReturnOperation|ReturnVoidOperation) => false
+      () => true
+
+  fun marked(built: (ops: Array<Operation>, index: Int), op: Operation): (ops: Array<Operation>, index: Int)
+    let kept = push<Operation>(built.ops, op)
+    ret match(op)
+      (:CallOperation(deferred = *true, register = register: StackVariable)) if worksFirst(built.index + 1,
+          setOf(register.name), Set()) => (ops = push<Operation>(kept,
+              _runtimeDiscard("TASK_ANNOUNCE", listOf(NamedValue("is_task", isTaskParam(register, register.type))))),
+              index = built.index + 1)
+      () => (ops = kept, index = built.index + 1)
+
+  ret fold(blocks, (blocks = List<_BasicBlock>(), index = 0),
+      (built, block) => fold(block.ops, (ops = Array<Operation>(), index = built.index), marked)
+          |> (done) => (blocks = append(built.blocks, with block(ops = done.ops)), index = done.index)).blocks
 
 
 # ══ tail-call detection ═════════════════════════════════════════════════════
@@ -307,7 +361,7 @@ fun _isSplitter(op: Operation): Bool
   ret match(op)
     (call: CallOperation) => maySuspend(call)
     (:AwaitOperation) => true
-    (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => false
+    (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|AssertNotTaskOperation) => false
     (:SwitchJumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => false
     (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => false
 
@@ -367,9 +421,8 @@ class [final] _FrameLayout(pointerSlots: Dict<String, Int>, inlineSlots: Dict<St
 # it was first seen at and takes the type it was last seen with.
 class [final] _FrameFields(types: Dict<String, CType>, order: Dict<String, Int>)
 
-# Every frame-resident local — the saved live vars, sorted by name so the
-# order is reproducible, and the park result registers — over every block
-# but the last.
+# Every local that some suspension saves: the live vars, sorted by name so the
+# order is reproducible, over every block but the last.
 fun _frameFieldTypes(blocks: List<_BasicBlock>): List<StructMember>
   fun assigned(acc: _FrameFields, variable: RValue): _FrameFields
     ret match(variable)
@@ -377,13 +430,8 @@ fun _frameFieldTypes(blocks: List<_BasicBlock>): List<StructMember>
           order = contains(acc.order, local.name) ? acc.order : put(acc.order, local.name, size(acc.order)))
       () => acc
 
-  fun collected(acc: _FrameFields, block: _BasicBlock): _FrameFields
-    let live = fold(sortedStackVars(block.live), acc, assigned)
-    ret match(block.result)
-      (result: RValue) => assigned(live, result)
-      () => live
-
-  let fields = fold(_nonTerminal(blocks), _FrameFields(Dict(), Dict()), collected)
+  let fields = fold(_nonTerminal(blocks), _FrameFields(Dict(), Dict()),
+      (acc, block) => fold(sortedStackVars(block.live), acc, assigned))
   ret keys(fields.types)
       |> (names) => sortBy(names, (left, right) => (get(fields.order, left) ?? 0) < (get(fields.order, right) ?? 0))
       |> (names) => map(names, (name) => StructMember(name, get(fields.types, name) ?? VoidType()))
@@ -592,7 +640,7 @@ fun _rebuilt(structType: CType, state: RValue, stateName: String, index: Int): (
 
 
 # ══ sync calls: Python's __expand_sync_call and __expand_sync_calls ═════════
-# A call proven sync is a plain call: no block split, no IfTask. It keeps the
+# A call proven sync is a plain call: no block split, no test. It keeps the
 # uniform task-carrying return ABI — its callee may also be reached from a
 # may-suspend site — so a primitive result is received in its wrapped shape
 # and unwrapped, and every result passes a debug-build AssertNotTaskOperation.
@@ -657,24 +705,60 @@ fun _expandSyncCalls(function: Function): Function
 # is a test. A returned AwaitOperation is for a Return of the whole value: the hot path
 # hands the pending value to the caller as it stands.
 
-# The task an AwaitOperation's pending value holds, untagged, or NULL.
-fun _awaitTask(awaited: AwaitOperation): RValue
-  ret pendingTaskOf(awaited.source, getType(awaited.source))
+# Where a function may suspend: after a call, or at the await of an earlier
+# one. pending is the result as the callee returned it, a value or a task;
+# result takes the value, unless nobody reads it; and last, nothing awaits the
+# task after this. number counts from 0.
+class [final] _Site(number: Int, pending: RValue, pendingType: CType, result: RValue|None, resultType: CType,
+    last: Bool)
 
-fun _taskRunning(awaited: AwaitOperation): RValue
-  ret RuntimeInvoke("TASK_RUNNING", NewStruct(listOf(NamedValue("task", _awaitTask(awaited)))), IntType(32))
+# The site that ends `block`; None after a call that returns nothing, which is
+# never a task.
+fun _siteOf(number: Int, block: _BasicBlock, copies: Dict<String, String>): _Site|None
+  fun called(result: RValue|None, resultType: CType): _Site
+    let pendingType = wrapReturnType(resultType)
+    ret _Site(number, StackVariable(pendingType, $"$wrap${number}"), pendingType, result, resultType, true)
 
-# An AwaitOperation that did not park: the value from the completed task when there
-# was one, else as the call returned it.
-fun _awaitValue(awaited: AwaitOperation, label: String): Array<Operation>
-  let resultType = getType(awaited.register)
-  ret arrayOf<Operation>(JumpIfOperation(Dict(), $"{label}$done", _awaitTask(awaited), false),
-      MoveOperation(Dict(), awaited.register, unwrapValue(awaited.source, resultType), false),
-      JumpOperation(Dict(), $"{label}$end"))
-      |> (ops) => pushAll<Operation>(ops,
-          arrayOf<Operation>(LabelOperation(Dict(), $"{label}$done"),
-              MoveOperation(Dict(), awaited.register, _extractFromTask(_awaitTask(awaited), resultType), false),
-              LabelOperation(Dict(), $"{label}$end")))
+  ret match(lastOf(block.ops))
+    (awaited: AwaitOperation) => _Site(number, awaited.source, getType(awaited.source), awaited.register,
+        getType(awaited.register), _awaitedForTheLastTime(awaited, block.live, copies))
+    (:CallOperation(register = register: RValue)) => called(register, getType(register))
+    (:CallOperation(resultType = resultType: CType)) => called(None, resultType)
+    () => None
+
+# The local that receives the result of the call that ends `block`, at `site`;
+# an await's pending value has its own already.
+fun _siteLocal(block: _BasicBlock, site: _Site): List<StructMember>
+  ret match(lastOf(block.ops))
+    (:CallOperation) => listOf(StructMember(stackVarName(site.pending), site.pendingType))
+    () => List()
+
+# In line, a test and the value as returned. Out of the way, for a task: its
+# value if it has completed, else `park`. Both go on at $resume$N, as does a
+# suspended function when it comes back.
+fun _takeResult(site: _Site, park: Array<Operation>): (inline: Array<Operation>, aside: Array<Operation>)
+  let task = pendingTaskOf(site.pending, site.pendingType)
+  let wait = $"$wait${site.number}"
+  let parked = $"$park${site.number}"
+  let resume = $"$resume${site.number}"
+  let test = JumpIfOperation(Dict(), wait,
+      RuntimeInvoke("UNLIKELY", NewStruct(listOf(NamedValue("x", isTaskParam(site.pending, site.pendingType)))),
+          IntType(32)), false)
+  let running = JumpIfOperation(Dict(), parked,
+      RuntimeInvoke("TASK_RUNNING", NewStruct(listOf(NamedValue("task", task))), IntType(32)), false)
+  let returned = match(site.result)
+    (result: RValue) => arrayOf<Operation>(test,
+        MoveOperation(Dict(), result, unwrapValue(site.pending, site.resultType), false))
+    () => arrayOf<Operation>(test)
+  let completed = match(site.result)
+    (result: RValue) => arrayOf<Operation>(LabelOperation(Dict(), wait), running,
+        MoveOperation(Dict(), result, _extractFromTask(task, site.resultType), false))
+    () => arrayOf<Operation>(LabelOperation(Dict(), wait), running)
+  ret (inline = push<Operation>(returned, LabelOperation(Dict(), resume)),
+      aside = (site.last ? push<Operation>(completed, _release(task)) : completed)
+          |> (ops) => push<Operation>(ops, JumpOperation(Dict(), resume))
+          |> (ops) => push<Operation>(ops, LabelOperation(Dict(), parked))
+          |> (ops) => pushAll<Operation>(ops, park))
 
 # When a function's only suspension points are returned OpAwaits it never
 # parks: each such AwaitOperation, with the projection and Return that follow it,
@@ -708,8 +792,8 @@ fun _returnUnparked(function: Function): Function
 class [final] _Unrolling(ops: Array<Operation>, variables: List<StructMember>, counter: Int)
 
 # Each musttail Call back into Call(register = tmp) + Return(tmp), or Call +
-# ReturnVoid, so the state machine's terminal-Return handling drives
-# task_complete: after a resume, control re-enters by the dispatch and there
+# ReturnVoid, so the state machine's terminal-Return handling finishes the
+# frame: after a resume, control re-enters by the dispatch and there
 # is no tail position in C. The hot path keeps the musttail. A sync musttail
 # is expanded in place (_expandSyncCall) and never splits a block, so no
 # block result declares its temp: the unroll declares it, and any wrap local.
@@ -755,189 +839,120 @@ fun _zeroVal(fieldType: CType): RValue
     (integer: IntType) => IntegerConstant(0, integer.precision)
     () => ZeroOf(fieldType)
 
-# Everything a function keeps across its suspensions: the header pointers
-# (type, my_task), the pointer-bearing inline slots, idx and $ptr_count, the
-# non-pointer slots, and the GC-scanned trailing array of strict object_t*
-# locals, LAST because it is a flexible array. Pointer-bearing slots come
-# before the non-pointer ones, so their object_pointer_locations bits stay
-# low however many primitive slots follow.
+# Everything a function keeps across its suspensions, and the task that its
+# caller awaits: the class extends the task class of the function's result. The
+# task's own fields and the result, the pointer-bearing inline slots, idx and
+# $ptr_count, the non-pointer slots, and the GC-scanned trailing array of
+# strict object_t* locals, LAST because it is a flexible array. Pointer-bearing
+# slots come before the non-pointer ones, so their object_pointer_locations
+# bits stay low however many primitive slots follow.
 fun _createStateObject(function: Function, stateName: String, layout: _FrameLayout): Object
-  let fields = listOf(StructMember("type", DataPointerType(false)), StructMember("my_task", DataPointerType(false)))
-      |> (header) => concat(header, filter(layout.slotFields, (field) => hasPointers(field.type)))
+  let subtype = taskSubtypeName(function.result)
+  let task = match(subtype)
+    (:String) => append(taskFields, StructMember("result", function.result))
+    () => taskFields
+  let fields = concat(task, filter(layout.slotFields, (field) => hasPointers(field.type)))
       |> (pointers) => concat(pointers,
           listOf(StructMember("idx", IntType(32)), StructMember("$ptr_count", IntType(32))))
       |> (counted) => concat(counted, filter(layout.slotFields, (field) => !hasPointers(field.type)))
       |> (inline) => append(inline, StructMember("array", ArrayType(DataPointerType(false), 0)))
   # Mutable: idx and the live vars are rewritten at every suspension.
-  ret Object(stateName, List(), List(), ImmediateStructType(fields), "$ptr_count", function.comment, false, true, 0)
+  ret Object(stateName, append(listOfSome(subtype), "task"), List(), ImmediateStructType(fields), "$ptr_count",
+      function.comment, false, true, 0)
 
 
 # ══ hot-path function ═══════════════════════════════════════════════════════
-# The original signature, a primitive result wrapped. After each park comes
-# an UNLIKELY(IS_TASK) guard whose cold block writes only $sv_call_id and
-# $sv_async_task, then jumps to the shared $asynccommon: state allocation,
-# live-var saves, task creation and callback registration happen once there.
+# The original signature, a primitive result wrapped. Where it may suspend,
+# _takeResult; and to suspend, a tail call to the site's _createSuspendFunc,
+# which has nothing of the function's own to preserve.
 
 # The last block, which ends in the function's own terminator.
 fun _terminalBlock(blocks: List<_BasicBlock>): _BasicBlock
   ret head(takeLastOne(blocks))
       ?? _BasicBlock("", Array<Operation>(), Dict(), None) # unreachable: there is always a block
 
-# The hot path being built: its ops, and the $wrap$<i> locals that receive a
-# call's result in its wrapped shape.
-class [final] _HotPath(ops: Array<Operation>, wrapFields: List<StructMember>)
+# The hot path being built: its ops, those out of the way after them, and the
+# locals it adds.
+class [final] _HotPath(ops: Array<Operation>, aside: Array<Operation>, locals: List<StructMember>)
 
-# Every local that ends up in the state object, each once, in Python's order:
-# per block, the live set sorted by name, then the result register. GC
-# safety: the prologue zero-inits each that is not a parameter, because a
-# cold block at site N may fire before a local live only at later sites is
-# assigned. The caller initialised the parameters.
-fun _allStateVars(blocks: List<_BasicBlock>): List<RValue>
-  fun noted(acc: (variables: List<RValue>, seen: Set<String>),
-      variable: RValue): (variables: List<RValue>, seen: Set<String>)
-    let name = stackVarName(variable)
-    ret contains(acc.seen, name) ? acc : (variables = append(acc.variables, variable), seen = add(acc.seen, name))
+fun _suspendName(function: Function, site: Int): String
+  ret $"{function.name}$suspend${site + 1}"
 
-  fun blockNoted(acc: (variables: List<RValue>, seen: Set<String>),
-      block: _BasicBlock): (variables: List<RValue>, seen: Set<String>)
-    let live = fold(sortedStackVars(block.live), acc, noted)
-    ret match(block.result)
-      (result: StackVariable) => noted(live, result)
-      () => live
-
-  ret fold(_nonTerminal(blocks), (variables = List<RValue>(), seen = Set<String>()), blockNoted).variables
-
-fun _createHotPathFunc(function: Function, stateName: String, subtype: String|None, blocks: List<_BasicBlock>,
-    layout: _FrameLayout): Function
+fun _createHotPathFunc(function: Function, blocks: List<_BasicBlock>): Function
   let result = function.result
   let wrappedResult = wrapReturnType(result)
-  let nonTerminal = _nonTerminal(blocks)
-  let parameters = Set(map(structFieldsOrEmpty(function.parameters), (field) => field.name))
-  let prologue = fold(_allStateVars(blocks), Array<Operation>(),
-      (ops: Array<Operation>, variable: RValue) => contains(parameters, stackVarName(variable)) ? ops
-          : push<Operation>(ops, MoveOperation(Dict(), variable, _zeroVal(getType(variable)), false)))
+  # A sync function never holds a pending result.
+  let announced = function.sync ? blocks : _announced(blocks)
+  let copies = _copies(blocks)
 
-  # The IS_TASK guard after site `index`; call ids are 1-based, because a
-  # zero-filled state means uninitialised and must never reach the dispatch.
-  fun ifTask(value: RValue, wrapped: CType, index: Int): Operation
-    ret IfTaskOperation(Dict(), isTaskParam(value, wrapped), taskPtrFrom(value, wrapped), _scratchAsyncTask,
-        _scratchCallId, index + 1, "$asynccommon")
+  # A sync function has been proven not to suspend, so for one to get here means
+  # that a downstream call broke that contract: better to crash than corrupt
+  # state.
+  fun park(site: _Site, block: _BasicBlock): Array<Operation>
+    if function.sync
+      ret arrayOf<Operation>(AbortOperation(Dict(), "sync function met a running task"))
+    let live = map(sortedStackVars(block.live), (variable) => NamedValue(stackVarName(variable), variable))
+    let out = GlobalFunction(_suspendName(function, site.number), pendingTaskOf(site.pending, site.pendingType), false,
+        None, false, false)
+    ret arrayOf<Operation>(CallOperation(Dict(), out, NewStruct(live), None, true, false, wrappedResult))
 
-  # The deferred call ran earlier: park on its task if it is still running,
-  # else take the value, from the task or as returned. Returned whole, the
-  # caller takes the pending value as it stands.
-  fun awaitSite(acc: _HotPath, block: _BasicBlock, awaited: AwaitOperation, index: Int): _HotPath
-    let body = _hotBlockOps(acc.ops, block, false, result)
-    if awaited.returned
-      ret with acc(ops = push<Operation>(body, ReturnOperation(Dict(), awaited.source)))
-    let ops = body
-        |> (built) => push<Operation>(built,
-            IfTaskOperation(Dict(), _taskRunning(awaited), _awaitTask(awaited), _scratchAsyncTask, _scratchCallId,
-                index + 1, "$asynccommon"))
-        |> (built) => pushAll<Operation>(built, _awaitValue(awaited, $"$await${index}"))
-    ret with acc(ops = ops)
-
-  # A result in a pass-through shape is checked where it lands; a primitive
-  # one is received in $wrap$<index>, checked, and unwrapped on the sync path.
-  # Python tests `wrapped is not result_type`: the wrap returns its input for
-  # pass-through shapes, so structural inequality is the faithful port.
-  fun valuedSite(acc: _HotPath, block: _BasicBlock, call: CallOperation, register: RValue, index: Int): _HotPath
-    let resultType = getType(register)
-    let wrapped = wrapReturnType(resultType)
-    if eqCgType(wrapped, resultType)
-      ret with acc(ops = push<Operation>(_hotBlockOps(acc.ops, block, true, result), ifTask(register, wrapped, index)))
-    let receiver = StackVariable(wrapped, $"$wrap${index}")
-    let ops = _hotBlockOps(acc.ops, block, false, result)
-        |> (built) => push<Operation>(built, with call(register = receiver))
-        |> (built) => push<Operation>(built, ifTask(receiver, wrapped, index))
-        |> (built) => push<Operation>(built, MoveOperation(Dict(), register, unwrapValue(receiver, resultType), false))
-    ret with acc(ops = ops, wrapFields = append(acc.wrapFields, StructMember(receiver.name, wrapped)))
-
-  # A discarded non-void result still needs the task check, received in its
-  # wrapped shape so the C cast uses the right return type (an sret ABI
-  # mismatch otherwise); no unwrap follows.
-  fun discardedSite(acc: _HotPath, block: _BasicBlock, call: CallOperation, discarded: CType, index: Int): _HotPath
-    let wrapped = wrapReturnType(discarded)
-    let receiver = StackVariable(wrapped, $"$wrap${index}")
-    let ops = _hotBlockOps(acc.ops, block, false, result)
-        |> (built) => push<Operation>(built, with call(register = receiver))
-        |> (built) => push<Operation>(built, ifTask(receiver, wrapped, index))
-    ret with acc(ops = ops, wrapFields = append(acc.wrapFields, StructMember(receiver.name, wrapped)))
-
-  fun site(acc: _HotPath, block: _BasicBlock, index: Int): _HotPath
+  # The call that ends the block receives into the site's local.
+  fun received(ops: Array<Operation>, block: _BasicBlock, site: _Site): Array<Operation>
     ret match(lastOf(block.ops))
-      (awaited: AwaitOperation) => awaitSite(acc, block, awaited, index)
-      (call: CallOperation(register = register: RValue)) => valuedSite(acc, block, call, register, index)
-      (call: CallOperation(resultType = discarded: CType)) => discardedSite(acc, block, call, discarded, index)
-      # Truly void: it cannot be a task; only the Returns inside need converting.
-      (:CallOperation) => with acc(ops = _hotBlockOps(acc.ops, block, true, result))
-      # Every block but the last ends in a park.
-      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => acc
-      (:SwitchJumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => acc
-      (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => acc
-      () => acc
+      (call: CallOperation) => push<Operation>(ops, with call(register = site.pending))
+      () => ops
 
-  # A proven-sync function that reaches $asynccommon has had its contract
-  # broken by a callee: better to abort than corrupt state.
-  fun assembledSync(path: _HotPath): Function
-    let extra = concat(listOf(StructMember("$sv_call_id", IntType(32)),
-        StructMember("$sv_async_task", DataPointerType(false))), path.wrapFields)
-    ret with function(result = wrappedResult,
-        stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), extra)),
-        operations = pushAll<Operation>(path.ops,
-            arrayOf<Operation>(LabelOperation(Dict(), "$asynccommon"),
-                AbortOperation(Dict(), "sync function reached $asynccommon"))))
+  fun taken(path: _HotPath, block: _BasicBlock, site: _Site): _HotPath
+    # A sync function has no task to release.
+    let done = _takeResult(function.sync ? with site(last = false) : site, park(site, block))
+    ret _HotPath(pushAll<Operation>(received(_hotBlockOps(path.ops, block, false, result), block, site), done.inline),
+        pushAll<Operation>(path.aside, done.aside), concat(path.locals, _siteLocal(block, site)))
 
-  # Save only the suspending site's live set, dispatched on the recorded call
-  # id: inline slots are shared by locals with disjoint live ranges, so saving
-  # the whole union would let a dead local clobber a live one. The base is the
-  # freshly allocated $sv_state.
-  fun saved(acc: (ops: Array<Operation>, index: Int), block: _BasicBlock): (ops: Array<Operation>, index: Int)
-    let ops = push<Operation>(acc.ops, LabelOperation(Dict(), $"$save${acc.index}"))
-        |> (built) => fold(sortedStackVars(block.live), built,
-            (stores: Array<Operation>, variable: RValue) => pushAll<Operation>(stores,
-                _storeVar(variable, _scratchState, stateName, layout)))
-        |> (built) => push<Operation>(built, JumpOperation(Dict(), "$save$done"))
-    ret (ops = ops, index = acc.index + 1)
+  fun extended(path: _HotPath, block: _BasicBlock, index: Int): _HotPath
+    ret match(lastOf(block.ops), _siteOf(index, block, copies))
+      # Returned whole: the caller takes the pending value as it stands.
+      (awaited: AwaitOperation(returned = *true), _) => with path(ops = push<Operation>(_hotBlockOps(path.ops, block,
+          false, result), ReturnOperation(Dict(), awaited.source)))
+      (_, site: _Site) => taken(path, block, site)
+      # The call returns nothing, so no task.
+      () => with path(ops = _hotBlockOps(path.ops, block, true, result))
 
-  # Allocate the state (array_create zero-fills, so a slot this site does not
-  # write stays a GC-safe NULL), save the live locals, create the task, and
-  # register fn$async on the in-flight one.
-  fun assembledAsync(path: _HotPath): Function
-    let cases = fold(nonTerminal, (cases = List<SwitchCase>(), index = 0),
-        (acc, block) => (cases = append(acc.cases, SwitchCase(acc.index + 1, $"$save${acc.index}")),
-            index = acc.index + 1)).cases
-    let myTask = ObjectField(DataPointerType(false), _scratchState, stateName, "my_task", None, false, false)
-    let callIndex = ObjectField(IntType(32), _scratchState, stateName, "idx", None, false, false)
-    let callback = GlobalFunction($"{function.name}$async", _scratchState, false, None, false, false)
-    let ops = path.ops
-        |> (built) => push<Operation>(built, LabelOperation(Dict(), "$asynccommon"))
-        |> (built) => push<Operation>(built,
-            NewObjectOperation(Dict(), stateName, _scratchState, IntegerConstant(layout.arraySize, 32), false))
-        |> (built) => push<Operation>(built, SwitchJumpOperation(Dict(), _scratchCallId, cases))
-        |> (built) => push<Operation>(built, JumpOperation(Dict(), "$save$done"))
-        |> (built) => fold(nonTerminal, (ops = built, index = 0), saved).ops
-        |> (built) => push<Operation>(built, LabelOperation(Dict(), "$save$done"))
-        |> (built) => push<Operation>(built, MoveOperation(Dict(), myTask, NullPointer(), false))
-        |> (built) => push<Operation>(built, MoveOperation(Dict(), callIndex, _scratchCallId, false))
-        |> (built) => pushAll<Operation>(built, _emitTaskAlloc(_scratchTask, subtype))
-        |> (built) => push<Operation>(built, MoveOperation(Dict(), myTask, _scratchTask, false))
-        |> (built) => push<Operation>(built,
-            _runtimeDiscard("task_on_complete",
-                listOf(NamedValue("task", _scratchAsyncTask), NamedValue("cb", callback))))
-        |> (built) => push<Operation>(built, ReturnOperation(Dict(), TagTask(_scratchTask, wrappedResult)))
-    let extra = concat(listOf(StructMember("$sv_state", DataPointerType(false)),
-        StructMember("$sv_task", DataPointerType(false)), StructMember("$sv_discard", DataPointerType(false)),
-        StructMember("$sv_call_id", IntType(32)), StructMember("$sv_async_task", DataPointerType(false))),
-        path.wrapFields)
-    ret with function(result = wrappedResult,
-        stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), extra)), operations = ops)
-
-  let sites = fold(nonTerminal, (path = _HotPath(prologue, List()), index = 0),
-      (acc, block) => (path = site(acc.path, block, acc.index), index = acc.index + 1)).path
+  let sites = fold(_nonTerminal(announced),
+      (path = _HotPath(Array<Operation>(), Array<Operation>(), List()), index = 0),
+      (built, block) => (path = extended(built.path, block, built.index), index = built.index + 1)).path
   # The terminal block's Returns and musttails converted like every other's.
-  let path = with sites(ops = _hotBlockOps(sites.ops, _terminalBlock(blocks), true, result))
-  ret function.sync ? assembledSync(path) : assembledAsync(path)
+  let ops = _hotBlockOps(sites.ops, _terminalBlock(announced), true, result)
+  let locals = function.sync ? sites.locals : append(sites.locals, StructMember("$sv_discard", DataPointerType(false)))
+  ret with function(result = wrappedResult,
+      stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), locals)),
+      operations = pushAll<Operation>(ops, sites.aside))
+
+# What the hot path does at `site` when the call's task is still running: save
+# the locals that live on in a new frame, suspend it, and return it as the
+# caller's task.
+#
+# The first C parameter of every function is its object's slot, where the task
+# rides. Only the site's live set is saved: inline slots are shared by locals
+# with disjoint live ranges. frame_new zero-fills, so a slot that this site does
+# not write stays a GC-safe NULL, and initialises the task.
+fun _createSuspendFunc(function: Function, stateName: String, site: Int, block: _BasicBlock,
+    layout: _FrameLayout): Function
+  let wrappedResult = wrapReturnType(function.result)
+  let live = sortedStackVars(block.live)
+  let ops = fold(live,
+      arrayOf<Operation>(NewObjectOperation(Dict(), stateName, _scratchState, IntegerConstant(layout.arraySize, 32),
+          false, true)),
+      (stores: Array<Operation>, variable: RValue) => pushAll<Operation>(stores,
+          _storeVar(variable, _scratchState, stateName, layout)))
+      |> (saved) => pushAll<Operation>(saved,
+          _suspend(_scratchState, stateName, site, StackVariable(DataPointerType(false), "$task"), function.name))
+      |> (suspended) => push<Operation>(suspended, ReturnOperation(Dict(), TagTask(_scratchState, wrappedResult)))
+  let parameters = prepend(StructMember("$task", DataPointerType(false)),
+      map(live, (variable) => StructMember(stackVarName(variable), getType(variable))))
+  let locals = listOf(StructMember("$sv_state", DataPointerType(false)),
+      StructMember("$sv_discard", DataPointerType(false)))
+  ret Function(_suspendName(function, site), StructType(parameters), wrappedResult, StructType(locals), ops,
+      function.comment, None, false, false, false, InlineAuto())
 
 
 # ══ stub launch for oversized looping bodies ════════════════════════════════
@@ -970,45 +985,28 @@ fun _augmentLayoutWithParams(layout: _FrameLayout, parameters: List<StructMember
 
   ret fold(parameters, layout, added)
 
-# The linear launch's replacement: allocate the state object, park the
-# parameters, allocate the task, and run the state machine's entry case on
-# this C stack. Sync completion still works: the caller receives a task that
-# is already complete, and task_on_complete fires at once on registration.
-fun _createStubLaunchFunc(function: Function, stateName: String, subtype: String|None, layout: _FrameLayout,
-    entryIndex: Int): Function
-  # _emitTaskAlloc's synthesised-subtype path discards task_init's result
-  # through $sv_discard; the other paths do not write it.
-  fun writesDiscard(op: Operation): Bool
-    ret match(op)
-      (:MoveOperation(target = target: StackVariable)) => target.name == "$sv_discard"
-      () => false
-
+# The linear launch's replacement: allocate the frame, park the parameters, and
+# run the state machine's entry case on this C stack. Sync completion still
+# works: the caller receives a task that is already complete, and reads its
+# result in place.
+fun _createStubLaunchFunc(function: Function, stateName: String, layout: _FrameLayout, entryIndex: Int): Function
   let wrappedResult = wrapReturnType(function.result)
-  let myTask = ObjectField(DataPointerType(false), _scratchState, stateName, "my_task", None, false, false)
   let callIndex = ObjectField(IntType(32), _scratchState, stateName, "idx", None, false, false)
   # The machine's C signature is ($state, $completed_task); a Call's first
   # argument slot is the callee object, so the state rides there.
   let machine = GlobalFunction($"{function.name}$async", _scratchState, false, None, false, false)
   let ops = arrayOf<Operation>(NewObjectOperation(Dict(), stateName, _scratchState,
-      IntegerConstant(layout.arraySize, 32), false))
+      IntegerConstant(layout.arraySize, 32), false, true))
       |> (built) => fold(structFieldsOrEmpty(function.parameters), built,
           (stores: Array<Operation>, parameter: StructMember) => pushAll<Operation>(stores,
               _storeVar(StackVariable(parameter.type, parameter.name), _scratchState, stateName, layout)))
-      |> (built) => push<Operation>(built, MoveOperation(Dict(), myTask, NullPointer(), false))
       |> (built) => push<Operation>(built, MoveOperation(Dict(), callIndex, IntegerConstant(entryIndex, 32), false))
-      |> (built) => pushAll<Operation>(built, _emitTaskAlloc(_scratchTask, subtype))
-      |> (built) => push<Operation>(built, MoveOperation(Dict(), myTask, _scratchTask, false))
       |> (built) => push<Operation>(built,
           CallOperation(Dict(), machine, NewStruct(listOf(NamedValue("$completed_task", NullPointer()))), None, false,
               false, None))
-      |> (built) => push<Operation>(built, ReturnOperation(Dict(), TagTask(_scratchTask, wrappedResult)))
-  # Declared exactly when written: clang neither meets an undeclared name nor
-  # warns of an unused local.
-  let scratch = listOf(StructMember("$sv_state", DataPointerType(false)),
-      StructMember("$sv_task", DataPointerType(false)))
-  let declared = any(ops, writesDiscard) ? append(scratch, StructMember("$sv_discard", DataPointerType(false)))
-      : scratch
-  ret with function(result = wrappedResult, stackVariables = StructType(declared), operations = ops)
+      |> (built) => push<Operation>(built, ReturnOperation(Dict(), TagTask(_scratchState, wrappedResult)))
+  ret with function(result = wrappedResult,
+      stackVariables = StructType(listOf(StructMember("$sv_state", DataPointerType(false)))), operations = ops)
 
 
 # ══ state-machine function ══════════════════════════════════════════════════
@@ -1022,13 +1020,15 @@ fun _createStubLaunchFunc(function: Function, stateName: String, subtype: String
 # a Phi: the function is deliberately phi-lowered there, and ssa_validate
 # exempts $async functions from the single-definition check.
 
-# The machine being built: its body ops, the cold park blocks, and the
-# $sm_wrap$<i> locals that receive a call's result in its wrapped shape.
-class [final] _Machine(ops: Array<Operation>, cold: Array<Operation>, wrapFields: List<StructMember>)
+# The machine being built: its body ops, those out of the way after them, and the
+# locals that receive its calls' results.
+class [final] _Machine(ops: Array<Operation>, cold: Array<Operation>, locals: List<StructMember>)
 
 fun _createStateMachineFunc(function: Function, stateName: String, subtype: String|None, blocks: List<_BasicBlock>,
     layout: _FrameLayout, withEntryCase: Bool): Function
-  let nonTerminal = _nonTerminalWithCount(blocks)
+  let announced = _announced(blocks)
+  let nonTerminal = _nonTerminalWithCount(announced)
+  let copies = _copies(blocks)
   let result = function.result
   # Park stores skip values the machine can only have LOADED: a local defined
   # nowhere in the body (a loop invariant such as a stream handle) reaches the
@@ -1038,7 +1038,6 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
       (acc, block) => fold(block.ops, acc,
           (defined, op) => fold(_opWrites(op), defined, (names, written) => add(names, stackVarName(written)))))
   let idxField = ObjectField(IntType(32), _stateParam, stateName, "idx", None, false, false)
-  let myTaskField = ObjectField(DataPointerType(false), _stateParam, stateName, "my_task", None, false, false)
 
   # A switch on idx: 1-based, so idx 0 (an uninitialised state) and anything
   # out of range hit the default abort. Stub mode adds the entry case after
@@ -1050,84 +1049,36 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
   let dispatch = arrayOf<Operation>(SwitchJumpOperation(Dict(), idxField, cases))
       |> (built) => withEntryCase ? push<Operation>(built, LabelOperation(Dict(), "$sm$body")) : built
 
-  # The park path, the ONLY place block `index`'s locals reach the state
-  # object: the sync fall-through never does.
-  fun parked(acc: _Machine, asyncLabel: String, saves: Array<Operation>, task: RValue, index: Int): Array<Operation>
-    ret push<Operation>(acc.cold, LabelOperation(Dict(), asyncLabel))
-        |> (built) => pushAll<Operation>(built, saves)
-        |> (built) => pushAll<Operation>(built, _emitSuspendToAsync(idxField, index + 1, task, function.name))
-
-  # The deferred call ran earlier: park on its task if still running; on the
-  # sync edge, take the value.
-  fun awaitSite(acc: _Machine, awaited: AwaitOperation, saves: Array<Operation>, index: Int): _Machine
-    let asyncLabel = $"$async_sm${index}"
-    let check = RuntimeInvoke("UNLIKELY", NewStruct(listOf(NamedValue("x", _taskRunning(awaited)))), IntType(32))
-    let ops = push<Operation>(acc.ops, JumpIfOperation(Dict(), asyncLabel, check, false))
-        |> (built) => pushAll<Operation>(built, _awaitValue(awaited, $"$await_sm${index}"))
-        |> (built) => push<Operation>(built, LabelOperation(Dict(), $"$resume${index}"))
-    ret with acc(ops = ops, cold = parked(acc, asyncLabel, saves, _awaitTask(awaited), index))
-
-  # The IS_TASK check, and any unwrap, sit BEFORE $resume$<index>, on the sync
-  # edge only: the dispatch reaches the label without having run the call.
-  fun checkedSite(acc: _Machine, call: Operation, checked: RValue, checkType: CType, unwrap: Operation|None,
-      saves: Array<Operation>, index: Int): _Machine
-    let asyncLabel = $"$async_sm${index}"
-    let check = RuntimeInvoke("UNLIKELY", NewStruct(listOf(NamedValue("x", isTaskParam(checked, checkType)))),
-        IntType(32))
-    let untagged = RuntimeInvoke("TASK_UNTAG", NewStruct(listOf(NamedValue("p", taskPtrFrom(checked, checkType)))),
-        DataPointerType(false))
-    let called = push<Operation>(acc.ops, call)
-        |> (built) => push<Operation>(built, JumpIfOperation(Dict(), asyncLabel, check, false))
-    let unwrapped = match(unwrap)
-      (move: Operation) => push<Operation>(called, move)
-      () => called
-    ret with acc(ops = push<Operation>(unwrapped, LabelOperation(Dict(), $"$resume${index}")),
-        cold = parked(acc, asyncLabel, saves, untagged, index))
-
-  # Received in $sm_wrap$<index> in its wrapped shape (a discarded result
-  # still needs the check, and the right C cast for the sret ABI); unwrapped
-  # into `register` on the sync edge when there is one.
-  fun receivedSite(acc: _Machine, call: CallOperation, checkType: CType, register: RValue|None, saves: Array<Operation>,
-      index: Int): _Machine
-    let receiver = StackVariable(checkType, $"$sm_wrap${index}")
-    let unwrap: Operation|None = match(register)
-      (target: RValue) => MoveOperation(Dict(), target, unwrapValue(receiver, getType(target)), false)
-      () => None
-    ret checkedSite(with acc(wrapFields = append(acc.wrapFields, StructMember(receiver.name, checkType))),
-        with call(register = receiver), receiver, checkType, unwrap, saves, index)
-
-  fun valuedSite(acc: _Machine, call: CallOperation, register: RValue, saves: Array<Operation>, index: Int): _Machine
-    let resultType = getType(register)
-    let wrapped = wrapReturnType(resultType)
-    ret eqCgType(wrapped, resultType) ? checkedSite(acc, call, register, wrapped, None, saves, index)
-        : receivedSite(acc, call, wrapped, register, saves, index)
-
-  # Body ops run on their own locals, early Returns still driving
-  # task_complete; the park stores the site's live set in the hot path's
-  # $save$<i> order.
-  fun site(acc: _Machine, block: _BasicBlock, index: Int): _Machine
-    let body = with acc(ops = _convertReturnsForStateMachine(acc.ops, block.ops, size(block.ops) - 1, myTaskField,
-        result, subtype))
-    let saves = fold(sortedStackVars(block.live), Array<Operation>(),
+  # The park path, the ONLY place the block's locals reach the state object,
+  # stored in the way out's order: going on without a suspension never does.
+  fun park(site: _Site, block: _BasicBlock): Array<Operation>
+    ret fold(sortedStackVars(block.live), Array<Operation>(),
         (stores: Array<Operation>, variable: RValue) => contains(bodyDefs, stackVarName(variable))
             ? pushAll<Operation>(stores, _storeVar(variable, _stateParam, stateName, layout))
             : stores)
-    ret match(lastOf(block.ops))
-      (awaited: AwaitOperation) => awaitSite(body, awaited, saves, index)
-      (call: CallOperation(register = register: RValue)) => valuedSite(body, call, register, saves, index)
-      (call: CallOperation(resultType = discarded: CType)) => receivedSite(body, call, wrapReturnType(discarded), None,
-          saves, index)
-      # Void: nothing to test; the resume point follows the call.
-      (call: CallOperation) => with body(ops = push<Operation>(push<Operation>(body.ops, call),
+        |> (saves) => pushAll<Operation>(saves,
+            _suspend(_stateParam, stateName, site.number, pendingTaskOf(site.pending, site.pendingType), function.name))
+        |> (suspended) => push<Operation>(suspended, ReturnVoidOperation(Dict()))
+
+  # Body ops run on their own locals, early Returns still finishing the frame.
+  fun extended(machine: _Machine, block: _BasicBlock, index: Int): _Machine
+    let body = _convertReturnsForStateMachine(machine.ops, block.ops, size(block.ops) - 1, result, subtype)
+
+    fun taken(ops: Array<Operation>, site: _Site): _Machine
+      let done = _takeResult(site, park(site, block))
+      ret _Machine(pushAll<Operation>(ops, done.inline), pushAll<Operation>(machine.cold, done.aside),
+          concat(machine.locals, _siteLocal(block, site)))
+
+    ret match(lastOf(block.ops), _siteOf(index, block, copies))
+      (call: CallOperation, site: _Site) => taken(push<Operation>(body, with call(register = site.pending)), site)
+      (_, site: _Site) => taken(body, site)
+      # The call returns nothing, so no task; the resume point follows it.
+      (call: CallOperation, _) => with machine(ops = push<Operation>(push<Operation>(body, call),
           LabelOperation(Dict(), $"$resume${index}")))
-      # Every block but the last ends in a park.
-      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => acc
-      (:SwitchJumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => acc
-      (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => acc
-      () => acc
+      () => machine # unreachable: every block but the last ends in a park
 
   # Case index+1 completes block index's park: reload the site's live set,
-  # extract the call's result from the completed task, resume.
+  # extract the call's result from the completed task, release that, resume.
   fun dispatchCase(acc: (ops: Array<Operation>, index: Int), block: _BasicBlock): (ops: Array<Operation>, index: Int)
     let loaded = push<Operation>(acc.ops, LabelOperation(Dict(), $"$case${acc.index + 1}"))
         |> (built) => fold(sortedStackVars(block.live), built,
@@ -1137,7 +1088,10 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
       (register: StackVariable) => push<Operation>(loaded,
           MoveOperation(Dict(), register, _extractFromTask(_completedParam, register.type), false))
       () => loaded
-    ret (ops = push<Operation>(extracted, JumpOperation(Dict(), $"$resume${acc.index}")), index = acc.index + 1)
+    let released = match(_siteOf(acc.index, block, copies))
+      (:_Site(last = *true)) => push<Operation>(extracted, _release(_completedParam))
+      () => extracted
+    ret (ops = push<Operation>(released, JumpOperation(Dict(), $"$resume${acc.index}")), index = acc.index + 1)
 
   # Stub mode: the entry case defines the parameters (parked by the stub) AND
   # every park-stored local from its zero-filled field, since a
@@ -1173,9 +1127,9 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
       () => acc
 
   let sites = fold(nonTerminal.blocks, (machine = _Machine(dispatch, Array<Operation>(), List()), index = 0),
-      (acc, block) => (machine = site(acc.machine, block, acc.index), index = acc.index + 1)).machine
-  let terminal = _terminalBlock(blocks).ops
-  let body = _convertReturnsForStateMachine(sites.ops, terminal, size(terminal), myTaskField, result, subtype)
+      (built, block) => (machine = extended(built.machine, block, built.index), index = built.index + 1)).machine
+  let terminal = _terminalBlock(announced).ops
+  let body = _convertReturnsForStateMachine(sites.ops, terminal, size(terminal), result, subtype)
   let dispatched = fold(nonTerminal.blocks, (ops = pushAll<Operation>(body, sites.cold), index = 0), dispatchCase).ops
   let ops = _pruneUnreachablePhiSources(withEntryCase ? entryCase(dispatched) : dispatched)
   let locals = fold(structFieldsOrEmpty(function.parameters),
@@ -1185,7 +1139,7 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
   let stackVars = structFieldsOrEmpty(function.stackVariables)
       |> (fields) => concat(fields, localsAndResults.fields)
       |> (fields) => append(fields, StructMember("$sv_discard", DataPointerType(false)))
-      |> (fields) => concat(fields, sites.wrapFields)
+      |> (fields) => concat(fields, sites.locals)
   ret Function($"{function.name}$async",
       StructType(listOf(StructMember("$state", DataPointerType(false)),
           StructMember("$completed_task", DataPointerType(false)))), VoidType(), StructType(stackVars), ops,
@@ -1268,9 +1222,9 @@ fun _hasParkingLoop(ops: Array<Operation>): Bool
 
 # Sync calls are plain calls (_expandSyncCalls): only a may-suspend call
 # parks. A function with no park has only its return type wrapped. Otherwise
-# it becomes the hot path (with the cold $asynccommon block) and, unless it
-# is sync, the state machine and its state object. A sync function reuses
-# the hot path, whose cold block aborts instead of creating a task.
+# it becomes the hot path and, unless it is sync, its ways out, the state
+# machine and its state object. A sync function reuses the hot path, which
+# aborts instead of suspending.
 fun _convertFunctionToTaskConvention(function: Function): _Converted
   fun isMusttail(op: Operation): Bool
     ret match(op)
@@ -1283,10 +1237,21 @@ fun _convertFunctionToTaskConvention(function: Function): _Converted
     ret _Converted(listOf(function), List())
   let afterTail = function |> _discoverTailCalls |> _expandSyncCalls |> _returnUnparked
   let stateName = $"{function.name}$state"
+
+  # The way out of the hot path at the end of a block, if it can suspend there.
+  fun wayOut(block: _BasicBlock, index: Int, layout: _FrameLayout): Function|None
+    ret match(lastOf(block.ops), _siteOf(index, block, Dict()))
+      (:AwaitOperation(returned = *true), _) => None
+      (_, :_Site) => _createSuspendFunc(afterTail, stateName, index, block, layout)
+      () => None
+
   let built = _createBasicBlocks(afterTail)
   if built.count < 2
-    let wrapped = with afterTail(result = wrapReturnType(function.result),
-        operations = _convertReturnsForHotPath(afterTail.operations, function.result))
+    let ops = function.sync ? afterTail.operations : _terminalBlock(_announced(built.blocks)).ops
+    let locals = size(ops) == size(afterTail.operations) ? afterTail.stackVariables
+        : structAdd(afterTail.stackVariables, StructType(listOf(StructMember("$sv_discard", DataPointerType(false)))))
+    let wrapped = with afterTail(result = wrapReturnType(function.result), stackVariables = locals,
+        operations = _convertReturnsForHotPath(ops, function.result))
     ret _Converted(listOf(wrapped), List())
   let subtype = taskSubtypeName(function.result)
   # The state machine's view (musttails unrolled) defines the authoritative
@@ -1304,12 +1269,16 @@ fun _convertFunctionToTaskConvention(function: Function): _Converted
       && size(machineView.operations) > _stubThresholdOps
       && _hasParkingLoop(machineView.operations)
   let layout = useStub ? _augmentLayoutWithParams(shared, structFieldsOrEmpty(function.parameters)) : shared
-  let hot = useStub ? _createStubLaunchFunc(afterTail, stateName, subtype, layout, machineBlocks.count)
-      : _createHotPathFunc(afterTail, stateName, subtype, built.blocks, layout)
+  let hot = useStub ? _createStubLaunchFunc(afterTail, stateName, layout, machineBlocks.count)
+      : _createHotPathFunc(afterTail, built.blocks)
   if function.sync
     ret _Converted(listOf(hot), List())
   let machine = _createStateMachineFunc(machineView, stateName, subtype, machineBlocks.blocks, layout, useStub)
-  ret _Converted(listOf(hot, machine), listOf(_createStateObject(machineView, stateName, layout)))
+  let waysOut = useStub ? List<Function>()
+      : fold(_nonTerminal(built.blocks), (functions = List<Function>(), index = 0),
+          (made, block) => (functions = appendSome(made.functions, wayOut(block, made.index, layout)),
+              index = made.index + 1)).functions
+  ret _Converted(concat(listOf(hot, machine), waysOut), listOf(_createStateObject(machineView, stateName, layout)))
 
 
 # ══ task subtypes, collected across all functions ═══════════════════════════
@@ -1344,22 +1313,34 @@ fun collectTaskSubtypes(app: Application): List<Object>
 # suspension then reads the variable BEFORE any write on the first-iteration
 # path. The value saved on that pass is never consumed, but saving
 # indeterminate memory is still wrong, and uninit_check rightly rejects it.
-# Exactly those variables are zero-initialised at entry. Only STATE-SAVE Moves
-# are repaired: a general repair would mask the read-before-write bugs the
+# Exactly those variables are zero-initialised at entry. Only what a suspension
+# saves is repaired: a general repair would mask the read-before-write bugs the
 # checker exists for.
 fun _zeroInitUnwrittenSaves(function: Function): Function
   let entry = computeEntrySets(function)
 
-  # A Move of a local not yet written into a field of $state.
-  fun noted(acc: (offenders: Dict<String, RValue>, index: Int),
+  let waysOut = $"{function.name}$suspend$"
+
+  # What the op saves: the source of a Move into a field of $state, or the
+  # arguments of a way out.
+  fun saved(op: Operation): List<RValue>
+    ret match(op)
+      (:MoveOperation(target = :ObjectField(pointer = :StackVariable(name = *"$state")), source = source)) =>
+          listOf(source)
+      (:CallOperation(musttail = *true, function = out: GlobalFunction,
+          parameters = arguments: NewStruct)) if startsWith(out.name, waysOut) => map(arguments.values,
+              (named) => named.value)
+      () => List()
+
+  fun noted(found: (offenders: Dict<String, RValue>, index: Int),
       op: Operation): (offenders: Dict<String, RValue>, index: Int)
-    let offenders = match(get(entry, acc.index), op)
-      (written: Set<String>,
-          :MoveOperation(target = :ObjectField(pointer = state: StackVariable),
-              source = source: StackVariable)) if state.name == "$state" && !contains(written, source.name) =>
-          put(acc.offenders, source.name, source)
-      () => acc.offenders
-    ret (offenders = offenders, index = acc.index + 1)
+    fun offending(offenders: Dict<String, RValue>, value: RValue): Dict<String, RValue>
+      ret match(get(entry, found.index), value)
+        (written: Set<String>, source: StackVariable) if !contains(written, source.name) => put(offenders, source.name,
+            source)
+        () => offenders
+
+    ret (offenders = fold(saved(op), found.offenders, offending), index = found.index + 1)
 
   let offenders = fold(function.operations, (offenders = Dict<String, RValue>(), index = 0), noted).offenders
   if isEmpty(offenders)
@@ -1383,8 +1364,8 @@ fun _withoutSavedVars(function: Function): Function
 # ══ the driver ══════════════════════════════════════════════════════════════
 
 # Each function in the task convention, with its state machine and state
-# object in its own file; and the task subtypes the program's return types
-# need, in the program's own file.
+# object in its own file; and `task_finish` and the task subtypes the
+# program's return types need, in the program's own file.
 fun lowerAsync(files: List<ApplicationFile>): List<ApplicationFile>
   # Each function converted on a task of its own, the parts joined in function
   # order: one function's conversion does not read another's.
@@ -1400,5 +1381,5 @@ fun lowerAsync(files: List<ApplicationFile>): List<ApplicationFile>
   # `name not in program.objects`: the program's own wins a name collision,
   # as lazy_thunks pre-registers subtypes under the same names. Never flip it.
   let program = programApplication(converted)
-  ret addedToProgram(converted, List(),
+  ret addedToProgram(converted, listOf(_finishFunction),
       filter(collectTaskSubtypes(program), (subtype) => !appHasObject(program, subtype.name)), List())

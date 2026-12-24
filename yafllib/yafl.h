@@ -1416,17 +1416,20 @@ EXTERN int32_t thread_current_id(void);
 typedef struct task_s {
     vtable_t*               type;          // == object_t.vtable
     _Atomic(int32_t)        state;
-    int32_t                 thread_id;     // originating worker thread index
+    int16_t                 thread_id;     // originating worker thread index
+    uint16_t                frame_slots;   // the heap slots a frame fills (frame_new); 0 for any other task
     fun_t                   callback;
     _Atomic(struct task_s*) next;          // intrusive queue link
 } task_t;
 
 // task_t.state. TASK_YIELDED is the one task that stands for every fork: a
-// continuation registered on it is the fork (future_yield).
+// continuation registered on it is the fork (future_yield). TASK_PRIVATE is a
+// frame that no other thread can see yet (task_suspend).
 #define TASK_PENDING  0
 #define TASK_CALLBACK 1
 #define TASK_COMPLETE 2
 #define TASK_YIELDED  3
+#define TASK_PRIVATE  4
 
 // Strip the PTR_TAG_TASK bit and yield a YAFL object pointer.  Callers that
 // need task-specific fields cast to (task_t*) themselves.
@@ -1446,7 +1449,8 @@ typedef struct task_s {
 typedef struct {
     vtable_t*               type;
     _Atomic(int32_t)        state;
-    int32_t                 thread_id;
+    int16_t                 thread_id;
+    uint16_t                frame_slots;
     fun_t                   callback;
     _Atomic(struct task_s*) next;
     object_t*               result;
@@ -1462,6 +1466,8 @@ EXTERN struct task_vtable TASK_OBJ_VTABLE;
 #define obj_task     ((vtable_t*)&TASK_VTABLE)
 #define obj_task_obj ((vtable_t*)&TASK_OBJ_VTABLE)
 
+struct io_job;   // an IO operation: io_internal.h
+
 // Public task API — every entry takes object_t* (just like the rest of the
 // YAFL runtime) and casts internally.  Subclasses inherit task_t's prefix
 // fields the normal YAFL way, so passing any task subtype works.
@@ -1471,25 +1477,124 @@ EXTERN object_t* task_obj_create (object_t* self);
 EXTERN object_t* task_complete   (object_t* self);
 EXTERN object_t* task_on_complete(object_t* self, fun_t callback);
 HIDDEN object_t* task_yielded(void);   // the task every fork's body is told has completed
+HIDDEN void task_chain_visible(void);   // other threads are about to see the frames of the chain
+HIDDEN void task_await_job(struct io_job* job);   // the calls about to suspend await this IO operation
+HIDDEN void thread_job_done(struct io_job* job);   // from an IO thread: any worker can finish it
+// Looking for something for a moment, before going to sleep. `thread_look` answers
+// the time, in ns, once it has waited a little, and longer the longer ago the
+// looking `began`. Meanwhile it may give way to others on its processor, and is then
+// counted in `away`, if that is not NULL. After `thread_look_ns` it is better to
+// sleep. A thread that has looked for IO for as long, and slept, says from when until
+// when: it learns by that (GIVING WAY, thread.c).
+HIDDEN int64_t thread_now(void);
+HIDDEN int64_t thread_look(int64_t began, bool for_io, _Atomic(int32_t)* away);
+HIDDEN void thread_slept(int64_t from, int64_t to);
+HIDDEN extern int64_t thread_look_ns;
 HIDDEN void thread_fork(fun_t body);   // a [future] function's body, onto this worker's deque
 HIDDEN bool thread_fork_wanted(void);
 HIDDEN void thread_work_next(object_t* task);   // a completed task, for this worker to fire next
 EXTERN void _task_fire(void* self); // worker-loop entry: fire a queued task's callback once, on a clean dispatch frame
 
-// What a worker keeps for itself.
+
+// ── Suspending, and going on ─────────────────────────────────────────────────
 //
-// What its deque says of its room for more forks (THE BACKLOG, thread.c).
+// A function that has to wait moves what it still needs into a FRAME and
+// returns. The frame is itself the task its caller awaits: a frame's class
+// extends the task class of its function's result, so one object is allocated,
+// not two.
+//
+// THE CHAIN. When a call has to wait, so as a rule does its caller, and its
+// caller's caller: a chain of frames, each awaiting the one made just before
+// it, and the innermost awaiting a LEAF, such as a fork. The leaf is not
+// started until the chain has finished suspending, which is when the worker is
+// back at its dispatcher. Until then no other thread can see any of the
+// frames, so they are linked with plain stores (TASK_PRIVATE): one in every
+// chain, the newest, is awaited by nobody yet. An IO operation is a leaf too,
+// and is handed to an IO thread in the same way.
+//
+// ANNOUNCING. A function may also go on with other work while a call it made
+// is pending. The leaf must not wait for that, so the generated code announces
+// it first (TASK_ANNOUNCE), and other workers can have it.
+//
+// GOING ON. The function that completes a frame jumps to the function awaiting
+// it (task_finish), without a trip through a queue.
+//
+// THE FRAMES KEPT. A frame is dead once the function awaiting it has read its
+// result, which the compiler knows (task_release). A worker keeps a few of each
+// size and reuses the last one first, while it is still in its cache: the heap
+// hands out memory last touched a whole collection ago. The collector sees a
+// kept frame as an object with no fields, and a root of the worker that keeps
+// it. None is kept or reused while a cycle marks: then a frame's old fields are
+// still part of the snapshot.
+enum { FRAME_CLASSES = 17 /* up to 512 bytes */, FRAMES_KEPT = 32 /* of each size */ };
+
+// What a worker's deque says of its room for more forks (THE BACKLOG, thread.c).
 enum { NOTHING_NOTED, DEQUE_FULL, WORKER_HUNGRY };
 
 typedef struct {
+    fun_t      leaf;     // the fork the chain awaits: its body, or no function
+    struct io_job* leaf_job;   // or the IO operation it awaits
+    task_t*    top;      // the chain's newest frame, which nobody awaits yet, or NULL
     char*      deep;     // the stack is deep below this address
     int32_t    id;
+    int32_t    kept[FRAME_CLASSES];
+    object_t*  frames[FRAME_CLASSES][FRAMES_KEPT];
 } worker_t;
 
 EXTERN thread_local worker_t yafl_worker;
 // What its deque says of its room; never NULL. Not a field of the above, which is all
 // zero at first: with a value in it, it would be copied into every new thread.
 EXTERN thread_local _Atomic(uint8_t)* yafl_worker_note;
+EXTERN struct task_vtable FREE_FRAME_VTABLE;
+EXTERN void* frame_alloc(size_t size);
+
+// Zeroed memory for a frame of `size` bytes; `frame_slots` is what its task is
+// to say of it.
+INLINE void* frame_memory(size_t size, uint16_t* frame_slots) {
+    size_t slots = (size + sizeof(slot_t) - 1) / sizeof(slot_t);
+    void*  memory;
+    if (LIKELY(slots < FRAME_CLASSES) && LIKELY(yafl_worker.kept[slots] > 0)
+            && LIKELY(!gc_write_barrier_requested))
+        memory = yafl_worker.frames[slots][--yafl_worker.kept[slots]];
+    else
+        memory = frame_alloc(size);
+    zero_object_slots(memory, slots * sizeof(slot_t));
+    *frame_slots = slots < FRAME_CLASSES ? (uint16_t)slots : 0;
+    return memory;
+}
+
+// `length` is a constant at every call, so all of this folds.
+INLINE void* frame_new(vtable_t* vtable, int32_t length) {
+    uint16_t slots;
+    task_t*  frame = (task_t*)frame_memory(vtable->object_size + sizeof(object_t*) * (size_t)length, &slots);
+    frame->type = vtable_tag(vtable);
+    atomic_store_explicit(&frame->state, TASK_PRIVATE, memory_order_relaxed);
+    frame->thread_id   = (int16_t)yafl_worker.id;
+    frame->frame_slots = slots;
+    *(int32_t*)((char*)frame + vtable->array_len_offset) = length;
+    return frame;
+}
+
+// The function awaiting `self` has read its result, and nothing else holds it.
+INLINE object_t* task_release(object_t* self) {
+    unsigned slots = ((task_t*)self)->frame_slots;
+    if (slots != 0 && LIKELY(yafl_worker.kept[slots] < FRAMES_KEPT) && LIKELY(!gc_write_barrier_requested)) {
+        self->vtable = vtable_tag((vtable_t*)&FREE_FRAME_VTABLE);
+        yafl_worker.frames[slots][yafl_worker.kept[slots]++] = self;
+    }
+    return NULL;
+}
+
+// The function whose frame is `resume.o` suspends until `self` completes.
+EXTERN object_t* task_suspend(object_t* self, fun_t resume);
+
+// A call has left a pending result, and its caller goes on with other work.
+EXTERN object_t* task_announce(void);
+#define TASK_ANNOUNCE(is_task) (UNLIKELY(is_task) ? task_announce() : (object_t*)NULL)
+
+// Complete the frame `self` and jump to the function awaiting it, if one does.
+// Its type is a state machine's, so that each can end by jumping to the other.
+EXTERN void task_finish(object_t* unused, object_t* self);
 
 // Defer completion to a worker iteration. Same effect as task_complete
 // except the registered callback (if any) runs in a fresh stack frame
@@ -2272,7 +2377,8 @@ EXTERN str_t     hash_md5_base64(object_t* self, str_t message);
 typedef struct {
     vtable_t*               type;
     _Atomic(int32_t)        state;
-    int32_t                 thread_id;
+    int16_t                 thread_id;
+    uint16_t                frame_slots;
     fun_t                   callback;
     _Atomic(struct task_s*) next;
     str_t                   result;

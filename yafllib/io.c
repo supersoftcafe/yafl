@@ -8,70 +8,13 @@
 #include <pthread.h>
 
 
-// ─── In-flight job GC roots ───────────────────────────────────────────────────
-// A job handed to the IO threads must stay reachable, but its references
-// otherwise leave the GC's view: the IO queue and the IO threads' stacks are not
-// scanned, and io_t.in_flight is a single heap field a moving cycle can miss if
-// its container is marked-but-not-yet-scanned at prune time. So every job is held
-// in this doubly-linked list from creation until its completion finisher runs,
-// and the list is declared a GC root.
-//
-// Mutated ONLY by worker threads (dispatch creates the job; the completion
-// dispatcher removes it — both run on workers), never by the IO threads, so the
-// collector's worker-thread-only invariants hold. The lock serialises concurrent
-// workers and the root walk.
-static pthread_mutex_t _io_inflight_lock = PTHREAD_MUTEX_INITIALIZER;
-static io_job_t*       _io_inflight_head = NULL;
-
-static void _io_inflight_add(io_job_t* job) {
-    pthread_mutex_lock(&_io_inflight_lock);
-    job->root_prev = NULL;
-    job->root_next = _io_inflight_head;
-    if (_io_inflight_head) _io_inflight_head->root_prev = job;
-    _io_inflight_head = job;
-    pthread_mutex_unlock(&_io_inflight_lock);
-}
-
-static void _io_inflight_remove(io_job_t* job) {
-    pthread_mutex_lock(&_io_inflight_lock);
-    if (job->root_prev) job->root_prev->root_next = job->root_next;
-    else                _io_inflight_head         = job->root_next;
-    if (job->root_next) job->root_next->root_prev = job->root_prev;
-    job->root_prev = job->root_next = NULL;
-    pthread_mutex_unlock(&_io_inflight_lock);
-}
-
-static roots_declaration_func_t _io_prev_roots;
-static void _io_declare_roots(void(*declare)(object_t**)) {
-    _io_prev_roots(declare);
-    // Mark each in-flight job directly (rather than chaining through root_next,
-    // which is not GC-traced) so a job removed mid-cycle by another worker stays
-    // marked for this cycle and newly added ones are simply caught next cycle.
-    pthread_mutex_lock(&_io_inflight_lock);
-    for (io_job_t* j = _io_inflight_head; j != NULL; j = j->root_next) {
-        io_job_t* t = j;
-        declare((object_t**)&t);
-    }
-    pthread_mutex_unlock(&_io_inflight_lock);
-}
-
-HIDDEN void _io_inflight_roots_register(void) {
-    _io_prev_roots = add_roots_declaration_func(_io_declare_roots);
-}
-
-
 // io_t vtable.  is_mutable=1 means the page is never compacted, so the
 // buffer's address is stable for the lifetime of the handle — that is what
 // allows IO threads to hold a raw `&io->buf[0]` across blocking syscalls.
-//
-// `in_flight` is a GC-traced ref to the currently-dispatched io_job_t.
-// Workers update it through the GC write barrier *before* enqueuing the
-// job, so the job is reachable from the moment it could be observed by
-// any other thread (GC included).  IO threads never write `in_flight`.
 HIDDEN struct io_vtable IO_VTABLE = {
     .object_size                = sizeof(io_t),
     .array_el_size              = 0,
-    .object_pointer_locations   = maskof(io_t, .in_flight),
+    .object_pointer_locations   = 0,
     .array_el_pointer_locations = 0,
     .functions_mask             = 0,
     .array_len_offset           = 0,
@@ -98,12 +41,11 @@ HIDDEN struct fs_file_info_vtable FS_FILE_INFO_VTABLE = {
 
 
 // Dir cursor vtable.  is_mutable=1 keeps the page stable so the IO thread
-// can hold raw pointers into `path_buf` / `entry_buf` across syscalls.
-// `in_flight` is the GC-tracing anchor for the currently-dispatched job.
+// can hold a raw pointer into `entry_buf` across syscalls.
 HIDDEN struct dir_vtable DIR_VTABLE = {
     .object_size                = sizeof(dir_t),
     .array_el_size              = 0,
-    .object_pointer_locations   = maskof(dir_t, .in_flight),
+    .object_pointer_locations   = 0,
     .array_el_pointer_locations = 0,
     .functions_mask             = 0,
     .array_len_offset           = 0,
@@ -117,7 +59,6 @@ HIDDEN struct dir_vtable DIR_VTABLE = {
 
 static io_t* _io_alloc(FILE* file, bool owned, bool is_write) {
     io_t* io = (io_t*)object_create((vtable_t*)&IO_VTABLE);
-    // object_create zero-fills, so in_flight starts as NULL.
     io->file     = file;
     io->owned    = owned;
     io->is_write = is_write;
@@ -142,98 +83,83 @@ EXPORT object_t* io_stderr(object_t* self) { (void)self; return (object_t*)_io_a
 
 // --- async dispatch -------------------------------------------------------
 //
-// Every byte the IO thread reads or writes flows through `io->buf`, which
-// lives inside an `is_mutable=1` object whose page is not eligible for
-// compaction.  The job carries no external-data pointers, so the IO thread
+// Every byte the IO thread reads or writes flows through `io->buf` or the job's
+// `path`, which live inside `is_mutable=1` objects whose pages are not eligible
+// for compaction.  The job carries no external-data pointers, so the IO thread
 // never dereferences GC memory that could move under it.
+//
+// A job is the LEAF of the chain of calls that comes to await it (yafl.h): it
+// is handed to the IO threads once they have all suspended, or are about to go
+// on with other work. By then the callers are registered, so its completion
+// goes straight on with them.
 
-static void _io_finish_refill      (io_job_t* job);
-static void _io_finish_flush_write (io_job_t* job);
-static void _io_finish_open        (io_job_t* job);
-static void _io_finish_close       (io_job_t* job);
+static io_job_t* _io_finish_refill      (io_job_t* job);
+static io_job_t* _io_finish_flush_write (io_job_t* job);
+static io_job_t* _io_finish_open        (io_job_t* job);
+static io_job_t* _io_finish_close       (io_job_t* job);
 
 
-// Callback registered on the completion_task.  Runs on the worker after the
-// IO thread posts the task; invokes the op-specific finisher (which may
-// allocate) then drives the state machine forward.
-static object_t* _io_finisher_dispatcher(void* job_ptr, object_t* unused) {
+// The rest of a job, on a worker, once the IO is done: the op-specific finisher
+// (which may allocate), and then whoever awaits the result.
+HIDDEN void _io_finish(object_t* self, object_t* unused) {
     (void)unused;
-    io_job_t* job = (io_job_t*)job_ptr;
-    job->finisher(job);
-    // The job's result has been consumed; drop it from the in-flight roots.
-    // Runs on a worker thread (this is a worker-queue callback).
-    _io_inflight_remove(job);
-    return NULL;
+    io_job_t* job = (io_job_t*)self;
+    io_job_t* resolved = job->finisher(job);
+    _io_finished(job);
+    if (resolved != NULL)
+        task_finish(NULL, (object_t*)resolved);
 }
 
 
+// `path_size` is 0 for an operation that names no path, and otherwise counts
+// the terminating NUL.
 static io_job_t* _io_job_alloc(io_op_t op,
                                io_t* io,
-                               void (*finisher)(io_job_t*)) {
-    io_job_t* job = (io_job_t*)object_create((vtable_t*)&IO_JOB_VTABLE);
-    task_init((object_t*)&job->task);              // sets thread_id, next, state=PENDING
-    // job is freshly object_create'd (all fields zeroed → NULL), so each store's
-    // overwritten value is NULL; the barriers are uniform no-ops here.
-    job->task.result     = str_word(NULL);
-    GC_STORE_MUTABLE_IN(job, job->io, 1, io);
-    job->fs_aux          = NULL;
-    job->dir             = NULL;
-    job->finisher        = finisher;
-    job->spawn           = NULL;
-    job->op              = op;
-    job->open_mode[0]    = 0;
-    job->caller_length   = 0;
-    job->raw_result      = 0;
-    job->eof             = false;
-
-    // Pre-allocate the completion task so the IO thread can post back
-    // without calling into the allocator.  callback.o = job keeps the job
-    // reachable from the completion_task's pointer mask.
-    task_t* ct = (task_t*)task_create(NULL);
-    task_on_complete((object_t*)ct, (fun_t){.f = (void*)_io_finisher_dispatcher, .o = (object_t*)job});
-    GC_STORE_MUTABLE_IN(job, job->completion_task, 1, ct);
-
-    // Root the job for its whole in-flight lifetime (until the finisher above
-    // runs). Done last so the job is fully constructed first. Worker thread.
-    _io_inflight_add(job);
+                               io_job_t* (*finisher)(io_job_t*),
+                               int32_t path_size) {
+    uint16_t slots;
+    io_job_t* job = (io_job_t*)frame_memory(offsetof(io_job_t, path) + (size_t)path_size, &slots);
+    // Every field is zero, so what the stores below overwrite is NULL and they
+    // need no barrier.
+    job->length = path_size;
+    job->task.type = vtable_tag((vtable_t*)&IO_JOB_VTABLE);
+    task_init((object_t*)&job->task);
+    job->task.frame_slots = slots;   // reused like a frame, once the result has been read
+    job->task.result = str_word(NULL);
+    job->io          = io;
+    job->finisher    = finisher;
+    job->op          = op;
     return job;
 }
 
-
-// Anchor `job` as the in-flight task on its handle.  This must happen
-// before the job is enqueued so that, the instant the job is visible to
-// any other thread (including the GC), it is rooted via the handle.  Use
-// the GC write barrier so old-generation/concurrent collectors see the
-// store.  Per design we never explicitly clear `in_flight`; it is simply
-// overwritten by the next dispatch (or the handle becomes unreachable).
-static void _io_anchor_in_flight(io_t* io, io_job_t* job) {
-    GC_STORE_MUTABLE_IN(io, io->in_flight, 1, job);
+static int32_t _io_path_size(str_t path) {
+    return str_length(path) + 1;
 }
 
 
-static object_t* _io_as_task(io_job_t* job) {
+// The chain of calls about to suspend awaits `job`: the task it is given back
+// as, tagged.
+static object_t* _io_dispatch(io_job_t* job) {
+    task_await_job(job);
     return (object_t*)(((uintptr_t)&job->task) | PTR_TAG_TASK);
 }
 
 
-// Resolve the job's task to `result` and complete it. The task is a
-// task_str_t: a String result fills it whole; any other result (an Int, an
-// object, None) is a one-word union member in word 0 — where task_obj_t
-// readers find it.
-static void _io_resolve(io_job_t* job, str_t result) {
+// `job`'s task has its result. The task is a task_str_t: a String result fills
+// it whole; any other result (an Int, an object, None) is a one-word union
+// member in word 0 — where task_obj_t readers find it.
+static io_job_t* _io_resolve(io_job_t* job, str_t result) {
     // Publishes: once the finisher returns, task.result is the only reference
     // to a freshly-allocated result.
     GC_STORE_PUBLISH_IN(job, job->task.result, 1, result);
-    task_complete((object_t*)&job->task);
+    return job;
 }
 
 
 static object_t* _io_dispatch_refill(io_t* io, int32_t caller_length) {
-    io_job_t* job = _io_job_alloc(IO_OP_REFILL, io, _io_finish_refill);
+    io_job_t* job = _io_job_alloc(IO_OP_REFILL, io, _io_finish_refill, 0);
     job->caller_length = caller_length;
-    _io_anchor_in_flight(io, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    return _io_dispatch(job);
 }
 
 
@@ -243,10 +169,7 @@ static object_t* _io_dispatch_refill(io_t* io, int32_t caller_length) {
 // resets `buf_tail` and resolves the task to 0 — caller loops back to
 // io_write with whatever bytes were not yet accepted.
 static object_t* _io_dispatch_flush(io_t* io) {
-    io_job_t* job = _io_job_alloc(IO_OP_FLUSH_WRITE, io, _io_finish_flush_write);
-    _io_anchor_in_flight(io, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    return _io_dispatch(_io_job_alloc(IO_OP_FLUSH_WRITE, io, _io_finish_flush_write, 0));
 }
 
 
@@ -254,33 +177,27 @@ static object_t* _io_dispatch_open(str_t path, const char* mode, bool is_write) 
     // Allocate the io_t now (file=NULL until the IO thread fills it in).
     io_t* io = _io_alloc(NULL, true, is_write);
 
-    // Copy the path bytes into io->buf so the IO thread reads from a
+    // Copy the path bytes into the job so the IO thread reads from a
     // stable, non-compactable location (NUL-terminated for fopen). The path
     // string itself is eligible for GC compaction — we don't keep a
     // reference to it past this point.
-    str_copy_cstr(path, (char*)io->buf, IO_BUFFER_SIZE);
-
-    io_job_t* job = _io_job_alloc(IO_OP_OPEN, io, _io_finish_open);
+    io_job_t* job = _io_job_alloc(IO_OP_OPEN, io, _io_finish_open, _io_path_size(path));
+    str_copy_cstr(path, job->path, job->length);
     job->open_mode[0] = mode[0];
     job->open_mode[1] = mode[1];
     job->open_mode[2] = 0;
-    _io_anchor_in_flight(io, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    return _io_dispatch(job);
 }
 
 
 static object_t* _io_dispatch_close_with_flush(io_t* io) {
-    io_job_t* job = _io_job_alloc(IO_OP_CLOSE, io, _io_finish_close);
-    _io_anchor_in_flight(io, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    return _io_dispatch(_io_job_alloc(IO_OP_CLOSE, io, _io_finish_close, 0));
 }
 
 
 // --- finishers (run on a worker after the IO thread posts) ----------------
 
-static void _io_finish_refill(io_job_t* job) {
+static io_job_t* _io_finish_refill(io_job_t* job) {
     io_t* io = job->io;
     str_t result;
     if (job->eof) {
@@ -294,14 +211,14 @@ static void _io_finish_refill(io_job_t* job) {
         result = str_from_bytes(io->buf, k);
         io->buf_head = k;
     }
-    _io_resolve(job, result);
+    return _io_resolve(job, result);
 }
 
 
 // Like _io_finish_refill, but resolves to the refilled byte count rather than
 // consuming bytes into a string: the buffer is left full (buf_head = 0) for a
 // following io_take_line. None = EOF (0 bytes); a negative Int = errno.
-static void _io_finish_refill_status(io_job_t* job) {
+static io_job_t* _io_finish_refill_status(io_job_t* job) {
     io_t* io = job->io;
     object_t* result;
     if (job->eof) {
@@ -313,11 +230,11 @@ static void _io_finish_refill_status(io_job_t* job) {
         io->buf_tail = job->raw_result;
         result = integer_from_int32(job->raw_result);
     }
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
-static void _io_finish_flush_write(io_job_t* job) {
+static io_job_t* _io_finish_flush_write(io_job_t* job) {
     io_t* io = job->io;
     object_t* result;
     if (job->raw_result < 0) {
@@ -328,11 +245,11 @@ static void _io_finish_flush_write(io_job_t* job) {
         io->buf_tail = 0;
         result = integer_from_int32_noalloc(0);
     }
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
-static void _io_finish_open(io_job_t* job) {
+static io_job_t* _io_finish_open(io_job_t* job) {
     io_t* io = job->io;
     object_t* result;
     if (job->raw_result < 0) {
@@ -344,11 +261,11 @@ static void _io_finish_open(io_job_t* job) {
         io->buf_tail = 0;
         result = (object_t*)io;
     }
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
-static void _io_finish_close(io_job_t* job) {
+static io_job_t* _io_finish_close(io_job_t* job) {
     io_t* io = job->io;
     io->file = NULL;          // handle is now closed whether or not there was an error
     io->buf_tail = 0;
@@ -356,7 +273,7 @@ static void _io_finish_close(io_job_t* job) {
     object_t* result = (job->raw_result < 0)
         ? integer_from_int32_noalloc(job->raw_result)
         : NULL;
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
@@ -437,11 +354,7 @@ EXPORT object_t* io_refill(object_t* self) {
     int32_t avail = io->buf_tail - io->buf_head;
     if (avail > 0) return integer_from_int32(avail);
 
-    io_job_t* job = _io_job_alloc(IO_OP_REFILL, io, _io_finish_refill_status);
-    job->caller_length = 0;
-    _io_anchor_in_flight(io, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    return _io_dispatch(_io_job_alloc(IO_OP_REFILL, io, _io_finish_refill_status, 0));
 }
 
 
@@ -515,50 +428,41 @@ EXPORT object_t* io_write_range(object_t* self, str_t data, object_t* o_offset, 
 
 // --- filesystem metadata ----------------------------------------------------
 //
-// Both ops dispatch through the IO threadpool.  The scratch io_t is reused
-// purely as a stable, non-compactable buffer for the path string — its
-// `file`/`is_write`/buffer-state fields are not touched on these paths.
+// These dispatch through the IO threadpool, and carry their path in the job.
 
-static void _fs_finish_exists(io_job_t* job);
-static void _fs_finish_remove(io_job_t* job);
-static void _fs_finish_stat   (io_job_t* job);
+static io_job_t* _fs_finish_exists(io_job_t* job);
+static io_job_t* _fs_finish_remove(io_job_t* job);
+static io_job_t* _fs_finish_stat   (io_job_t* job);
 
 
 static object_t* _fs_dispatch_meta(str_t path, io_op_t op,
-                                   void (*finisher)(io_job_t*),
+                                   io_job_t* (*finisher)(io_job_t*),
                                    fs_file_info_t* aux) {
-    io_t* io = _io_alloc(NULL, false, false);
-
-    str_copy_cstr(path, (char*)io->buf, IO_BUFFER_SIZE);
-
-    io_job_t* job = _io_job_alloc(op, io, finisher);
-    if (aux) {
-        GC_STORE_MUTABLE_IN(job, job->fs_aux, 1, aux);
-    }
-    _io_anchor_in_flight(io, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    io_job_t* job = _io_job_alloc(op, NULL, finisher, _io_path_size(path));
+    str_copy_cstr(path, job->path, job->length);
+    job->fs_aux = aux;
+    return _io_dispatch(job);
 }
 
 
-static void _fs_finish_exists(io_job_t* job) {
+static io_job_t* _fs_finish_exists(io_job_t* job) {
     // raw_result is 0 or 1 — collapsed in the IO thread; never -errno on
     // this path (exists swallows all errors as `false`).
-    _io_resolve(job, str_word(integer_from_int32_noalloc(job->raw_result)));
+    return _io_resolve(job, str_word(integer_from_int32_noalloc(job->raw_result)));
 }
 
 
-static void _fs_finish_remove(io_job_t* job) {
+static io_job_t* _fs_finish_remove(io_job_t* job) {
     // raw_result is 0 (deleted) or -errno — post it as the task's Int result.
-    _io_resolve(job, str_word(integer_from_int32_noalloc(job->raw_result)));
+    return _io_resolve(job, str_word(integer_from_int32_noalloc(job->raw_result)));
 }
 
 
-static void _fs_finish_stat(io_job_t* job) {
+static io_job_t* _fs_finish_stat(io_job_t* job) {
     object_t* result = (job->raw_result < 0)
         ? integer_from_int32_noalloc(job->raw_result)
         : (object_t*)job->fs_aux;
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
@@ -628,28 +532,19 @@ EXPORT object_t* io_close(object_t* self) {
 
 // --- directory cursor ------------------------------------------------------
 
-static void _fs_finish_dir_open (io_job_t* job);
-static void _fs_finish_dir_next (io_job_t* job);
-static void _fs_finish_dir_close(io_job_t* job);
-
-
-static void _dir_anchor_in_flight(dir_t* dir, io_job_t* job) {
-    GC_STORE_MUTABLE_IN(dir, dir->in_flight, 1, job);
-}
+static io_job_t* _fs_finish_dir_open (io_job_t* job);
+static io_job_t* _fs_finish_dir_next (io_job_t* job);
+static io_job_t* _fs_finish_dir_close(io_job_t* job);
 
 
 EXPORT object_t* fs_open_dir(object_t* self, str_t path) {
     (void)self;
     dir_t* dir = (dir_t*)object_create((vtable_t*)&DIR_VTABLE);
-    // dirp=NULL, in_flight=NULL by object_create zero-fill.
-
-    str_copy_cstr(path, dir->path_buf, (int32_t)sizeof(dir->path_buf));
-
-    io_job_t* job = _io_job_alloc(IO_OP_DIR_OPEN, NULL, _fs_finish_dir_open);
-    GC_STORE_MUTABLE_IN(job, job->dir, 1, dir);
-    _dir_anchor_in_flight(dir, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    // dirp=NULL by object_create zero-fill.
+    io_job_t* job = _io_job_alloc(IO_OP_DIR_OPEN, NULL, _fs_finish_dir_open, _io_path_size(path));
+    str_copy_cstr(path, job->path, job->length);
+    job->dir = dir;
+    return _io_dispatch(job);
 }
 
 
@@ -657,11 +552,9 @@ EXPORT str_t fs_dir_next(object_t* self) {
     dir_t* dir = (dir_t*)self;
     if (dir == NULL || dir->dirp == NULL) return str_word(NULL);
 
-    io_job_t* job = _io_job_alloc(IO_OP_DIR_NEXT, NULL, _fs_finish_dir_next);
-    GC_STORE_MUTABLE_IN(job, job->dir, 1, dir);
-    _dir_anchor_in_flight(dir, job);
-    _io_enqueue(job);
-    return str_word(_io_as_task(job));
+    io_job_t* job = _io_job_alloc(IO_OP_DIR_NEXT, NULL, _fs_finish_dir_next, 0);
+    job->dir = dir;
+    return str_word(_io_dispatch(job));
 }
 
 
@@ -669,23 +562,21 @@ EXPORT object_t* fs_dir_close(object_t* self) {
     dir_t* dir = (dir_t*)self;
     if (dir == NULL || dir->dirp == NULL) return NULL;
 
-    io_job_t* job = _io_job_alloc(IO_OP_DIR_CLOSE, NULL, _fs_finish_dir_close);
-    GC_STORE_MUTABLE_IN(job, job->dir, 1, dir);
-    _dir_anchor_in_flight(dir, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    io_job_t* job = _io_job_alloc(IO_OP_DIR_CLOSE, NULL, _fs_finish_dir_close, 0);
+    job->dir = dir;
+    return _io_dispatch(job);
 }
 
 
-static void _fs_finish_dir_open(io_job_t* job) {
+static io_job_t* _fs_finish_dir_open(io_job_t* job) {
     object_t* result = (job->raw_result < 0)
         ? integer_from_int32_noalloc(job->raw_result)
         : (object_t*)job->dir;
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
-static void _fs_finish_dir_next(io_job_t* job) {
+static io_job_t* _fs_finish_dir_next(io_job_t* job) {
     dir_t* dir = job->dir;
     str_t result;
     if (dir->entry_eof) {
@@ -695,15 +586,15 @@ static void _fs_finish_dir_next(io_job_t* job) {
     } else {
         result = str_from_bytes((uint8_t*)dir->entry_buf, job->raw_result);
     }
-    _io_resolve(job, result);
+    return _io_resolve(job, result);
 }
 
 
-static void _fs_finish_dir_close(io_job_t* job) {
+static io_job_t* _fs_finish_dir_close(io_job_t* job) {
     object_t* result = (job->raw_result < 0)
         ? integer_from_int32_noalloc(job->raw_result)
         : NULL;
-    _io_resolve(job, str_word(result));
+    return _io_resolve(job, str_word(result));
 }
 
 
@@ -748,11 +639,10 @@ HIDDEN struct spawn_vtable SPAWN_VTABLE = {
 // the captured Strings, then either dispatch the next round or, once the
 // child has been reaped, resolve the first job's task — the one the caller
 // awaits — with the result.
-static void _spawn_finish(io_job_t* job) {
+static io_job_t* _spawn_finish(io_job_t* job) {
     spawn_t* spawn = job->spawn;
     if (job->raw_result < 0) {
-        _io_resolve(spawn->origin, str_word(integer_from_int32_noalloc(job->raw_result)));
-        return;
+        return _io_resolve(spawn->origin, str_word(integer_from_int32_noalloc(job->raw_result)));
     }
     // The chunks sit in `spawn`, on a page that never moves: appended in place.
     str_t output = str_append_bytes(spawn->output,
@@ -763,17 +653,17 @@ static void _spawn_finish(io_job_t* job) {
     GC_STORE_MUTABLE_IN(spawn, spawn->error_output, 1, error_output);
 
     if (!spawn->finished) {
-        io_job_t* next = _io_job_alloc(IO_OP_SPAWN, NULL, _spawn_finish);
-        GC_STORE_MUTABLE_IN(next, next->spawn, 1, spawn);
+        io_job_t* next = _io_job_alloc(IO_OP_SPAWN, NULL, _spawn_finish, 0);
+        next->spawn = spawn;
         _io_enqueue(next);
-        return;
+        return NULL;
     }
     spawn_result_t* result = (spawn_result_t*)object_create((vtable_t*)&SPAWN_RESULT_VTABLE);
     result->exit_code = spawn->exit_code;
     // Publish: result is marked-seen but not necessarily WALKED this cycle.
     GC_STORE_PUBLISH_IN(result, result->out, 1, spawn->output);
     GC_STORE_PUBLISH_IN(result, result->err, 1, spawn->error_output);
-    _io_resolve(spawn->origin, str_word((object_t*)result));
+    return _io_resolve(spawn->origin, str_word((object_t*)result));
 }
 
 
@@ -830,11 +720,10 @@ EXPORT object_t* process_run(object_t* self, str_t packed) {
     }
     argv[argument_count] = NULL;
 
-    io_job_t* job = _io_job_alloc(IO_OP_SPAWN, NULL, _spawn_finish);
-    GC_STORE_MUTABLE_IN(job, job->spawn, 1, spawn);
+    io_job_t* job = _io_job_alloc(IO_OP_SPAWN, NULL, _spawn_finish, 0);
+    job->spawn = spawn;
     GC_STORE_MUTABLE_IN(spawn, spawn->origin, 1, job);
-    _io_enqueue(job);
-    return _io_as_task(job);
+    return _io_dispatch(job);
 }
 
 

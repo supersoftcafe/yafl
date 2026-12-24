@@ -5,7 +5,7 @@
 # a codegen bug. Params initialise on entry; unreachable ops are skipped.
 # Phis read nothing unconditionally (their target writes on block entry);
 # a per-edge pass verifies each Phi source against its predecessor's exit
-# set. IfTask writes task_lhs/call_id_lhs only on the TAKEN branch.
+# set.
 # Python raises; the port returns violation strings for the driver.
 namespace Bootstrap::Lower::Ir::UninitCheck
 
@@ -46,11 +46,6 @@ fun computeEntrySets(function: Function): Dict<Int, Set<String>>
       () => found)
     ret fallsThrough(op) && index + 1 < size(ops) ? append(targets, index + 1) : targets
 
-  fun isBranchTarget(op: Operation, successor: Int): Bool
-    ret any(branchTargets(op), (target) => match(get(labels, target))
-      (at: Int) => at == successor
-      () => false)
-
   # meet = intersection; a change re-queues the successor. The worklist is a
   # SET of blocks still to visit, not a queue: a block is only re-queued
   # when its set SHRANK, so the analysis is monotone and reaches the same
@@ -66,18 +61,12 @@ fun computeEntrySets(function: Function): Dict<Int, Set<String>>
 
   fun step(state: _Flow, index: Int, names: Set<String>): _Flow
     let op = ops[index]
-    let writes = _writes(op)
-    let branchOnly = _branchOnlyWrites(op)
-    let exitFallthrough = fold(filter(writes, (written) => !contains(branchOnly, written)), names, add)
-    let exitBranch = fold(writes, names, add)
-    ret fold(successors(op, index), state,
-        (acc, successor) => joined(acc, successor, isBranchTarget(op, successor) ? exitBranch : exitFallthrough))
+    let after = fold(_writes(op), names, add)
+    ret fold(successors(op, index), state, (acc, successor) => joined(acc, successor, after))
 
   # ONE self-recursive stepper, so the loop is [tail] and runs in constant
   # stack: an -O3 mega-function's worklist overflowed the standard 8MB stack
-  # when the step was a mutual recursion. IfTask writes task_lhs and
-  # call_id_lhs *only* on the jumped-to branch; the fall-through does not see
-  # them as initialised.
+  # when the step was a mutual recursion.
   fun [tail] fixpoint(state: _Flow): Dict<Int, Set<String>>
     ret match(head(state.worklist))
       (index: Int) => match(get(state.entry, index))
@@ -112,13 +101,6 @@ fun _reads(op: Operation): List<String>
 
 fun _writes(op: Operation): List<String>
   ret stackVarNames(targets(op))
-
-# opGetLiveVars does not report IfTask's task_lhs / call_id_lhs: they land
-# only on the branch taken.
-fun _branchOnlyWrites(op: Operation): List<String>
-  ret match(op)
-    (task: IfTaskOperation) => stackVarNames(listOf(task.taskLhs, task.callIdLhs))
-    () => List()
 
 
 # ── verification ─────────────────────────────────────────────────────────────

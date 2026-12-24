@@ -15,6 +15,9 @@ will place the edge's copy. A Return of a whole marked value of the function's
 own result type is not a use: its Await is `returned`, and async lowering's
 hot path hands the pending value to the caller as it stands.
 
+A constant loaded just before an await is for the op that needs the awaited
+value too: loaded after the await instead, it needs no place in the frame.
+
 A CONSTRUCTION is the exception to "awaited where used": the values its
 initialising stores read are awaited before its allocation, so no suspension
 ever falls between a NewObject and those stores.
@@ -32,7 +35,7 @@ import dataclasses
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Operation, Call, Move, NewObject, Phi, Return, Await, Label, Jump
-from codegen.param import ObjectField, RValue, StackVariable, StructField
+from codegen.param import GlobalVariable, Integer, ObjectField, RValue, StackVariable, StructField
 from codegen.typedecl import Struct
 from lowering.task_abi import wrap_return_type, wrap_value
 
@@ -239,4 +242,21 @@ def _defer(fn: Function) -> Function:
     # pending source and its awaited names, each virtual its projections.
     kept = tuple((name, typ) for name, typ in fn.stack_vars.fields if name not in marked)
     new_vars = tuple((v.name, v.get_type()) for v in (*roots.values(), *fresh_vars))
-    return dataclasses.replace(fn, ops=tuple(new_ops), stack_vars=Struct(kept + new_vars))
+    return dataclasses.replace(fn, ops=_constants_after_awaits(new_ops), stack_vars=Struct(kept + new_vars))
+
+
+def _constants_after_awaits(ops: list[Operation]) -> tuple[Operation, ...]:
+    """Each run of constants loaded just before awaits, loaded after them instead."""
+    out: list[Operation] = []
+    held: list[Operation] = []
+    for op in ops:
+        if (isinstance(op, Move) and not op.keep and isinstance(op.target, StackVariable)
+                and isinstance(op.source, (GlobalVariable, Integer))):
+            held.append(op)
+        elif isinstance(op, Await):
+            out.append(op)
+        else:
+            out.extend(held)
+            held.clear()
+            out.append(op)
+    return tuple(out + held)

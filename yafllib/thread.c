@@ -1,6 +1,7 @@
 
 #define _GNU_SOURCE   // sched_getaffinity
 #include "yafl.h"
+#include "io_internal.h"
 #include "log.h"
 #include <pthread.h>
 #include <sched.h>
@@ -54,6 +55,7 @@ typedef struct {
 
 // When a thread that looks gives way (GIVING WAY, below).
 #define LOOK_FIRST_NS     2000
+#define SOON_NS           (100 * 1000)
 #define ALONE_NS          700   // giving way takes no longer when nobody else is there
 
 // When a worker that is to look for work is given up (WAKING, below).
@@ -82,10 +84,8 @@ typedef struct {
 
 // ── Each worker's inbox ──────────────────────────────────────────────────────
 //
-// Work from threads that are not workers (IO completions), or that a full
-// deque cannot take. Everyone takes the mutex, and it is where the worker
-// sleeps: the test for work and the wait happen under the lock a producer
-// takes to push and signal, so no wake-up is lost.
+// Work from threads that are not workers, or that a full deque cannot take.
+// Everyone takes the mutex, and it is where the worker sleeps.
 typedef struct worker_queue {
     pthread_mutex_t lock;
     pthread_cond_t  cond;
@@ -150,10 +150,10 @@ static _Atomic(bool)    _came_late = false;   // the last one to be woken had to
 static int32_t          _processors = 1;
 static _Atomic(int64_t) _looked_at __attribute__((aligned(CACHE_LINE_SIZE))) = 0;   // when a worker last did, or was last woken to
 
-// How long an idle worker looks for work before it sleeps (YAFL_SEARCH_US): about
+// How long an idle thread looks for work before it sleeps (YAFL_SEARCH_US): about
 // what it costs to sleep and be woken, so looking in vain at most doubles the
 // cost of resting.
-static int64_t _look_ns = 50 * 1000;
+HIDDEN int64_t thread_look_ns = 50 * 1000;
 
 
 EXPORT void declare_roots_thread(void(*declare)(object_t**)) {
@@ -163,6 +163,12 @@ EXPORT void declare_roots_thread(void(*declare)(object_t**)) {
 // `context` is the thread's yafl_worker: this may run on its behalf.
 static void declare_local_roots_thread(void* context, void(*declare)(object_t**)) {
     worker_t* worker = context;
+    declare((object_t**)&worker->leaf.o);
+    declare((object_t**)&worker->leaf_job);
+    declare((object_t**)&worker->top);
+    for (int32_t slots = 0; slots < FRAME_CLASSES; ++slots)
+        for (int32_t index = 0; index < worker->kept[slots]; ++index)
+            declare(&worker->frames[slots][index]);
     deque_t* deque = _deque_of(worker->id);
     intptr_t top    = atomic_load_explicit(&deque->top, memory_order_acquire);
     intptr_t bottom = atomic_load_explicit(&deque->bottom, memory_order_acquire);
@@ -256,13 +262,6 @@ EXPORT bool thread_work_accepting(void) {
 }
 
 
-static int64_t _now_ns(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 1000000000ll + now.tv_nsec;
-}
-
-
 // ── WAKING ──────────────────────────────────────────────────────────────────
 //
 // A push wakes a sleeper only when nobody is searching already, and a searcher that
@@ -305,7 +304,7 @@ static inline bool _nobody_searches(void) {
 // processor to the one it wakes, and then all who look for a sleeper would wait for
 // the lock until this worker has a processor again.
 static NOINLINE void _wake_a_sleeper(void) {
-    int64_t now    = _now_ns();
+    int64_t now    = thread_now();
     int32_t length = _queues->length;
     for (int32_t offset = 1; offset <= length; ++offset) {
         worker_queue_t* queue = &_queues->array[(yafl_worker.id + offset) % length];
@@ -333,7 +332,7 @@ static NOINLINE void _wake_a_sleeper(void) {
 
 static NOINLINE void _wake_or_watch(void) {
     int64_t looked_at = atomic_load_explicit(&_looked_at, memory_order_relaxed);
-    if (atomic_load_explicit(&_away, memory_order_relaxed) > 0 && _now_ns() - looked_at < AWAY_NS)
+    if (atomic_load_explicit(&_away, memory_order_relaxed) > 0 && thread_now() - looked_at < AWAY_NS)
         _watch(looked_at);
     else
         _wake_a_sleeper();
@@ -464,7 +463,7 @@ static void _inbox_push(worker_queue_t* queue, task_t* task) {
     bool wake   = asleep && !queue->woken;
     if (wake) {
         queue->woken    = true;
-        queue->woken_at = _now_ns();
+        queue->woken_at = thread_now();
         atomic_fetch_add(&_searching, 1);
         atomic_fetch_sub(&_sleepers, 1);
     }
@@ -496,9 +495,45 @@ static task_t* _inbox_pop(worker_queue_t* queue) {
 }
 
 
+// ── the IO done ─────────────────────────────────────────────────────────────
+
+// Pushed by the IO threads, newest first, and taken whole by any worker. A job
+// is a root until it has been finished (io_thread.c).
+static _Atomic(io_job_t*) _jobs_done = NULL;
+
+HIDDEN void thread_job_done(io_job_t* job) {
+    io_job_t* newest = atomic_load_explicit(&_jobs_done, memory_order_relaxed);
+    do
+        job->next = newest;
+    while (!atomic_compare_exchange_weak(&_jobs_done, &newest, job));
+    _wake_if_needed();
+}
+
 static bool _take_from_inbox(worker_queue_t* queue, fun_t* work) {
     *work = (fun_t){ .o = _inbox_pop(queue), .f = NULL };   // clean-stack fire: a deferred continuation
     return work->o != NULL;
+}
+
+// The oldest job done, to finish now; the others go where idle workers can
+// steal them.
+static bool _take_job_done(deque_t* deque, fun_t* work) {
+    if (atomic_load_explicit(&_jobs_done, memory_order_relaxed) == NULL)
+        return false;
+    io_job_t* job = atomic_exchange(&_jobs_done, NULL);
+    if (job == NULL)
+        return false;
+    while (job->next != NULL) {
+        io_job_t* older = job->next;
+        if (!_push(deque, (object_t*)job, (void*)_io_finish))
+            thread_job_done(job);
+        job = older;
+    }
+    *work = (fun_t){ .o = job, .f = (void*)_io_finish };
+    return true;
+}
+
+static bool _take_from_outside(deque_t* deque, worker_queue_t* queue, fun_t* work) {
+    return _take_from_inbox(queue, work) || _take_job_done(deque, work);
 }
 
 
@@ -523,39 +558,62 @@ static bool _take_from_inbox(worker_queue_t* queue, fun_t* work) {
 // too, this one sleeps. And one of them may have a long time to compute. Then this
 // thread is gone for a whole time slice, which is milliseconds.
 //
-// That is worth it: it happens where there are more workers than processors, and
-// there it costs more to be in the way.
+// For forks that is worth it: it happens where there are more workers than
+// processors, and there it costs more to be in the way. It is not where IO is
+// awaited, as all IO would wait. But a thread that looks for IO can tell which of
+// the two it has met. When it has looked in vain, and what it looked for came as
+// soon as it slept, it was in the way: from then on it gives way. When it was gone
+// for long, it stays put again, until being in the way has cost it as much.
 static thread_local int64_t _patience_ns = LEAST_PATIENCE_NS;
 static thread_local int64_t _stole_at    = 0;   // when, if what it stole is all it has done since
 static thread_local enum { ALONE, SHARED, NOT_KNOWN } _processor;   // are others there? (when it last gave way)
+static thread_local bool    _gives_way   = false;   // though it looks for IO
+static thread_local int64_t _lost_ns     = 0;       // when it was gone for long, less what staying has cost since
 
-// The time, once this worker has waited a little, and longer the longer ago it
-// `began` to look.
-static int64_t _look(int64_t began) {
-    int64_t now  = _now_ns();
+HIDDEN int64_t thread_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000000000ll + now.tv_nsec;
+}
+
+HIDDEN int64_t thread_look(int64_t began, bool for_io, _Atomic(int32_t)* away) {
+    int64_t now  = thread_now();
     int64_t wait = (now - began) / 8;
     int64_t next = now + (wait < 100 ? 100 : wait < 8000 ? wait : 8000);
     do {
-        if (now - began < LOOK_FIRST_NS) {
+        if (for_io ? !_gives_way : now - began < LOOK_FIRST_NS) {
             cpu_relax();
-            now = _now_ns();
+            now = thread_now();
             continue;
         }
         int64_t left = now;
-        // Not where it is alone, as `_away` is on a cache line that others read.
-        bool counted = _processor != ALONE;
+        // Not where it is alone, as `away` is on a cache line that others read.
+        bool counted = away != NULL && _processor != ALONE;
         if (counted)
-            atomic_fetch_add(&_away, 1);
+            atomic_fetch_add(away, 1);
         sched_yield();
         if (counted)
-            atomic_fetch_sub(&_away, 1);
-        now        = _now_ns();
+            atomic_fetch_sub(away, 1);
+        now        = thread_now();
         _processor = now - left > ALONE_NS ? SHARED : ALONE;
+        if (now - left > SOON_NS) {
+            _gives_way = false;
+            _lost_ns   = now - left;
+        }
     } while (now < next);
     return now;
 }
 
+HIDDEN void thread_slept(int64_t from, int64_t to) {
+    if (to - from < SOON_NS) {
+        _lost_ns  -= thread_look_ns;
+        _gives_way = _lost_ns <= 0;
+    }
+}
+
 static bool _any_from_outside(void) {
+    if (atomic_load_explicit(&_jobs_done, memory_order_relaxed) != NULL)
+        return true;
     for (int32_t index = 0; index < _queues->length; ++index)
         if (__atomic_load_n(&_queues->array[index].head, __ATOMIC_RELAXED) != NULL)
             return true;
@@ -577,10 +635,11 @@ typedef struct {
 } seen_t;
 
 // The worker to take work from, or -1: from its inbox, or a thief's patience is
-// up.
+// up. Its own index stands for IO that is done.
 static int32_t _worth_taking(seen_t* seen, int64_t now) {
     int32_t self = yafl_worker.id, length = _queues->length;
-    if (__atomic_load_n(&_queues->array[self].head, __ATOMIC_RELAXED) != NULL)
+    if (atomic_load_explicit(&_jobs_done, memory_order_relaxed) != NULL
+            || __atomic_load_n(&_queues->array[self].head, __ATOMIC_RELAXED) != NULL)
         return self;
     for (int32_t offset = 1; offset < length; ++offset) {
         int32_t victim = (self + offset) % length;
@@ -618,7 +677,7 @@ static bool _sleep(worker_queue_t* queue) {
         pthread_cond_wait(&queue->cond, &queue->lock);
     // Whoever wakes a sleeper moves it from one count to the other.
     if (queue->woken) {
-        atomic_store_explicit(&_came_late, _now_ns() - queue->woken_at > LATE_NS, memory_order_relaxed);
+        atomic_store_explicit(&_came_late, thread_now() - queue->woken_at > LATE_NS, memory_order_relaxed);
     } else {
         atomic_fetch_add(&_searching, 1);
         atomic_fetch_sub(&_sleepers, 1);
@@ -650,10 +709,13 @@ static void _ask_for_work(void) {
 static thread_local int64_t _rested_ns = 0;   // in all, since this worker last planned its turns
 
 // May this worker look on, or should it sleep? No more than half of them look at
-// once: the rest would only get in the way of those with work.
-static inline bool _may_look(void) {
+// once: the rest would only get in the way of those with work. One always may if there
+// is IO to wait for.
+static inline bool _may_look(bool for_io) {
     int32_t searching = atomic_load_explicit(&_searching, memory_order_relaxed);
-    return 2 * searching <= _queues->length && (searching == 1 || _processor != SHARED);
+    if (searching == 1)
+        return for_io || _queues->length > 1;
+    return 2 * searching <= _queues->length && _processor != SHARED;
 }
 
 static int32_t __attribute__((noinline)) _rest(worker_queue_t* queue) {
@@ -664,8 +726,8 @@ static int32_t __attribute__((noinline)) _rest(worker_queue_t* queue) {
     }
     _processor    = NOT_KNOWN;
     seen_t  seen  = { .since = { 0 } };
-    int64_t now   = _now_ns(), rested_at = now;
-    int64_t began = now, until = now + _look_ns;
+    int64_t now   = thread_now(), rested_at = now;
+    int64_t began = now, until = now + thread_look_ns;
     if (_stole_at != 0) {
         _patience_ns = now - _stole_at >= WORTH_STEALING_NS ? 0
                      : _patience_ns < LEAST_PATIENCE_NS     ? LEAST_PATIENCE_NS
@@ -676,16 +738,22 @@ static int32_t __attribute__((noinline)) _rest(worker_queue_t* queue) {
     for (bool asked = false; (victim = _worth_taking(&seen, now)) < 0; asked = true) {
         if (!asked)
             _ask_for_work();
-        if (_placed && now < until && _may_look()) {
-            now = _look(began);
+        bool for_io = atomic_load_explicit(&io_jobs_in_flight, memory_order_relaxed) > 0;
+        if (_placed && now < until && _may_look(for_io)) {
+            now = thread_look(began, for_io, &_away);
             atomic_store_explicit(&_looked_at, now, memory_order_relaxed);
             continue;
         }
-        bool found = _sleep(queue);   // work that it has seen, but left, is there yet
-        now = _now_ns();
-        if (!found) began = now;
+        int64_t slept_at = now;
+        bool    found    = _sleep(queue);   // work that it has seen, but left, is there yet
+        now = thread_now();
+        if (!found) {
+            if (for_io && slept_at >= until)
+                thread_slept(slept_at, now);
+            began = now;
+        }
         _placed = true;
-        until   = now + _look_ns;
+        until   = now + thread_look_ns;
     }
     if (victim != yafl_worker.id)
         _stole_at = now;
@@ -772,7 +840,7 @@ static uint32_t _turns_to_plan(uint32_t turns, int64_t each) {
 
 // Read the clock: has the oldest waited too long?
 static NOINLINE bool _plan_turns(deque_t* deque, uint32_t turn) {
-    int64_t  now   = _now_ns();
+    int64_t  now   = thread_now();
     uint32_t turns = turn - _planned_on;
     int64_t  each  = (now - _planned_at - _rested_ns) / turns;
     _tiny_turns    = each < TINY_TURN_NS;
@@ -843,9 +911,8 @@ HIDDEN noreturn void __exit__(object_t* self, object_t* arg) {
     if (arg != NULL && !((uintptr_t)arg & PTR_TAG_MASK)) {
         // Forwarding-aware vtable read (compaction may have relocated arg).
         vtable_t* vt = object_get_vtable(arg);
-        if (vt == (vtable_t*)&TASK_OBJ_VTABLE) {
+        if (vt == (vtable_t*)&TASK_OBJ_VTABLE || vt->implements_array[0] == (vtable_t*)&TASK_OBJ_VTABLE)
             int_status = ((task_obj_t*)arg)->result;
-        }
     }
 
     int overflow;
@@ -902,7 +969,7 @@ static NOINLINE void _thread_work(void* param) {
         __entrypoint__(NULL, (fun_t){ .f=__exit__, .o=NULL });
     }
 
-    _planned_at = _now_ns();
+    _planned_at = thread_now();
     for (uint32_t turn = 1;; ++turn) {
         // A worker that processes a long run of short, straight-line callbacks
         // (no loops of their own, so no backedge safe-points) would otherwise
@@ -913,10 +980,31 @@ static NOINLINE void _thread_work(void* param) {
         GC_SAFE_POINT();
 
         // Every other turn.
-        bool outside = turn % 2 != 0 && __atomic_load_n(&queue->head, __ATOMIC_RELAXED) != NULL;
+        bool outside = turn % 2 != 0
+            && (atomic_load_explicit(&_jobs_done, memory_order_relaxed) != NULL
+                || __atomic_load_n(&queue->head, __ATOMIC_RELAXED) != NULL);
         bool oldest  = !outside && _oldest_first(deque, turn);
 
         object_t* next = deque->next;
+        void* leaf = yafl_worker.leaf.f;
+        if (leaf != NULL) {
+            // The chain has suspended, and this worker is free to run the fork
+            // it awaits. (Nobody idle loses by that: it is the only work here,
+            // or there is older for them to steal.)
+            if (next == NULL && !outside && !oldest) {
+                // Its two halves are read one by one, as they were written just
+                // now (task_yielded): one load of both would have to wait until
+                // the stores are through.
+                object_t* object = yafl_worker.leaf.o;
+                yafl_worker.leaf = (fun_t){ NULL, NULL };
+                task_chain_visible();
+                _run((fun_t){ .f = leaf, .o = object });
+                continue;
+            }
+            task_announce();
+        } else if (yafl_worker.leaf_job != NULL) {
+            task_announce();
+        }
         if (next != NULL) {
             deque->next = NULL;
             if (!outside && !oldest) {
@@ -927,7 +1015,7 @@ static NOINLINE void _thread_work(void* param) {
         }
         fun_t work;
         if (outside) {
-            if (!_take_from_inbox(queue, &work))
+            if (!_take_from_outside(deque, queue, &work))
                 continue;
         } else if (oldest) {
             if (_steal(deque, &work)) {
@@ -935,7 +1023,7 @@ static NOINLINE void _thread_work(void* param) {
                 _open(deque, turn, work);
             }
             continue;
-        } else if (!_take(deque, turn, &work) && !_take_from_inbox(queue, &work)) {
+        } else if (!_take(deque, turn, &work) && !_take_from_outside(deque, queue, &work)) {
             int32_t whose = _rest(queue);
             if (whose == thread_id
                     || (!_take_from_inbox(&_queues->array[whose], &work) && !_steal(_deque_of(whose), &work)))
@@ -1008,7 +1096,7 @@ static void _thread_init() {
         _backlog_limit = per_worker * thread_count;
         _count_every   = per_worker < 4 ? 1 : per_worker / 4;
         if ((env = getenv("YAFL_SEARCH_US")) && *env)
-            _look_ns = strtoll(env, NULL, 10) * 1000;
+            thread_look_ns = strtoll(env, NULL, 10) * 1000;
     }
     _map_deques(thread_count);
 

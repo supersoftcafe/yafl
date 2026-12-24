@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import reduce
 from typing import Iterable
 
-from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi
+from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi
 from codegen.ir import Function, Object, Global
 from codegen.param import ObjectField, StackVariable, GlobalVariable, NewStruct, GlobalFunction, Integer, Float, RValue, \
     StructField, InitArray, RuntimeInvoke, String, VirtualFunction, PointerTo, NullPointer, NewStructTyped, IntegerEqualsConstant, NullPattern, TagTask, ZeroOf, SyncWrap, ObjectVtableEquals, ArrayElement, VtableDiscriminator, StaticObjectReference, FunctionField, NarrowInteger, MakeFunction, FieldOffset
@@ -126,9 +126,6 @@ def op_references(op: Operation) -> References:
         case NewObject():
             x = References(objects=frozenset([op.name]))
             return rparam_references(op.register) | ((x | rparam_references(op.size)) if op.size else x)
-
-        case IfTask():
-            return rparam_references(op.condition) | rparam_references(op.task_source)
 
         case AssertNotTask():
             return rparam_references(op.condition)

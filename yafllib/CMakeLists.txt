@@ -302,6 +302,9 @@ add_yafl_test(test_fork_once)
 # test_backlog: how many forks may wait is a limit on the whole pool, not on each
 # worker.
 add_yafl_test(test_backlog)
+# test_frames: a suspended function's frame, and the order in which a chain of
+# them comes back.
+add_yafl_test(test_frames)
 # test_turns: older work and finished IO run though a worker keeps making new
 # work, and so does a fork past a full deque.
 add_yafl_test(test_turns)

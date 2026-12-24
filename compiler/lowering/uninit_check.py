@@ -12,7 +12,7 @@ produced the IR, or in this pass's CFG model.
 
 from __future__ import annotations
 
-from codegen.ops import Operation, Label, IfTask, Phi
+from codegen.ops import Operation, Label, Phi
 from codegen.param import StackVariable
 from codegen.ir import Function
 from codegen.gen import Application
@@ -54,27 +54,8 @@ def _reads_writes(op: Operation) -> tuple[frozenset[str], frozenset[str]]:
         writes = frozenset({op.target.name}) if isinstance(op.target, StackVariable) else frozenset()
         return frozenset(), writes
 
-    reads_v, writes_v = op.get_live_vars()
-    reads, writes = _names(reads_v), _names(writes_v)
-
-    # Operation.get_live_vars() does not report IfTask's task_lhs / call_id_lhs
-    # writes because IfTask is a conditional jump and the writes only land
-    # on the jumped-to branch.  We conservatively treat them as writes on
-    # that branch by noting them here; the caller handles the branch split.
-    if isinstance(op, IfTask):
-        writes = writes | _iftask_taken_writes(op)
-
-    return reads, writes
-
-
-def _iftask_taken_writes(op: IfTask) -> frozenset[str]:
-    """Subset of written names that only land on the branch taken."""
-    s: set[str] = set()
-    if isinstance(op.task_lhs, StackVariable):
-        s.add(op.task_lhs.name)
-    if isinstance(op.call_id_lhs, StackVariable):
-        s.add(op.call_id_lhs.name)
-    return frozenset(s)
+    reads, writes = op.get_live_vars()
+    return _names(reads), _names(writes)
 
 
 def compute_entry_sets(fn: Function) -> "list[frozenset[str] | None]":
@@ -100,29 +81,10 @@ def compute_entry_sets(fn: Function) -> "list[frozenset[str] | None]":
         e = entry[i]
         if e is None:
             continue
-        op = ops[i]
-        reads, writes = _reads_writes(op)
-
-        # IfTask writes task_lhs/call_id_lhs *only* on the jumped-to branch;
-        # fall-through does not see them as initialised.
-        if isinstance(op, IfTask):
-            branch_only = _iftask_taken_writes(op)
-            fallthrough_writes = writes - branch_only
-            branch_writes = writes
-        else:
-            branch_only = frozenset()
-            fallthrough_writes = writes
-            branch_writes = writes
-
-        exit_fallthrough = e | fallthrough_writes
-        exit_branch = e | branch_writes
-
+        after = e | _reads_writes(ops[i])[1]
         for succ in _successors(ops, labels, i):
-            is_branch_target = any(labels.get(target) == succ for target in op.branch_targets())
-            incoming = exit_branch if is_branch_target else exit_fallthrough
-
             old = entry[succ]
-            new = incoming if old is None else (old & incoming)
+            new = after if old is None else (old & after)
             if new != old:
                 entry[succ] = new
                 worklist.append(succ)

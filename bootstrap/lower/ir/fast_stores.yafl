@@ -68,7 +68,7 @@ fun _killsEverything(op: Operation): Bool
   ret match(op)
     (:CallOperation|NewObjectOperation) => true
     () if any(allParams(op), (param) => param is RuntimeInvoke) => true
-    (:MoveOperation|LabelOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => false
+    (:MoveOperation|LabelOperation|JumpOperation|JumpIfOperation|AssertNotTaskOperation) => false
     (:SwitchJumpOperation|ReturnOperation|ReturnVoidOperation|AbortOperation|PhiOperation) => false
     () => true
 
@@ -77,15 +77,6 @@ fun _killsEverything(op: Operation): Bool
 
 # The fact set after `op`, given the set before it.
 fun _step(op: Operation, fresh: Set<String>): Set<String>
-  # Anything this op WRITES no longer holds what it held: opPublishes only
-  # inspects reads, so the kill has to be explicit. IfTaskOperation assigns taskLhs
-  # and callIdLhs on the side and reports NO writes at all from
-  # opGetLiveVars, so it needs naming here.
-  fun written(): List<RValue>
-    ret match(op)
-      (task: IfTaskOperation) => concat(listOf(task.taskLhs), listOf(task.callIdLhs))
-      () => opGetLiveVars(op).writes
-
   fun removeLocal(names: Set<String>, param: RValue): Set<String>
     ret match(param)
       (local: StackVariable) => remove(names, local.name)
@@ -101,7 +92,9 @@ fun _step(op: Operation, fresh: Set<String>): Set<String>
     # one object, not a publication.
     (:MoveOperation(target = target: StackVariable, source = source: StackVariable)) if contains(fresh, source.name) =>
         add(fresh, target.name)
-    () => fold(written(), filter(fresh, (name) => !opPublishes(op, name)), removeLocal)
+    # Anything this op WRITES no longer holds what it held: opPublishes only
+    # inspects reads, so the kill has to be explicit.
+    () => fold(opGetLiveVars(op).writes, filter(fresh, (name) => !opPublishes(op, name)), removeLocal)
 
 # The fact on entering `op`: a Label meets what arrives on its jump edges.
 fun _entered(op: Operation, fact: Set<String>, arriving: Dict<String, Set<String>>): Set<String>

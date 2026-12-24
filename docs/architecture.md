@@ -28,6 +28,8 @@ A library is source code, kept as a folder with a `yafl.toml` manifest or packag
 
 On startup a thread pool is created with exactly one thread per CPU thread. Work is scheduled on to threads by enqueueing it to their individual work queues as a function pointer (more on those later). Great effort is put into reducing the need for thread safe primitives in queue management, but they can't be entirely avoided. I feel that this innocently small area of code will end up being an area for huge optimisation efforts.
 
+How the queues and the workers work now is in [Tasks and workers](tasks.md).
+
 It's important to note that the YAFL programmer will know nothing about this thread pool, nor indeed threads. They get it all for free thanks to the compiler.
 
 ## Async lowering (task-based)

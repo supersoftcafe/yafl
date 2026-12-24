@@ -69,7 +69,7 @@ from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import (
     Operation, Move, Call, NewObject, Return, ReturnVoid, Abort,
-    Label, Jump, JumpIf, IfTask, AssertNotTask, SwitchJump, Phi,
+    Label, Jump, JumpIf, AssertNotTask, SwitchJump, Phi,
 )
 from codegen.param import StackVariable, ObjectField, RuntimeInvoke
 from lowering.escapes import op_publishes
@@ -78,7 +78,7 @@ from lowering.escapes import op_publishes
 # Ops whose effect on the fact set this pass models. Anything else — a new op
 # kind added later — falls to the `__kills_everything` default, so an
 # unmodelled op costs optimisation, never soundness.
-_MODELLED = (Move, Label, Jump, JumpIf, IfTask, AssertNotTask, SwitchJump,
+_MODELLED = (Move, Label, Jump, JumpIf, AssertNotTask, SwitchJump,
              Return, ReturnVoid, Abort, Phi)
 
 _MAX_SWEEPS = 8     # bounded; the sets are finite and shrink monotonically
@@ -114,13 +114,7 @@ def __step(op: Operation, fresh: frozenset[str]) -> frozenset[str]:
     survivors = {n for n in fresh if not op_publishes(op, n)}
     # Anything this op WRITES no longer holds what it held: `op_publishes`
     # only inspects reads, so the kill has to be explicit.
-    written = {sv.name for sv in op.get_live_vars()[1]}
-    if isinstance(op, IfTask):
-        # IfTask assigns `task_lhs` and `call_id_lhs` on the side and reports
-        # NO writes at all from get_live_vars, so it needs naming here.
-        written |= {p.name for p in (op.task_lhs, op.call_id_lhs)
-                    if isinstance(p, StackVariable)}
-    return frozenset(survivors - written)
+    return frozenset(survivors - {sv.name for sv in op.get_live_vars()[1]})
 
 
 def __arriving(ops: tuple[Operation, ...], universe: frozenset[str]) -> dict[str, frozenset[str]]:

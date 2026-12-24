@@ -1,7 +1,7 @@
 """`[future]` functions: the body runs on a worker, and a call answers later.
 
 A `[future]` function's first step is the runtime's `future_yield` (yafllib
-task.c), a foreign call that may suspend. It hands back a task that is
+yafl.h), a foreign call that may suspend. It hands back a task that is
 already complete, so async_lower suspends on it like any latent await: the
 function saves its frame and returns its own task to the caller, and
 registering the continuation is what posts it to another worker, which runs

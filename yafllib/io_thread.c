@@ -19,67 +19,155 @@ extern char** environ;
 
 
 // IO_JOB_VTABLE.  is_mutable=1 keeps the page from being compacted, and
-// every GC-pointer field on the job is listed in the mask: tracing
-// through next_in_io_queue is redundant with the per-handle in_flight
-// rooting in normal operation, but the mask is a contract — every GC
-// pointer the struct holds *must* be declared.
+// every GC-pointer field on the job is listed in the mask. Its links to other
+// jobs are not: each job is a root in its own right while it is linked.
 HIDDEN struct io_job_vtable IO_JOB_VTABLE = {
-    .object_size              = sizeof(io_job_t),
-    .array_el_size            = 0,
+    .object_size              = offsetof(io_job_t, path),
+    .array_el_size            = 1,
     .object_pointer_locations = maskof(io_job_t, .task.callback.o)
                               | maskof(io_job_t, .task.next)
                               | maskof(io_job_t, .task.result.head)
-                              | maskof(io_job_t, .next_in_io_queue)
                               | maskof(io_job_t, .io)
-                              | maskof(io_job_t, .completion_task)
                               | maskof(io_job_t, .fs_aux)
                               | maskof(io_job_t, .dir)
                               | maskof(io_job_t, .spawn),
     .array_el_pointer_locations = 0,
     .functions_mask           = 0,
-    .array_len_offset         = 0,
+    .array_len_offset         = offsetof(io_job_t, length),
     .is_mutable               = 1,
     .name                     = "io_job",
     .implements_array         = VTABLE_IMPLEMENTS(0),
 };
 
 
-// Plain mutex+condvar MPMC queue.  The queue linkage is NOT a GC root: in-flight
-// jobs are kept reachable by a separate worker-managed list (see _io_inflight_*
-// in io.c), so the IO threads — which are not GC-scanned and must not touch GC
-// state — only ever move plain pointers around here.
-static pthread_mutex_t _io_queue_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  _io_queue_cond = PTHREAD_COND_INITIALIZER;
-static io_job_t*       _io_queue_head = NULL;
+// ── the queue ────────────────────────────────────────────────────────────────
+//
+// One lock covers the queue to the IO threads and the list of jobs in flight.
+//
+// A job handed over must stay reachable, but its references otherwise leave the
+// GC's view: the queue, the list of jobs done and the IO threads' stacks are
+// not scanned. So every job is held in a doubly-linked list until its finisher
+// has run, and the list is a GC root. Only worker threads change that list, so
+// the collector's worker-thread-only invariants hold; the lock serialises them
+// and the root walk. The IO threads, which must not touch GC state, only ever
+// move plain pointers around here.
+//
+// An IO thread that runs out of jobs LOOKS for another for a moment before it
+// sleeps, as a worker does (_rest, thread.c), so that a program which asks one
+// thing after another need not wake a thread for each. One of them looks at a
+// time. A thread that is woken counts as looking from the moment it is told to
+// wake, so that the jobs which arrive meanwhile wake nobody else; it wakes the
+// next one itself if it finds more than it can take.
+//
+// The one that fell asleep last is woken first. What it needs is likely to be in
+// the cache still, and it alone can learn from what came of its looking
+// (thread_slept).
+static pthread_mutex_t _io_lock = PTHREAD_MUTEX_INITIALIZER;
+static io_job_t*       _io_queue_head = NULL;   // also read without the lock, by a thread that looks
 static io_job_t*       _io_queue_tail = NULL;
+static io_job_t*       _io_in_flight_head = NULL;
+static bool            _io_looking = false;
 
+typedef struct {
+    pthread_cond_t cond;
+    bool           woken;
+} io_thread_t;
 
-HIDDEN void _io_enqueue(io_job_t* job) {
-    atomic_store(&job->next_in_io_queue, NULL);
-    pthread_mutex_lock(&_io_queue_lock);
-    if (_io_queue_tail) {
-        atomic_store(&_io_queue_tail->next_in_io_queue, job);
-        _io_queue_tail = job;
-    } else {
-        _io_queue_head = job;
-        _io_queue_tail = job;
-    }
-    pthread_cond_signal(&_io_queue_cond);
-    pthread_mutex_unlock(&_io_queue_lock);
+static io_thread_t  _io_threads[IO_THREAD_COUNT];
+static io_thread_t* _io_asleep[IO_THREAD_COUNT];   // a stack
+static int32_t      _io_asleep_count = 0;
+
+HIDDEN _Atomic(int32_t) io_jobs_in_flight = 0;
+
+// Under the lock: the thread to signal once the caller has let go of it, or NULL.
+static io_thread_t* _io_wake_one(void) {
+    if (_io_queue_head == NULL || _io_asleep_count == 0 || _io_looking)
+        return NULL;
+    io_thread_t* thread = _io_asleep[--_io_asleep_count];
+    _io_looking = thread->woken = true;
+    return thread;
 }
 
+HIDDEN void _io_enqueue(io_job_t* job) {
+    job->next      = NULL;
+    job->root_prev = NULL;
+    atomic_fetch_add_explicit(&io_jobs_in_flight, 1, memory_order_relaxed);
+    pthread_mutex_lock(&_io_lock);
+    job->root_next = _io_in_flight_head;
+    if (_io_in_flight_head) _io_in_flight_head->root_prev = job;
+    _io_in_flight_head = job;
+    if (_io_queue_tail) _io_queue_tail->next = job;
+    else __atomic_store_n(&_io_queue_head, job, __ATOMIC_RELAXED);
+    _io_queue_tail = job;
+    io_thread_t* wake = _io_wake_one();
+    pthread_mutex_unlock(&_io_lock);
+    if (wake) pthread_cond_signal(&wake->cond);
+}
 
-static io_job_t* _io_dequeue(void) {
-    pthread_mutex_lock(&_io_queue_lock);
+HIDDEN void _io_finished(io_job_t* job) {
+    pthread_mutex_lock(&_io_lock);
+    if (job->root_prev) job->root_prev->root_next = job->root_next;
+    else                _io_in_flight_head        = job->root_next;
+    if (job->root_next) job->root_next->root_prev = job->root_prev;
+    pthread_mutex_unlock(&_io_lock);
+    // Only this thread's stack holds it now, which may have been scanned before
+    // the list, a root, is.
+    GC_MARK_SEEN((object_t*)job);
+    atomic_fetch_sub_explicit(&io_jobs_in_flight, 1, memory_order_relaxed);
+}
+
+static roots_declaration_func_t _io_prev_roots;
+static void _io_declare_roots(void(*declare)(object_t**)) {
+    _io_prev_roots(declare);
+    // Mark each job directly (rather than chaining through root_next, which is
+    // not GC-traced) so a job removed mid-cycle by another worker stays marked
+    // for this cycle and newly added ones are simply caught next cycle.
+    pthread_mutex_lock(&_io_lock);
+    for (io_job_t* j = _io_in_flight_head; j != NULL; j = j->root_next) {
+        io_job_t* t = j;
+        declare((object_t**)&t);
+    }
+    pthread_mutex_unlock(&_io_lock);
+}
+
+// Look for a job for a moment.
+static bool _io_look(void) {
+    int64_t began = thread_now();
+    for (int64_t now = began; now < began + thread_look_ns; now = thread_look(began, true, NULL))
+        if (__atomic_load_n(&_io_queue_head, __ATOMIC_RELAXED) != NULL)
+            return true;
+    return false;
+}
+
+static io_job_t* _io_dequeue(io_thread_t* self) {
+    bool looking = false;   // this thread is the one that _io_looking says there is
+    pthread_mutex_lock(&_io_lock);
     while (_io_queue_head == NULL) {
-        pthread_cond_wait(&_io_queue_cond, &_io_queue_lock);
+        bool looked = looking || !_io_looking;
+        if (looked) {
+            looking = _io_looking = true;
+            pthread_mutex_unlock(&_io_lock);
+            bool found = _io_look();
+            pthread_mutex_lock(&_io_lock);
+            if (found || _io_queue_head != NULL) continue;
+            looking = _io_looking = false;
+        }
+        int64_t slept_at = thread_now();
+        _io_asleep[_io_asleep_count++] = self;
+        while (!self->woken)
+            pthread_cond_wait(&self->cond, &_io_lock);
+        self->woken = false;
+        looking = true;
+        if (looked)
+            thread_slept(slept_at, thread_now());
     }
     io_job_t* job = _io_queue_head;
-    io_job_t* next = atomic_load(&job->next_in_io_queue);
-    _io_queue_head = next;
-    if (next == NULL) _io_queue_tail = NULL;
-    atomic_store(&job->next_in_io_queue, NULL);
-    pthread_mutex_unlock(&_io_queue_lock);
+    __atomic_store_n(&_io_queue_head, job->next, __ATOMIC_RELAXED);
+    if (job->next == NULL) _io_queue_tail = NULL;
+    if (looking) _io_looking = false;
+    io_thread_t* wake = _io_wake_one();
+    pthread_mutex_unlock(&_io_lock);
+    if (wake) pthread_cond_signal(&wake->cond);
     return job;
 }
 
@@ -215,10 +303,8 @@ static void _io_run_spawn(io_job_t* job) {
 
 
 static void* _io_thread_main(void* arg) {
-    (void)arg;
-
     for (;;) {
-        io_job_t* job = _io_dequeue();
+        io_job_t* job = _io_dequeue(arg);
         io_t*     io  = job->io;
 
         switch (job->op) {
@@ -258,9 +344,9 @@ static void* _io_thread_main(void* arg) {
         } break;
 
         case IO_OP_OPEN: {
-            // Path is in io->buf, null-terminated by the worker.
+            // The path is null-terminated by the worker.
             errno = 0;
-            FILE* f = fopen((const char*)io->buf, job->open_mode);
+            FILE* f = fopen(job->path, job->open_mode);
             if (f) {
                 setvbuf(f, NULL, _IONBF, 0);   // we buffer in io_t, not stdio
                 // CLOSE-ON-EXEC for the same reason as the spawn pipes: without
@@ -296,7 +382,7 @@ static void* _io_thread_main(void* arg) {
             // access() with F_OK distinguishes "exists" from "doesn't exist"
             // and from "exists but isn't readable" (the latter still counts
             // as existing).  Any non-zero return collapses to false.
-            job->raw_result = (access((const char*)io->buf, F_OK) == 0) ? 1 : 0;
+            job->raw_result = (access(job->path, F_OK) == 0) ? 1 : 0;
         } break;
 
         case IO_OP_FS_STAT: {
@@ -305,7 +391,7 @@ static void* _io_thread_main(void* arg) {
             // no GC interaction — fs_aux is on an is_mutable=1 page.
             struct stat st;
             errno = 0;
-            if (stat((const char*)io->buf, &st) == 0) {
+            if (stat(job->path, &st) == 0) {
                 fs_file_info_t* fi = job->fs_aux;
                 // off_t / time_t can exceed int32; we truncate.  Source files
                 // up to 2 GiB and mtime through 2038 fit; extending the
@@ -325,7 +411,7 @@ static void* _io_thread_main(void* arg) {
             // remove() deletes a file or an empty directory; the caller sees
             // 0 or -errno.  No allocation, no GC interaction.
             errno = 0;
-            job->raw_result = (remove((const char*)io->buf) == 0) ? 0 : -errno;
+            job->raw_result = (remove(job->path) == 0) ? 0 : -errno;
         } break;
 
         case IO_OP_FS_MKDIR: {
@@ -336,14 +422,14 @@ static void* _io_thread_main(void* arg) {
             // 0777 is deliberate: the process umask decides the real mode,
             // exactly as Path.mkdir() leaves it.
             errno = 0;
-            int rc = mkdir((const char*)io->buf, 0777);
+            int rc = mkdir(job->path, 0777);
             job->raw_result = (rc == 0 || errno == EEXIST) ? 0 : -errno;
         } break;
 
         case IO_OP_DIR_OPEN: {
             dir_t* dir = job->dir;
             errno = 0;
-            DIR* dp = opendir(dir->path_buf);
+            DIR* dp = opendir(job->path);
             dir->dirp = dp;             // non-GC field; safe to write
             job->raw_result = dp ? 0 : -errno;
         } break;
@@ -386,21 +472,18 @@ static void* _io_thread_main(void* arg) {
         } break;
         }
 
-        // Hand the completion task back to its originating worker.  The
-        // completion_task is pre-allocated and its callback registered at job
-        // creation, so the IO thread does no allocation and no GC writes here.
-        thread_work_post((object_t*)job->completion_task);
+        // Any worker can finish it. No allocation and no GC writes here.
+        thread_job_done(job);
     }
     return NULL;
 }
 
 
-HIDDEN void _io_inflight_roots_register(void);   // io.c
-
 HIDDEN void _io_threadpool_init(void) {
-    _io_inflight_roots_register();
-    for (intptr_t i = 0; i < IO_THREAD_COUNT; ++i) {
+    _io_prev_roots = add_roots_declaration_func(_io_declare_roots);
+    for (int32_t i = 0; i < IO_THREAD_COUNT; ++i) {
         pthread_t t;
-        pthread_create(&t, NULL, _io_thread_main, (void*)i);
+        pthread_cond_init(&_io_threads[i].cond, NULL);
+        pthread_create(&t, NULL, _io_thread_main, &_io_threads[i]);
     }
 }
