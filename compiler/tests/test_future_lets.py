@@ -1,7 +1,7 @@
 """`[future]` lets: the initialiser is posted to the worker pool at bind time;
 the binding's slot holds the deferred stub (the `[lazy]` machinery), and every
 read forces — parking on the completion if the worker hasn't finished, memoised
-thereafter. When the pool isn't accepting (YAFL_TASK_BACKLOG exceeded) the post
+thereafter. When the pool isn't accepting (YAFL_TASK_BACKLOG=0) the post
 is skipped and the binding degrades to plain lazy: first read evaluates.
 Semantics are identical to the same program without the attribute — only the
 timing overlaps. Structural tests only (no timing assertions — shared host).

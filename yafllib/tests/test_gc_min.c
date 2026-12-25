@@ -2,7 +2,6 @@
 // Compile-time knobs control which factors are present.
 //
 // USE_TASKS=1        — include task machinery (default 1)
-// USE_CROSS_THREAD=1 — use thread_work_post_parallel vs thread_dispatch (default 1)
 // N_WORKERS=2        — number of worker threads (default 2)
 // ALLOC_TYPE=0       — 0=strings, 1=integers, 2=mutable task_obj (default 0)
 // ALLOC_STR_LEN=16   — length of strings allocated per iteration (default 16)
@@ -29,10 +28,6 @@
 
 #ifndef USE_TASKS
 #define USE_TASKS 1
-#endif
-
-#ifndef USE_CROSS_THREAD
-#define USE_CROSS_THREAD 1
 #endif
 
 // ALLOC_TYPE: 0=string, 1=integer, 2=mutable(task_obj)
@@ -178,11 +173,7 @@ static void _do_iteration(void) {
     task_on_complete((object_t*)ct, (fun_t){.f=(void*)_run_finisher, .o=(object_t*)task});
     _in_flight_completion = ct;
 
-#if USE_CROSS_THREAD
-    thread_work_post_parallel((object_t*)ct);
-#else
     thread_work_post((object_t*)ct);
-#endif
 }
 
 #else // !USE_TASKS
@@ -204,14 +195,7 @@ static void _finisher_notask(object_t* unused) {
 
 static void _do_iteration(void) {
     fun_t action = (fun_t){.f=(void*)_finisher_notask, .o=NULL};
-#if USE_CROSS_THREAD
-    // Create a dispatch task and post it to a (possibly different) worker.
-    task_t* ct = (task_t*)task_create(NULL);
-    task_on_complete((object_t*)ct, action);
-    thread_work_post_parallel((object_t*)ct);
-#else
     thread_dispatch(action);
-#endif
 }
 
 #endif // USE_TASKS
@@ -236,9 +220,9 @@ static void _entrypoint(object_t* self, fun_t continuation) {
     pthread_create(&watchdog, NULL, _watchdog_main, NULL);
     pthread_detach(watchdog);
 
-    printf("test_gc_min: iters=%d allocs_per=%d tasks=%d cross=%d alloc_type=%d str_len=%d\n",
+    printf("test_gc_min: iters=%d allocs_per=%d tasks=%d alloc_type=%d str_len=%d\n",
            REPRO_ITERATIONS, ALLOCS_PER_ITER,
-           USE_TASKS, USE_CROSS_THREAD, ALLOC_TYPE, ALLOC_STR_LEN);
+           USE_TASKS, ALLOC_TYPE, ALLOC_STR_LEN);
     fflush(stdout);
     _do_iteration();
 }

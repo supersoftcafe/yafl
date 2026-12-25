@@ -25,11 +25,14 @@ have not read is a guess.
    hunk the issue does not need, and for each deleted line, find what it did and check that something still does it.
 3. **Parity.** `bootstrap/` is a port of `compiler/`: both have the change, with the same mechanism, names and data
    structures, unless the PR says why not.
-4. **Clarity.** A reader can tell what each new function, type and file is for, and find their way: the entry point
+4. **Portable C.** C code works on the common 32-bit and 64-bit architectures, and assumes no byte order. Each value has
+   the C type meant for its purpose: `size_t` for a size or an index into memory, `uintptr_t` for an address held as a
+   number, `int64_t` only where the value needs 64 bits on every target.
+5. **Clarity.** A reader can tell what each new function, type and file is for, and find their way: the entry point
    first, related code together, the same order in both compilers.
-5. **Maintainability.** Duplicated logic, a workaround standing in for a fix, code that works by accident.
-6. **The coding rules**, and a test that fails without the fix.
-7. **Generated code.** A design that predictably produces poor C. The compiler's own speed only if the PR is about it.
+6. **Maintainability.** Duplicated logic, a workaround standing in for a fix, code that works by accident.
+7. **The coding rules**, and a test that fails without the fix.
+8. **Generated code.** A design that predictably produces poor C. The compiler's own speed only if the PR is about it.
 
 **Prove it where practical:** back a suspected bug with a small program that fails, and quote what it did. Say which
 findings you proved and which you only read. A red or missing CI run is a finding: name the job and why it failed.

@@ -386,7 +386,7 @@ static void* _io_thread_main(void* arg) {
         } break;
         }
 
-        // Hand the completion task back to its originating worker.  The
+        // Post the completion task, for whichever worker is free first.  The
         // completion_task is pre-allocated and its callback registered at job
         // creation, so the IO thread does no allocation and no GC writes here.
         thread_work_post((object_t*)job->completion_task);

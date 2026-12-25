@@ -161,6 +161,10 @@ add_yafl_test(test_task)
 # compilers' run-in-place / degrade-to-lazy tests rely on it.
 add_yafl_test(test_backlog_zero)
 set_tests_properties(test_backlog_zero PROPERTIES ENVIRONMENT "YAFL_TASK_BACKLOG=0")
+# test_task_order: a worker runs its newest task first, after the caller a
+# finished task resumes. One worker, so that nothing is stolen.
+add_yafl_test(test_task_order)
+set_tests_properties(test_task_order PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
 add_yafl_test(test_io_stress)
 add_yafl_test(test_gc_stress)
 add_yafl_test(test_gc_min)

@@ -91,15 +91,13 @@ EXPORT object_t* lazy_release(object_t* self, object_t* flag_field) {
 // the runner calls `lazy_fetch$<T>` and discards, so taking the gate
 // evaluates the thunk on the worker and releases the waiters, while finding
 // it held or done is harmless (the readers own the protocol either way).
-// Round-robin across workers like future_yield, since the point is running
-// elsewhere. When the
-// pool is not accepting, do nothing: the binding degrades to exactly [lazy]
-// — the first reader evaluates in place.
+// When the pool is not accepting, do nothing: the binding degrades to exactly
+// [lazy] — the first reader evaluates in place.
 EXPORT object_t* future_post(fun_t cb) {
     if (thread_work_accepting()) {
         object_t* task = task_create(NULL);
         task_on_complete(task, cb);   // PENDING -> CALLBACK, fired when popped
-        thread_work_post_parallel(task);
+        thread_work_post(task);
     }
     return NULL;
 }

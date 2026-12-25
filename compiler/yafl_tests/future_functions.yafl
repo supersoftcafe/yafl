@@ -1,6 +1,6 @@
 # `[future]` functions: a call hands the body to a worker and answers later,
 # with a task, like any async call; when the pool isn't accepting
-# (YAFL_TASK_BACKLOG exceeded) the body runs in place. Semantics are identical
+# (YAFL_TASK_BACKLOG=0) the body runs in place. Semantics are identical
 # to the same program without the attribute — only the timing overlaps.
 # Structural tests only (no timing assertions — shared host).
 #
@@ -107,3 +107,40 @@ fun program(): System::Int
 
 fun [test("method")] check(): None|TestFailure
     ret assertEqInt(program(), 42, "program()")
+
+
+namespace CompilerTests::FutureFunctions::ForkTree
+
+import System
+import System::Test
+
+fun [future] tree(depth: System::Int32, seed: System::Int32): System::Int32
+  ret depth == 0i32
+      ? seed
+      : tree(depth - 1i32, seed * 2i32) + tree(depth - 1i32, seed * 2i32 + 1i32)
+
+# The leaves are 4096 to 8191.
+fun program(): System::Int
+  ret System::Int(tree(12i32, 1i32))
+
+fun [test("fork tree")] check(): None|TestFailure
+    ret assertEqInt(program(), 25163776, "program()")
+
+
+namespace CompilerTests::FutureFunctions::WaitingCallers
+
+import System
+import System::Test
+
+fun [future] leaf(value: System::Int32): System::Int32
+  ret value * 2i32
+
+# Asynchronous only because the leaf is: each level waits on the next.
+fun callers(depth: System::Int32, value: System::Int32): System::Int32
+  ret depth == 0i32 ? leaf(value) : callers(depth - 1i32, value) + 1i32
+
+fun program(): System::Int
+  ret System::Int(callers(1000i32, 21i32))
+
+fun [test("waiting callers")] check(): None|TestFailure
+    ret assertEqInt(program(), 1042, "program()")

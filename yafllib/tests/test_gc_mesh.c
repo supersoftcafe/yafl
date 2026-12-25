@@ -342,7 +342,7 @@ static void _entrypoint(object_t* self, fun_t continuation) {
     for (int i = 0; i < _workers; ++i) {
         object_t* t = task_create(NULL);
         task_on_complete(t, (fun_t){ .f = (void*)_worker, .o = NULL });
-        thread_work_post_parallel(t);
+        thread_work_post(t);
     }
 }
 
