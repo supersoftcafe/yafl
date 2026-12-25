@@ -389,6 +389,14 @@ add_yafl_test(test_gc_pace_rate)
 add_yafl_test(test_gc_ring_lap_window)
 target_compile_definitions(test_gc_ring_lap_window PRIVATE YAFL_GC_LAP_PROBE=1)
 set_tests_properties(test_gc_ring_lap_window PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
+# test_gc_ring_across_cycles: stepped. A pump held up before it claims a
+# reprocess-ring entry must not claim one in a later cycle, and marking must
+# close with the ring empty (#258). Builds its own object.c with
+# YAFL_GC_CLAIM_PROBE, which hooks the pump before its claim, and
+# YAFL_GC_HANDOFF_PROBE, which hooks the mark tail's final check.
+add_yafl_test(test_gc_ring_across_cycles)
+target_compile_definitions(test_gc_ring_across_cycles PRIVATE YAFL_GC_CLAIM_PROBE=1 YAFL_GC_HANDOFF_PROBE=1)
+set_tests_properties(test_gc_ring_across_cycles PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1;YAFL_THREADS=1")
 # test_gc_writer_window: stepped. A mutator between setting a mark bit and
 # pushing the page on the reprocess ring must keep marking from retiring.
 # Builds its own object.c with YAFL_GC_WRITER_PROBE, which hooks that window.

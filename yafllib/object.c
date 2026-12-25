@@ -2171,11 +2171,12 @@ static void gc_collect_cards(void) {
 }
 
 static NOINLINE_DEBUG enum gc_stage gc_fsa_start() {
-    // The ring starts empty. The cycle opens once all of this is written,
-    // just before the barrier flag goes up (THE HAND-OFF, OPENING AND
-    // CLOSING).
-    reprocess_page_head = reprocess_page_tail = 0;
-    memset(reprocess_page_list, 0, sizeof(reprocess_page_list));
+    // The ring is empty: marking's close dropped what was left in it, and
+    // nothing is pushed while marking is closed. It is not rewound: its indices
+    // only ever grow (gc_fsa_mark_sweep$pump_ring). The cycle opens once all of
+    // this is written, just before the barrier flag goes up (THE HAND-OFF,
+    // OPENING AND CLOSING).
+    assert(atomic_load(&reprocess_page_head) == atomic_load(&reprocess_page_tail));
     if (++epoch == 0)
         epoch = 1;
 
@@ -2850,11 +2851,25 @@ static void gc_fsa_mark_sweep$drain(gc_page_t *page) {
 // Multi-consumer reprocess-ring pump. Head is claimed by CAS (an
 // unconditional fetch_add could pass `tail` when two pumpers race one entry,
 // leaving the loser spinning on an empty slot forever).
+//
+// The CAS proves the claim only because an index is never used twice: head and
+// tail grow for the life of the process, and slots are addressed modulo the
+// ring. A pump is counted nowhere until it goes to claim, so between reading
+// the indices and the CAS it can lose its core for longer than the rest of the
+// cycle. Each cycle's start used to rewind head and tail to 0: a pump held up
+// there since it saw entry 0 of one cycle then claimed index 0 of the next,
+// which had no entry, and spun on the empty slot for good, in flight, at no
+// safe point, so the new cycle never opened (test_gc_ring_across_cycles).
 static void gc_fsa_mark_sweep$pump_ring(void) {
     for (;;) {
         size_t head = atomic_load(&reprocess_page_head);
         if (head >= atomic_load(&reprocess_page_tail))
             break;
+#ifdef YAFL_GC_CLAIM_PROBE
+        // Test-only hook (tests/test_gc_ring_across_cycles.c): an entry has
+        // been seen and not yet claimed, where the cycle may end without us.
+        { extern void gc_test_claim_probe(void); gc_test_claim_probe(); }
+#endif
         // The entry is IN FLIGHT from before it leaves the ring until its
         // requeue (or deferral to the claiming owner) lands — the transition
         // tail must not declare the stage done while an entry is between the
@@ -2880,6 +2895,20 @@ static void gc_fsa_mark_sweep$pump_ring(void) {
         GC_STAT_BUMP(gc_stat_rq_repro);
         gc_fsa_mark_sweep$page_needs_scan(page);
         atomic_fetch_sub_explicit(&gc_pages_in_flight, 1, memory_order_seq_cst);
+    }
+}
+
+// Empty the ring as marking closes, with no writer left in its window, so every
+// reserved slot is filled or about to be emptied by the pump that claimed it.
+// Each entry is claimed as a pump claims it: other executors' pumps may still
+// be running.
+static void gc_fsa_mark_sweep$drop_ring(void) {
+    for (;;) {
+        size_t head = atomic_load(&reprocess_page_head);
+        if (head >= atomic_load(&reprocess_page_tail))
+            break;
+        if (atomic_compare_exchange_weak(&reprocess_page_head, &head, head + 1))
+            atomic_store(&reprocess_page_list[head % REPROCESS_PAGE_COUNT], NULL);
     }
 }
 
@@ -3091,7 +3120,7 @@ static NOINLINE_DEBUG bool gc_fsa_mark_sweep_body() {
 // it. Every decision here rests on the pool lock and the in-flight counts,
 // never on being alone — see the overflow branch (issue #132).
 static NOINLINE_DEBUG void gc_fsa_mark_sweep_tail() {
-#if defined(YAFL_GC_PUMP_PROBE) || defined(YAFL_GC_WRITER_PROBE) || defined(YAFL_GC_RESET_PROBE) || defined(YAFL_GC_LAP_PROBE)
+#if defined(YAFL_GC_PUMP_PROBE) || defined(YAFL_GC_WRITER_PROBE) || defined(YAFL_GC_RESET_PROBE) || defined(YAFL_GC_LAP_PROBE) || defined(YAFL_GC_CLAIM_PROBE)
     { extern void gc_test_tail_probe(void); gc_test_tail_probe(); }
 #endif
     // Late ring entries (and any page they requeue) keep the stage alive.
@@ -3172,9 +3201,9 @@ static NOINLINE_DEBUG void gc_fsa_mark_sweep_tail() {
     // All done — verify emptiness and retire the stage in ONE pool-locked
     // breath, so no claim can slip between the verdict and the store. (A
     // mutator barrier that loaded `requested==true` before the store below
-    // can still land one late ring entry; it is dropped at the next cycle's
-    // ring reset and the object's liveness is covered by prune's residue
-    // merge. Pre-existing window, unchanged shape.) The overflow flag is read
+    // can still land one late ring entry; it is dropped below, once the
+    // barriers are out, and the object's liveness is covered by prune's
+    // residue merge.) The overflow flag is read
     // again, after the writer count: a push dropped since the read above, its
     // ring entries drained since, leaves only the flag behind. Its writer set
     // the flag inside the window, so with the count read as zero the flag is
@@ -3189,13 +3218,16 @@ static NOINLINE_DEBUG void gc_fsa_mark_sweep_tail() {
         // Close marking (THE HAND-OFF, OPENING AND CLOSING): the flag down,
         // then every barrier still inside its window out of it — before the
         // stage moves on, so no mark lands on a page prune has reset. A page
-        // one of them handed over is dropped: the mark only repeated one
-        // that marking made.
+        // one of them handed over, or put on the ring, is dropped: the mark
+        // only repeated one that marking made. Dropped here, not when the next
+        // cycle starts: prune may free the page. An entry a pump has claimed
+        // already is in flight, and prune does not end before it lands.
         gc_write_barrier_requested = false;
         atomic_store_explicit(&gc_handoff_open, false, memory_order_seq_cst);
         while (gc_ring_writer_active())
             cpu_relax();
         atomic_store_explicit(&handoff_pending, NULL, memory_order_relaxed);
+        gc_fsa_mark_sweep$drop_ring();
         list_move(&pages_to_prune, &pages_white);   // never marked: all dead
         atomic_store_explicit(&stage, GC_STAGE_PRUNE, memory_order_release);
     }
@@ -3210,9 +3242,9 @@ static NOINLINE_DEBUG void gc_fsa_mark_sweep_tail() {
     }
 #endif
 }
-#if defined(YAFL_GC_PUMP_PROBE) || defined(YAFL_GC_OVERFLOW_PROBE) || defined(YAFL_GC_WRITER_PROBE) || defined(YAFL_GC_RESET_PROBE) || defined(YAFL_GC_LAP_PROBE) || defined(YAFL_GC_HANDOFF_PROBE)
+#if defined(YAFL_GC_PUMP_PROBE) || defined(YAFL_GC_OVERFLOW_PROBE) || defined(YAFL_GC_WRITER_PROBE) || defined(YAFL_GC_RESET_PROBE) || defined(YAFL_GC_LAP_PROBE) || defined(YAFL_GC_HANDOFF_PROBE) || defined(YAFL_GC_CLAIM_PROBE)
 // tests/test_gc_pump_window.c, test_gc_overflow_window.c, test_gc_writer_window.c,
-// test_gc_late_handoff.c: a mutator's
+// test_gc_late_handoff.c, test_gc_ring_across_cycles.c: a mutator's
 // mark, a second executor's tail, other executors' marking, and the state the
 // probes wait for, by hand.
 void gc_test_drain_marking(void);
@@ -3238,6 +3270,8 @@ void gc_test_mark_tail(void);
 void gc_test_mark_tail(void) { gc_fsa_mark_sweep_tail(); }
 void gc_test_pump_ring(void);
 void gc_test_pump_ring(void) { gc_fsa_mark_sweep$pump_ring(); }   // one executor's pump, alone
+size_t gc_test_ring_entries(void);
+size_t gc_test_ring_entries(void) { return atomic_load(&reprocess_page_tail) - atomic_load(&reprocess_page_head); }
 bool gc_test_object_seen(object_t *object);
 bool gc_test_object_seen(object_t *object) {
     gc_page_t* page; ptrdiff_t slot;
