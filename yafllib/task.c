@@ -1,7 +1,7 @@
 
 #include "yafl.h"
 
-// Task states (TASK_PENDING … TASK_YIELDED) are in yafl.h.
+// Task states (TASK_PENDING … TASK_COMPLETE) are in yafl.h.
 
 VTABLE_DECLARE_STRUCT(task_vtable, 0);
 EXPORT struct task_vtable TASK_VTABLE = {
@@ -57,7 +57,8 @@ EXPORT struct task_vtable TASK_STR_VTABLE = {
 // (callback = the body) and deferred completions (state already COMPLETE).
 HIDDEN void _task_fire(void* self) {
     task_t* task = (task_t*)self;
-    atomic_store(&task->state, TASK_COMPLETE);
+    // Release: a deferred await that reads this store goes on to read the result.
+    atomic_store_explicit(&task->state, TASK_COMPLETE, memory_order_release);
     fun_t cb = task->callback;
     if (cb.f) {
         // Single-fire: clear the stored copy before invoking. A fired
@@ -72,12 +73,12 @@ HIDDEN void _task_fire(void* self) {
 }
 
 
-// All task_t subclasses must initialise through here to ensure thread_id is set.
+// All task_t subclasses must initialise through here. Relaxed: nothing else
+// sees the task yet.
 EXPORT object_t* task_init(object_t* self) {
     task_t* task = (task_t*)self;
-    atomic_store(&task->state, TASK_PENDING);
-    task->thread_id = thread_current_id();
-    atomic_store(&task->next, (task_t*)NULL);
+    atomic_store_explicit(&task->state, TASK_PENDING, memory_order_relaxed);
+    atomic_store_explicit(&task->next, (task_t*)NULL, memory_order_relaxed);
     return NULL;
 }
 
@@ -121,19 +122,18 @@ EXPORT object_t* task_complete(object_t* self) {
     // registering concurrently either sees COMPLETE and posts itself, or
     // its CALLBACK state is seen here.)
     if (old == TASK_CALLBACK)
-        thread_work_post(self);
+        thread_work_resume(self);
     return NULL;
 }
 
 
-// Like task_complete, but if a callback is registered, queue the task for
-// the worker loop to fire instead of running it inline. The caller's frame
-// returns immediately; the callback runs in a clean stack later. Use this
-// when finishing a task inside another callback — synchronous task_complete
-// would cascade through the callback chain and overflow the C stack on
-// deep trampoline recursion.
+// Like task_complete, but the continuation goes into the queue, not next on
+// this worker: for a caller that completes several tasks (lazy_release) or has
+// more to do, so that an idle worker can take it meanwhile.
 EXPORT object_t* task_complete_deferred(object_t* self) {
-    return task_complete(self);   // completion always defers now
+    if (atomic_exchange(&((task_t*)self)->state, TASK_COMPLETE) == TASK_CALLBACK)
+        thread_work_post(self);
+    return NULL;
 }
 
 
@@ -149,12 +149,7 @@ EXPORT object_t* task_on_complete(object_t* self, fun_t callback) {
     // Task already complete: defer all the same — running the continuation
     // here would nest it in the REGISTRANT's frames with the same pinned
     // ancestry problem as a completion-side cascade.
-    if (expected == TASK_YIELDED) {
-        atomic_store(&task->state, TASK_COMPLETE);
-        thread_work_post_parallel(self);
-    } else {
-        thread_work_post(self);
-    }
+    thread_work_post(self);
     return NULL;
 }
 
@@ -162,16 +157,15 @@ EXPORT object_t* task_on_complete(object_t* self, fun_t callback) {
 // A `[future]` function's first step: hand the rest of the body to a worker.
 // The returned task is already complete, so the caller suspends on it and
 // returns its own task; registering the continuation (task_on_complete) is
-// what posts it, round-robin like any spawn — idle workers sleep on their own
-// queues, so this thread's queue would wake nobody. Registering BEFORE posting
-// is the point: a task posted first could fire while its continuation is
-// still being stored, and run it twice. When the pool is not accepting, the
-// body runs in place: NULL is an ordinary sync None.
+// what posts it. Registering BEFORE posting is the point: a task posted first
+// could fire while its continuation is still being stored, and run it twice.
+// When the pool is not accepting, the body runs in place: NULL is an ordinary
+// sync None.
 EXPORT object_t* future_yield(object_t* self) {
     (void)self;
     if (!thread_work_accepting())
         return NULL;
     object_t* task = task_create(NULL);
-    atomic_store(&((task_t*)task)->state, TASK_YIELDED);
+    atomic_store_explicit(&((task_t*)task)->state, TASK_COMPLETE, memory_order_relaxed);
     return (object_t*)((uintptr_t)task | PTR_TAG_TASK);
 }

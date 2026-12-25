@@ -154,7 +154,7 @@ static object_t* do_step_cb(void* ctxv, object_t* task) { (void)task; do_step((s
 static void post_step(struct ctx* ctx) {
     object_t* task = task_create(NULL);
     task_on_complete(task, (fun_t){ .f = (void*)do_step_cb, .o = (object_t*)ctx });
-    thread_work_post_parallel(task);   // hand the carried big to (possibly) another thread
+    thread_work_post(task);   // hand the carried big to (possibly) another thread
 }
 
 static void do_step(struct ctx* ctx) {

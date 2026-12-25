@@ -1,7 +1,7 @@
 """`[future]` functions: a call hands the body to a worker and answers later,
 with a task, like any async call (lowering/future_functions.py). The body
 opens with the runtime's `future_yield`; when the pool isn't accepting
-(YAFL_TASK_BACKLOG exceeded) that answers at once and the body runs in place.
+(YAFL_TASK_BACKLOG=0) that answers at once and the body runs in place.
 Semantics are identical to the same program without the attribute, so these
 are structural tests, plus the errors (no timing assertions — shared host).
 

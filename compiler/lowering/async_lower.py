@@ -1055,7 +1055,7 @@ def __create_hot_path_func(fn: Function, state_name: str,
 
     # Create the task subtype (or base task_t for Void-returning functions).
     # The helper ensures task_init() has been called regardless of which path
-    # is taken — never rely on zero-fill alone for state/thread_id/next.
+    # is taken — never rely on zero-fill alone for state/next.
     common_ops.extend(_emit_task_alloc(__sv_task, task_subtype_name))
 
     # Link state → task (GC will trace my_task from here on)

@@ -27,9 +27,8 @@ from codegen.typedecl import (
 TASK_FIELDS: tuple[tuple[str, Type], ...] = (
     ("type",       DataPointer()),   # object_t.vtable
     ("state",      Int(32)),         # _Atomic(int32_t)
-    ("thread_id",  Int(32)),         # originating worker thread index
     ("callback",   FunctionPointer()),   # fun_t
-    ("next",       DataPointer()),   # _Atomic(task_t*) — intrusive queue link
+    ("next",       DataPointer()),   # _Atomic(task_t*) — link in a list of tasks
 )
 
 

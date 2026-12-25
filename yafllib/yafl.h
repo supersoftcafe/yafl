@@ -1416,17 +1416,14 @@ EXTERN int32_t thread_current_id(void);
 typedef struct task_s {
     vtable_t*               type;          // == object_t.vtable
     _Atomic(int32_t)        state;
-    int32_t                 thread_id;     // originating worker thread index
     fun_t                   callback;
-    _Atomic(struct task_s*) next;          // intrusive queue link
+    _Atomic(struct task_s*) next;          // link in a lazy stub's waiters, or thread.c's incoming list
 } task_t;
 
-// task_t.state. TASK_YIELDED: complete, and registering a continuation posts
-// it to ANOTHER worker's queue instead of this one's (future_yield).
+// task_t.state.
 #define TASK_PENDING  0
 #define TASK_CALLBACK 1
 #define TASK_COMPLETE 2
-#define TASK_YIELDED  3
 
 // Strip the PTR_TAG_TASK bit and yield a YAFL object pointer.  Callers that
 // need task-specific fields cast to (task_t*) themselves.
@@ -1446,7 +1443,6 @@ typedef struct task_s {
 typedef struct {
     vtable_t*               type;
     _Atomic(int32_t)        state;
-    int32_t                 thread_id;
     fun_t                   callback;
     _Atomic(struct task_s*) next;
     object_t*               result;
@@ -1472,24 +1468,23 @@ EXTERN object_t* task_complete   (object_t* self);
 EXTERN object_t* task_on_complete(object_t* self, fun_t callback);
 EXTERN void _task_fire(void* self); // worker-loop entry: fire a queued task's callback once, on a clean dispatch frame
 
-// Defer completion to a worker iteration. Same effect as task_complete
-// except the registered callback (if any) runs in a fresh stack frame
-// instead of synchronously. Compilers building task-trampolines call
-// this so a long completion chain doesn't recurse on the C stack.
+// task_complete for a caller that completes several tasks, or has more to do:
+// the continuation goes into the queue, where an idle worker can take it.
 EXTERN object_t* task_complete_deferred(object_t* self);
 
 // A `[future]` function's entry: a complete task, TASK-tagged, whose
-// continuation is posted to another worker when registered — or NULL, when
-// the pool is not accepting, to run the body in place.
+// continuation is posted when registered, for this worker or an idle one to
+// run — or NULL, when the pool is not accepting, to run the body in place.
 EXTERN object_t* future_yield(object_t* self);
 
-// Post task to its designated worker thread (task->thread_id).
+// Post a task to this worker's queue: it runs its newest task first, and an
+// idle worker steals the oldest.
 EXTERN void thread_work_post(object_t* task);
-// Round-robin post across workers — use when spreading parallel work.
-EXTERN object_t* thread_work_post_parallel(object_t* task);
-// Advisory backpressure: true while the runnable backlog is small enough that
-// [future]s should fork; false asks them to evaluate in place.
-// Threshold = YAFL_TASK_BACKLOG (default 1024) queued tasks per worker.
+// Post a task this worker is to run next. For the last act of a callback: until
+// the callback returns, no other worker can take the task.
+EXTERN void thread_work_resume(object_t* task);
+// Whether [future]s fork: true unless YAFL_TASK_BACKLOG=0, which has them
+// evaluate in place.
 EXTERN bool thread_work_accepting(void);
 // Create an ad-hoc dispatch task from a fun_t and post it to the current thread.
 // Returns NULL; the object_t* return makes the symbol usable from the YAFL
@@ -2242,7 +2237,6 @@ EXTERN str_t     hash_md5_base64(object_t* self, str_t message);
 typedef struct {
     vtable_t*               type;
     _Atomic(int32_t)        state;
-    int32_t                 thread_id;
     fun_t                   callback;
     _Atomic(struct task_s*) next;
     str_t                   result;

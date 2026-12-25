@@ -6,19 +6,39 @@
 #include <unistd.h>
 #include <stdlib.h>
 
-// One queue per worker.  All producers — the owner posting its own work,
-// other workers returning stolen-result callbacks, IO threads posting
-// completions — take the mutex to push and signal.  All consumers (the
-// owner, and stealing neighbours) take the mutex to pop.  A single wake-up
-// channel per worker: the empty-check and the cond_wait happen under the
-// same mutex the producer takes to push and signal, so the classic
-// sideload/flag lost-wakeup race cannot occur.
+// The rule: a worker runs its newest task, and an idle worker steals the oldest
+// of another's. Newest first keeps a worker inside one branch of a tree of
+// forks, so few tasks wait; the oldest is the biggest piece left to give away.
+//
+// Each queue is a Chase-Lev deque: the tasks between `top` and `bottom`, which
+// only ever count up, in a ring. Only the owner moves `bottom`, and a CAS on
+// `top` settles who gets the oldest, so no queue has a lock. A full ring is
+// copied into one twice the size; the collector keeps the old one for as long
+// as a thief is still reading it.
+typedef struct ring {
+    object_t         parent;
+    int32_t          length;     // a power of two
+    _Atomic(task_t*) slots[];
+} ring_t;
+
 typedef struct worker_queue {
-    pthread_mutex_t lock;
-    pthread_cond_t  cond;
-    task_t*         head;   // oldest queued task; NULL when empty
-    task_t*         tail;   // newest queued task; == head when one item
+    _Atomic(ring_t*) ring;
+    task_t*          resumed;    // the owner's alone: a caller to resume before anything else
+    _Atomic(int64_t) bottom;     // one past the newest
+    _Alignas(CACHE_LINE_SIZE) _Atomic(int64_t) top;   // the oldest
 } __attribute__((aligned(CACHE_LINE_SIZE))) worker_queue_t;
+
+#define RING_START 64   // it doubles as it fills
+
+static vtable_t* const _ring_vtable = VTABLE_DECLARE(0){
+    .object_size = offsetof(ring_t, slots[0]),
+    .array_el_size = sizeof(task_t*),
+    .array_el_pointer_locations = 1,
+    .array_len_offset = offsetof(ring_t, length),
+    .is_mutable = 1,
+    .name = "ring",
+    .implements_array = VTABLE_IMPLEMENTS(0),
+};
 
 // Upper bound on the worker pool. The static `array` declaration is just
 // a placeholder for the GC's variable-length array allocation (object_size
@@ -29,6 +49,10 @@ typedef struct worker_queue {
 typedef struct worker_queues {
     object_t parent;
     int32_t  length;
+    // Posted by threads that are not workers, the IO threads: only a queue's
+    // owner may push to it. Changed under _idle_lock.
+    _Atomic(task_t*) incoming_oldest;
+    task_t*          incoming_newest;
     worker_queue_t array[MAX_WORKERS];
 } worker_queues_t;
 
@@ -36,8 +60,9 @@ typedef struct worker_queues {
 HIDDEN vtable_t* _worker_queues_vt = VTABLE_DECLARE(0){
     .object_size = offsetof(worker_queues_t, array[0]),
     .array_el_size = sizeof(worker_queue_t),
-    .object_pointer_locations = 0,
-    .array_el_pointer_locations = maskof(worker_queue_t, .head) | maskof(worker_queue_t, .tail),
+    .object_pointer_locations = maskof(worker_queues_t, .incoming_oldest)
+                              | maskof(worker_queues_t, .incoming_newest),
+    .array_el_pointer_locations = maskof(worker_queue_t, .ring) | maskof(worker_queue_t, .resumed),
     .functions_mask = 0,
     .array_len_offset = offsetof(worker_queues_t, length),
     .is_mutable = 1,
@@ -68,72 +93,174 @@ EXPORT int32_t thread_current_id(void) {
 }
 
 
-// Tasks currently sitting in worker queues, waiting to run. Suspended tasks
-// (parked on a callback) deliberately do NOT count: backpressure is about
-// runnable backlog, not about how much work is in flight overall.
-static _Atomic(int_fast32_t) _queued_count = 0;
-static int_fast32_t          _backlog_limit = 0;   // set in _thread_init
+static bool _accepting = true;   // set in _thread_init
 
-// Advisory backpressure signal for [future] functions and lets: true
-// while the runnable backlog is below YAFL_TASK_BACKLOG (default 1024) tasks
-// per worker — room for one more. YAFL_TASK_BACKLOG=0 never accepts: every fork
-// evaluates in place.
-// Callers fork new parallel work when it returns true and fall back to plain
-// chained evaluation when it returns false. Purely advisory — a stale answer
-// costs one extra fork or one extra sequential step, and recursive call sites
-// re-ask at every level.
+// Whether [future] functions and lets fork: always, unless YAFL_TASK_BACKLOG=0
+// has every one evaluate in place.
 EXPORT bool thread_work_accepting(void) {
-    return atomic_load_explicit(&_queued_count, memory_order_relaxed) < _backlog_limit;
+    return _accepting;
 }
 
-// Push `task` onto `queue` and wake any consumer waiting on it.
-static void _queue_push(worker_queue_t* queue, task_t* task) {
-    atomic_store(&task->next, (task_t*)NULL);
-    atomic_fetch_add_explicit(&_queued_count, 1, memory_order_relaxed);
-    pthread_mutex_lock(&queue->lock);
-    // Both links publish: once linked, the queue may be this task's only
-    // reference, and the tail it is linked behind may be one this cycle never
-    // scans. A queue's head lives in the heap object `_queues`.
-    if (queue->tail)
-        GC_STORE_PUBLISH_IN(queue->tail, queue->tail->next, 1, task);
-    else
-        GC_STORE_PUBLISH_IN(_queues, queue->head, 1, task);
-    queue->tail = task;
-    pthread_cond_signal(&queue->cond);
-    pthread_mutex_unlock(&queue->lock);
-}
+// Guards the incoming list and the idle workers' sleep.
+static pthread_mutex_t  _idle_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t   _idle_cond = PTHREAD_COND_INITIALIZER;
+static _Atomic(int32_t) _idle_count = 0;   // asleep, with no wake-up on its way
+static int32_t          _wakes = 0;        // wake-ups sent, not yet taken
 
-// Pop the oldest entry from `queue`, or NULL if empty.  Non-blocking.
-static task_t* _queue_try_pop(worker_queue_t* queue) {
-    pthread_mutex_lock(&queue->lock);
-    task_t* task = queue->head;
-    if (task) {
-        // Both stores delete an edge the snapshot may still need, so both are
-        // barriered: the head's to the popped task (afterwards held only by C
-        // locals, while the queues may be scanned after this thread's stack),
-        // and the task's to its successor (afterwards held only by the head,
-        // if `task` is walked after the clear).
-        GC_STORE_MUTABLE_IN(_queues, queue->head, 1, atomic_load(&task->next));
-        if (queue->head == NULL) queue->tail = NULL;
-        GC_STORE_MUTABLE_IN(task, task->next, 1, (task_t*)NULL);
-        atomic_fetch_sub_explicit(&_queued_count, 1, memory_order_relaxed);
+// Caller holds _idle_lock. A sleeper is woken once, however many posts it
+// takes until it runs.
+static void _wake_one(void) {
+    if (atomic_load_explicit(&_idle_count, memory_order_relaxed) > 0) {
+        atomic_fetch_sub(&_idle_count, 1);
+        ++_wakes;
+        pthread_cond_signal(&_idle_cond);
     }
-    pthread_mutex_unlock(&queue->lock);
+}
+
+static _Atomic(task_t*)* _slot(ring_t* ring, int64_t position) {
+    return &ring->slots[position & (ring->length - 1)];
+}
+
+// The old ring is left as it is, for the thieves that are reading it.
+static NOINLINE ring_t* _ring_grow(worker_queue_t* queue, int64_t top, int64_t bottom) {
+    ring_t* old  = atomic_load_explicit(&queue->ring, memory_order_relaxed);
+    ring_t* ring = array_create(_ring_vtable, old->length * 2, false);
+    for (int64_t position = top; position < bottom; ++position)
+        GC_STORE_PUBLISH_IN(ring, *_slot(ring, position), 1,
+                            atomic_load_explicit(_slot(old, position), memory_order_relaxed));
+    GC_STORE_PUBLISH_IN(_queues, queue->ring, 1, ring);
+    return ring;
+}
+
+// The owner adds its newest.
+static void _queue_push(worker_queue_t* queue, task_t* task) {
+    int64_t bottom = atomic_load_explicit(&queue->bottom, memory_order_relaxed);
+    int64_t top    = atomic_load_explicit(&queue->top, memory_order_acquire);
+    ring_t* ring   = atomic_load_explicit(&queue->ring, memory_order_relaxed);
+    if (UNLIKELY(bottom - top >= ring->length))
+        ring = _ring_grow(queue, top, bottom);
+    GC_STORE_PUBLISH_IN(ring, *_slot(ring, bottom), 1, task);
+    atomic_store_explicit(&queue->bottom, bottom + 1, memory_order_release);
+    // An idle worker raises the count and then looks for work: this looks at
+    // the count after showing the work, so one of the two sees the other.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&_idle_count, memory_order_relaxed) > 0) {
+        pthread_mutex_lock(&_idle_lock);
+        _wake_one();
+        pthread_mutex_unlock(&_idle_lock);
+    }
+}
+
+// The owner takes its newest.
+static task_t* _queue_take(worker_queue_t* queue) {
+    int64_t bottom = atomic_load_explicit(&queue->bottom, memory_order_relaxed) - 1;
+    ring_t* ring   = atomic_load_explicit(&queue->ring, memory_order_relaxed);
+    atomic_store_explicit(&queue->bottom, bottom, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    int64_t top  = atomic_load_explicit(&queue->top, memory_order_relaxed);
+    task_t* task = NULL;
+    if (top <= bottom) {
+        // A cleared slot does not keep its task, and the task's result, alive.
+        task = atomic_load_explicit(_slot(ring, bottom), memory_order_relaxed);
+        if (top < bottom) {
+            GC_STORE_MUTABLE_IN(ring, *_slot(ring, bottom), 1, (task_t*)NULL);
+            return task;
+        }
+        // The last one: a thief may be after it too.
+        if (atomic_compare_exchange_strong(&queue->top, &top, top + 1))
+            GC_STORE_MUTABLE_IN(ring, *_slot(ring, bottom), 1, (task_t*)NULL);
+        else
+            task = NULL;
+    }
+    atomic_store_explicit(&queue->bottom, bottom + 1, memory_order_relaxed);
     return task;
 }
 
-// Block until the queue has work.  Wrapped in a NOINLINE'd helper so that
-// gc_update_stack_and_registers (called from gc_io_begin) captures a stack
-// address deeper than gc_declare_thread's captured address — the GC relies
-// on stack_lower < stack_upper and using a separate function here
-// guarantees the extra frame.
-static void __attribute__((noinline)) _queue_wait_for_work(worker_queue_t* queue) {
-    gc_io_begin();
-    pthread_mutex_lock(&queue->lock);
-    while (queue->head == NULL) {
-        pthread_cond_wait(&queue->cond, &queue->lock);
+// An idle worker takes the oldest. NULL too when another took it first.
+static task_t* _queue_steal(worker_queue_t* queue) {
+    int64_t top = atomic_load_explicit(&queue->top, memory_order_acquire);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (top >= atomic_load_explicit(&queue->bottom, memory_order_acquire))
+        return NULL;
+    // Read after `bottom`, so the ring is one that holds `top`.
+    _Atomic(task_t*)* slot = _slot(atomic_load_explicit(&queue->ring, memory_order_acquire), top);
+    task_t* task = atomic_load_explicit(slot, memory_order_relaxed);
+    if (!atomic_compare_exchange_strong(&queue->top, &top, top + 1))
+        return NULL;
+    // Clear the slot, unless the owner has used it again already.
+    object_t* expected = (object_t*)task;
+    GC_CAS(*slot, &expected, NULL);
+    return task;
+}
+
+static void _incoming_push(task_t* task) {
+    atomic_store_explicit(&task->next, (task_t*)NULL, memory_order_relaxed);
+    pthread_mutex_lock(&_idle_lock);
+    task_t* newest = _queues->incoming_newest;
+    if (newest) GC_STORE_PUBLISH_IN(newest, newest->next, 1, task);
+    else        GC_STORE_PUBLISH_IN(_queues, _queues->incoming_oldest, 1, task);
+    GC_STORE_PUBLISH_IN(_queues, _queues->incoming_newest, 1, task);
+    _wake_one();
+    pthread_mutex_unlock(&_idle_lock);
+}
+
+static bool _incoming_waits(void) {
+    return atomic_load_explicit(&_queues->incoming_oldest, memory_order_relaxed) != NULL;
+}
+
+static NOINLINE task_t* _incoming_take(void) {
+    pthread_mutex_lock(&_idle_lock);
+    task_t* task = atomic_load_explicit(&_queues->incoming_oldest, memory_order_relaxed);
+    if (task) {
+        GC_STORE_MUTABLE_IN(_queues, _queues->incoming_oldest, 1, atomic_load(&task->next));
+        if (!_incoming_waits())
+            GC_STORE_MUTABLE_IN(_queues, _queues->incoming_newest, 1, (task_t*)NULL);
+        GC_STORE_MUTABLE_IN(task, task->next, 1, (task_t*)NULL);
     }
-    pthread_mutex_unlock(&queue->lock);
+    pthread_mutex_unlock(&_idle_lock);
+    return task;
+}
+
+// Incoming tasks go ahead of the queue: a worker that keeps forking would
+// otherwise never reach them.
+static task_t* _next_task(worker_queue_t* queue) {
+    task_t* task = queue->resumed;
+    if (task) {
+        GC_STORE_MUTABLE_IN(_queues, queue->resumed, 1, (task_t*)NULL);
+        return task;
+    }
+    if (_incoming_waits() && (task = _incoming_take()))
+        return task;
+    if ((task = _queue_take(queue)))
+        return task;
+    for (int32_t offset = 1; offset < _queues->length; ++offset)
+        if ((task = _queue_steal(&_queues->array[(_my_thread_id + offset) % _queues->length])))
+            return task;
+    return NULL;
+}
+
+static bool _any_work(void) {
+    for (int32_t index = 0; index < _queues->length; ++index)
+        if (atomic_load(&_queues->array[index].top) < atomic_load(&_queues->array[index].bottom))
+            return true;
+    return _incoming_waits();
+}
+
+// NOINLINE, so that the stack gc_io_begin records is deeper than the frame
+// gc_declare_thread captured.
+static NOINLINE void _wait_for_work(void) {
+    gc_io_begin();
+    pthread_mutex_lock(&_idle_lock);
+    atomic_fetch_add(&_idle_count, 1);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (_any_work()) {
+        atomic_fetch_sub(&_idle_count, 1);
+    } else {
+        while (_wakes == 0)
+            pthread_cond_wait(&_idle_cond, &_idle_lock);
+        --_wakes;
+    }
+    pthread_mutex_unlock(&_idle_lock);
     gc_io_end();
 }
 
@@ -213,7 +340,6 @@ static NOINLINE void _thread_work(void* param) {
         __entrypoint__(NULL, (fun_t){ .f=__exit__, .o=NULL });
     }
 
-    intptr_t length = _queues->length;
     for (;;) {
         // A worker that processes a long run of short, straight-line callbacks
         // (no loops of their own, so no backedge safe-points) would otherwise
@@ -223,26 +349,11 @@ static NOINLINE void _thread_work(void* param) {
         // involved only across suspensions.)
         GC_SAFE_POINT();
 
-        // Fast path: pop one from our own queue.
-        task_t* task = _queue_try_pop(queue);
-        if (task) {
+        task_t* task = _next_task(queue);
+        if (task)
             _task_fire(task);   // clean-stack fire: spawned body or deferred continuation
-            continue;
-        }
-
-        // Try to steal from another worker.
-        for (intptr_t offset = 1; offset < length; ++offset) {
-            intptr_t victim = (thread_id + offset) % length;
-            task = _queue_try_pop(&_queues->array[victim]);
-            if (task) break;
-        }
-        if (task) {
-            _task_fire(task);
-            continue;
-        }
-
-        // Nothing to do.  Wait on our own queue.
-        _queue_wait_for_work(queue);
+        else
+            _wait_for_work();
     }
 }
 
@@ -264,33 +375,16 @@ static void _thread_init() {
     intptr_t thread_count = _detect_thread_count();
     _thread_countdown_to_gc_start = thread_count;
 
-    // Backpressure threshold: YAFL_TASK_BACKLOG (default 1024) queued tasks
-    // per worker. At this, thread_work_accepting() asks [future]s to evaluate
-    // in place instead of forking; 0 means always. The default is high so that
-    // a powerMap, which makes a task of every element, posts them rather than
-    // running most of them in place.
-    {
-        int_fast32_t per_worker = 1024;
-        const char* env = getenv("YAFL_TASK_BACKLOG");
-        if (env && *env) {
-            char* end;
-            long n = strtol(env, &end, 10);
-            if (*end == '\0' && n >= 0) per_worker = (int_fast32_t)n;
-        }
-        _backlog_limit = per_worker * (int_fast32_t)thread_count;
-    }
+    const char* backlog = getenv("YAFL_TASK_BACKLOG");
+    _accepting = backlog == NULL || strcmp(backlog, "0") != 0;
 
     object_gc_init();
 
     _queues = array_create(_worker_queues_vt, thread_count, false);
 
-    for (intptr_t index = 0; index < thread_count; ++index) {
-        worker_queue_t* queue = &_queues->array[index];
-        pthread_mutex_init(&queue->lock, NULL);
-        pthread_cond_init(&queue->cond, NULL);
-        queue->head = NULL;
-        queue->tail = NULL;
-    }
+    for (intptr_t index = 0; index < thread_count; ++index)
+        GC_STORE_PUBLISH_IN(_queues, _queues->array[index].ring, 1,
+                            (ring_t*)array_create(_ring_vtable, RING_START, false));
 
     for (intptr_t index = 1; index < thread_count; ++index) {
         pthread_t thread;
@@ -301,16 +395,17 @@ static void _thread_init() {
 }
 
 EXPORT void thread_work_post(object_t* self) {
-    task_t* task = (task_t*)self;
-    _queue_push(&_queues->array[task->thread_id], task);
+    if (_my_queue) _queue_push(_my_queue, (task_t*)self);
+    else           _incoming_push((task_t*)self);
 }
 
-static _Atomic(uint32_t) _parallel_post_counter;
-
-EXPORT object_t* thread_work_post_parallel(object_t* self) {
-    uint32_t idx = (1 + atomic_fetch_add(&_parallel_post_counter, 1)) % (uint32_t)_queues->length;
-    _queue_push(&_queues->array[idx], (task_t*)self);
-    return NULL;
+// The caller a finished task wakes is this worker's newest task, so it is the
+// next to run: it goes past the queue.
+EXPORT void thread_work_resume(object_t* self) {
+    if (_my_queue && _my_queue->resumed == NULL)
+        GC_STORE_PUBLISH_IN(_queues, _my_queue->resumed, 1, (task_t*)self);
+    else
+        thread_work_post(self);
 }
 
 EXPORT object_t* thread_dispatch(fun_t action) {

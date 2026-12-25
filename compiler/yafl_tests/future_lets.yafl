@@ -1,7 +1,7 @@
 # `[future]` lets: the initialiser is posted to the worker pool at bind time;
 # the binding's slot holds the deferred stub (the `[lazy]` machinery), and every
 # read forces — parking on the completion if the worker hasn't finished, memoised
-# thereafter. When the pool isn't accepting (YAFL_TASK_BACKLOG exceeded) the post
+# thereafter. When the pool isn't accepting (YAFL_TASK_BACKLOG=0) the post
 # is skipped and the binding degrades to plain lazy: first read evaluates.
 # Semantics are identical to the same program without the attribute — only the
 # timing overlaps. Structural tests only (no timing assertions — shared host).
@@ -110,3 +110,24 @@ fun program(): Int
 
 fun [test("a [future] destructure (#200)")] check(): None|TestFailure
   ret assertEqInt(program(), 36, "program()")
+
+
+namespace CompilerTests::FutureLets::ManyWaiting
+
+import System
+import System::Test
+
+# Every item's future is posted before any is read.
+fun total(items: System::Int32): System::Int32
+  if items == 0i32
+    ret 0i32
+
+  let [future] mine = items * 3i32
+  let rest = total(items - 1i32)
+  ret mine + rest
+
+fun program(): System::Int
+  ret System::Int(total(2000i32))
+
+fun [test("many waiting")] check(): None|TestFailure
+    ret assertEqInt(program(), 6003000, "program()")

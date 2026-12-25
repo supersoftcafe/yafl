@@ -171,7 +171,7 @@ static io_job_t* _io_job_alloc(io_op_t op,
                                io_t* io,
                                void (*finisher)(io_job_t*)) {
     io_job_t* job = (io_job_t*)object_create((vtable_t*)&IO_JOB_VTABLE);
-    task_init((object_t*)&job->task);              // sets thread_id, next, state=PENDING
+    task_init((object_t*)&job->task);              // sets next, state=PENDING
     // job is freshly object_create'd (all fields zeroed → NULL), so each store's
     // overwritten value is NULL; the barriers are uniform no-ops here.
     job->task.result     = str_word(NULL);

@@ -54,7 +54,7 @@ static void _entrypoint(object_t *self, fun_t continuation) {
 
     task_t *holder = (task_t *)task_create(NULL);
     task_on_complete((object_t *)holder, (fun_t){ .f = (void *)_holder, .o = NULL });
-    thread_work_post_parallel((object_t *)holder);
+    thread_work_post((object_t *)holder);
 
     object_t * volatile ring[RING] = { 0 };
     uint32_t seed = 12345;
