@@ -129,6 +129,12 @@ static NOINLINE ring_t* _ring_grow(worker_queue_t* queue, int64_t top, int64_t b
         GC_STORE_PUBLISH_IN(ring, *_slot(ring, position), 1,
                             atomic_load_explicit(_slot(old, position), memory_order_relaxed));
     GC_STORE_PUBLISH_IN(_queues, queue->ring, 1, ring);
+    // What was stolen during the copy is not to be kept alive by it. A thief
+    // that wins later than this look at `top` finds the new ring, and clears
+    // its slot there.
+    int64_t stolen = atomic_load(&queue->top);
+    for (int64_t position = top; position < stolen; ++position)
+        GC_STORE_MUTABLE_IN(ring, *_slot(ring, position), 1, (task_t*)NULL);
     return ring;
 }
 
@@ -183,13 +189,14 @@ static task_t* _queue_steal(worker_queue_t* queue) {
     if (top >= atomic_load_explicit(&queue->bottom, memory_order_acquire))
         return NULL;
     // Read after `bottom`, so the ring is one that holds `top`.
-    _Atomic(task_t*)* slot = _slot(atomic_load_explicit(&queue->ring, memory_order_acquire), top);
-    task_t* task = atomic_load_explicit(slot, memory_order_relaxed);
+    ring_t* ring = atomic_load_explicit(&queue->ring, memory_order_acquire);
+    task_t* task = atomic_load_explicit(_slot(ring, top), memory_order_relaxed);
     if (!atomic_compare_exchange_strong(&queue->top, &top, top + 1))
         return NULL;
-    // Clear the slot, unless the owner has used it again already.
+    // Clear the slot, unless the owner has used it again already. The ring is
+    // read again: it may have grown (_ring_grow).
     object_t* expected = (object_t*)task;
-    GC_CAS(*slot, &expected, NULL);
+    GC_CAS(*_slot(atomic_load(&queue->ring), top), &expected, NULL);
     return task;
 }
 

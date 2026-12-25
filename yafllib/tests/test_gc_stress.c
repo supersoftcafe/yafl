@@ -143,8 +143,8 @@ static void _do_iteration(void) {
     then(tagged, _step_done);
 
     // Pre-allocate a completion task that will run the finisher on whichever
-    // worker dequeues it.  Using thread_work_post simulates the
-    // cross-thread completion pattern of the real IO subsystem.
+    // worker dequeues it: this one, or an idle one that steals it, which is
+    // the cross-thread completion pattern of the real IO subsystem.
     task_t* ct = (task_t*)task_create(NULL);
     task_on_complete((object_t*)ct, (fun_t){.f=(void*)_run_finisher, .o=(object_t*)task});
     _in_flight_completion = ct;

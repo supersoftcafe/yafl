@@ -195,10 +195,7 @@ static void _finisher_notask(object_t* unused) {
 
 static void _do_iteration(void) {
     fun_t action = (fun_t){.f=(void*)_finisher_notask, .o=NULL};
-    // Create a dispatch task and post it to a (possibly different) worker.
-    task_t* ct = (task_t*)task_create(NULL);
-    task_on_complete((object_t*)ct, action);
-    thread_work_post((object_t*)ct);
+    thread_dispatch(action);
 }
 
 #endif // USE_TASKS
