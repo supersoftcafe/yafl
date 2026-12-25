@@ -49,8 +49,7 @@ static vtable_t* const _ring_vtable = VTABLE_DECLARE(0){
 typedef struct worker_queues {
     object_t parent;
     int32_t  length;
-    // Posted by threads that are not workers, the IO threads: only a queue's
-    // owner may push to it. Changed under _idle_lock.
+    // Posted by the IO threads (_incoming_push). Changed under _idle_lock.
     _Atomic(task_t*) incoming_oldest;
     task_t*          incoming_newest;
     worker_queue_t array[MAX_WORKERS];
@@ -200,6 +199,10 @@ static task_t* _queue_steal(worker_queue_t* queue) {
     return task;
 }
 
+// An IO thread's post. It must stay a linked list: an IO thread may not
+// allocate, and a push to a ring may have to grow it. The link is in the task,
+// which a worker allocated before the IO began (io.c), so this allocates
+// nothing. Nor may anyone but its owner push to a worker's queue.
 static void _incoming_push(task_t* task) {
     atomic_store_explicit(&task->next, (task_t*)NULL, memory_order_relaxed);
     pthread_mutex_lock(&_idle_lock);
