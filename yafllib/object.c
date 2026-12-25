@@ -1063,6 +1063,8 @@ static NOINLINE_DEBUG gc_page_t* gc_page_alloc(unsigned page_count) {
         // allocations bypass the gate (that is the reserve's purpose). The
         // iteration bound keeps a stuck FSA (e.g. a root scan waiting on a
         // wedged thread, cycles never completing) an OOM rather than a hang.
+        // `stalled` opens each cycle at once: the dwell counts pages allocated,
+        // and none are while this waits (test_gc_stalled_dwell).
         if (!gc_thread_info.in_relocation && stage != GC_STAGE_NOT_STARTED) {
             size_t total   = memory_total_pages();
             // Ordinary allocation stalls FOUR reserves above the relocation
@@ -1077,6 +1079,7 @@ static NOINLINE_DEBUG gc_page_t* gc_page_alloc(unsigned page_count) {
             size_t   lowest       = memory_count();
             uint64_t lowest_cycle = atomic_load(&gc_cycle_count);
             bool     major_asked  = false;
+            gc_thread_info.stalled = true;
             for (size_t spin = 0;
                  memory_count() + page_count > total - reserve && spin < (1u << 22);
                  spin++) {
@@ -1094,6 +1097,7 @@ static NOINLINE_DEBUG gc_page_t* gc_page_alloc(unsigned page_count) {
                     lowest_cycle = cycle + 1;   // the cycle under way, then the major
                 }
             }
+            gc_thread_info.stalled = false;
         }
     }
 
@@ -3817,12 +3821,14 @@ static NOINLINE_DEBUG bool gc_fsa_impl() {
 
         case GC_STAGE_IDLE:
             // The dwell (see the pacing comment). A stepped test drives every
-            // stage itself, so manual mode never dwells, and nor does a
-            // requested major: the request is for a collection now.
+            // stage itself, so manual mode never dwells. Nor does a requested
+            // major, or an allocator stalled in the reserve gate: each needs a
+            // collection now.
             LOG(TRACE, "GC_STAGE_IDLE");
             if (gc_idle_pages != 0 && !gc_debug_manual_mode && !gc_major_request) {
                 uint64_t now = atomic_load_explicit(&gc_alloc_clock, memory_order_relaxed);
-                if (now - atomic_load_explicit(&gc_idle_since, memory_order_relaxed) < gc_idle_pages
+                if (!gc_thread_info.stalled
+                        && now - atomic_load_explicit(&gc_idle_since, memory_order_relaxed) < gc_idle_pages
                         && memory_count() < memory_total_pages() / 2)
                     break;
                 // Square the books: the dwell's pages owe no scan or prune.
