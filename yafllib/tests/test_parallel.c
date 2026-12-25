@@ -46,7 +46,7 @@ static vtable_t* const capture_vtable = VTABLE_DECLARE(0){
     .implements_array = VTABLE_IMPLEMENTS(0),
 };
 // Its pointers are task_t's own, whatever that layout is: set in main.
-static VTABLE_DECLARE_STRUCT(value_task_vtable, 0) value_task_vtable = {
+static vtable_t value_task_vtable = {
     .object_size = sizeof(value_task_t), .is_mutable = 1, .name = "value_task",
     .implements_array = VTABLE_IMPLEMENTS(0),
 };
@@ -60,7 +60,7 @@ static int32_t value_of(result_t result) {
 static frame_t* frame_create(void) {
     frame_t* frame = object_new(frame_vtable, false);
     frame->task = frame->other = NULL;
-    object_t* task = object_new((vtable_t*)&value_task_vtable, false);
+    object_t* task = object_new(&value_task_vtable, false);
     task_init(task);
     GC_STORE_IN(frame, frame->task, 1, task);
     return frame;
@@ -296,7 +296,7 @@ static object_t* burst_run(object_t* self, object_t* completed) {
 }
 
 static result_t burst(int32_t items, int32_t seed, int32_t grain) {
-    object_t* task = object_new((vtable_t*)&value_task_vtable, false);
+    object_t* task = object_new(&value_task_vtable, false);
     task_init(task);
     GC_ROOT_STORE(_burst_task, 1, task);
     atomic_store(&_burst_total, 0);
