@@ -37,8 +37,9 @@ Revert what you cannot justify, then run the tests that cover the change.
 - **Effects** are statements, never `let _x = call(…)`: an unused `let` may be removed.
 - **Errors:** invalid input is a located error from `check()`, never a crash. Ambiguity is an error, never a tie-break.
 - **Stages:** each has one lowering file with one entry point. Conversions are inserted before codegen, never in it.
-- **C** works on the common 32-bit and 64-bit architectures and assumes no byte order. Each value has the C type meant
-  for its purpose: `size_t` for a size or an index into memory, `int64_t` only where every target needs 64 bits.
+- **C** code works on the common 32-bit and 64-bit architectures, and assumes no byte order. Each value has the C type
+  meant for its purpose: `size_t` for a size or an index into memory, `uintptr_t` for an address held as a number,
+  `int64_t` only where the value needs 64 bits on every target.
 - **Tests** of behaviour are YAFL `[test]`s ([where they go](#commands)), and never depend on timing.
 - **Text** is British English; comments say why, not what. YAFL layout is [docs/style.md](docs/style.md).
 
