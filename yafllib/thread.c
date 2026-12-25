@@ -11,10 +11,11 @@
 // forks, so few tasks wait; the oldest is the biggest piece left to give away.
 //
 // Each queue is a Chase-Lev deque: the tasks between `top` and `bottom`, which
-// only ever count up, in a ring. Only the owner moves `bottom`, and a CAS on
-// `top` settles who gets the oldest, so no queue has a lock. A full ring is
-// copied into one twice the size; the collector keeps the old one for as long
-// as a thief is still reading it.
+// only ever count up, in a ring. Both are a machine word, which every target can
+// CAS without a lock; they may wrap, so _waiting compares them. Only the owner
+// moves `bottom`, and a CAS on `top` settles who gets the oldest, so no queue
+// has a lock. A full ring is copied into one twice the size; the collector keeps
+// the old one for as long as a thief is still reading it.
 typedef struct ring {
     object_t         parent;
     int32_t          length;     // a power of two
@@ -24,8 +25,8 @@ typedef struct ring {
 typedef struct worker_queue {
     _Atomic(ring_t*) ring;
     task_t*          resumed;    // the owner's alone: a caller to resume before anything else
-    _Atomic(int64_t) bottom;     // one past the newest
-    _Alignas(CACHE_LINE_SIZE) _Atomic(int64_t) top;   // the oldest
+    _Atomic(size_t)  bottom;     // one past the newest
+    _Alignas(CACHE_LINE_SIZE) _Atomic(size_t) top;   // the oldest
 } __attribute__((aligned(CACHE_LINE_SIZE))) worker_queue_t;
 
 #define RING_START 64   // it doubles as it fills
@@ -116,33 +117,39 @@ static void _wake_one(void) {
     }
 }
 
-static _Atomic(task_t*)* _slot(ring_t* ring, int64_t position) {
-    return &ring->slots[position & (ring->length - 1)];
+// How many tasks lie between the two; negative while the owner is taking from
+// an empty queue.
+static intptr_t _waiting(size_t top, size_t bottom) {
+    return (intptr_t)(bottom - top);
+}
+
+static _Atomic(task_t*)* _slot(ring_t* ring, size_t position) {
+    return &ring->slots[position & ((size_t)ring->length - 1)];
 }
 
 // The old ring is left as it is, for the thieves that are reading it.
-static NOINLINE ring_t* _ring_grow(worker_queue_t* queue, int64_t top, int64_t bottom) {
+static NOINLINE ring_t* _ring_grow(worker_queue_t* queue, size_t top, size_t bottom) {
     ring_t* old  = atomic_load_explicit(&queue->ring, memory_order_relaxed);
     ring_t* ring = array_create(_ring_vtable, old->length * 2, false);
-    for (int64_t position = top; position < bottom; ++position)
+    for (size_t position = top; position != bottom; ++position)
         GC_STORE_PUBLISH_IN(ring, *_slot(ring, position), 1,
                             atomic_load_explicit(_slot(old, position), memory_order_relaxed));
     GC_STORE_PUBLISH_IN(_queues, queue->ring, 1, ring);
     // What was stolen during the copy is not to be kept alive by it. A thief
     // that wins later than this look at `top` finds the new ring, and clears
     // its slot there.
-    int64_t stolen = atomic_load(&queue->top);
-    for (int64_t position = top; position < stolen; ++position)
+    size_t stolen = atomic_load(&queue->top);
+    for (size_t position = top; position != stolen; ++position)
         GC_STORE_MUTABLE_IN(ring, *_slot(ring, position), 1, (task_t*)NULL);
     return ring;
 }
 
 // The owner adds its newest.
 static void _queue_push(worker_queue_t* queue, task_t* task) {
-    int64_t bottom = atomic_load_explicit(&queue->bottom, memory_order_relaxed);
-    int64_t top    = atomic_load_explicit(&queue->top, memory_order_acquire);
+    size_t  bottom = atomic_load_explicit(&queue->bottom, memory_order_relaxed);
+    size_t  top    = atomic_load_explicit(&queue->top, memory_order_acquire);
     ring_t* ring   = atomic_load_explicit(&queue->ring, memory_order_relaxed);
-    if (UNLIKELY(bottom - top >= ring->length))
+    if (UNLIKELY(_waiting(top, bottom) >= ring->length))
         ring = _ring_grow(queue, top, bottom);
     GC_STORE_PUBLISH_IN(ring, *_slot(ring, bottom), 1, task);
     atomic_store_explicit(&queue->bottom, bottom + 1, memory_order_release);
@@ -158,16 +165,16 @@ static void _queue_push(worker_queue_t* queue, task_t* task) {
 
 // The owner takes its newest.
 static task_t* _queue_take(worker_queue_t* queue) {
-    int64_t bottom = atomic_load_explicit(&queue->bottom, memory_order_relaxed) - 1;
+    size_t  bottom = atomic_load_explicit(&queue->bottom, memory_order_relaxed) - 1;
     ring_t* ring   = atomic_load_explicit(&queue->ring, memory_order_relaxed);
     atomic_store_explicit(&queue->bottom, bottom, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
-    int64_t top  = atomic_load_explicit(&queue->top, memory_order_relaxed);
+    size_t  top  = atomic_load_explicit(&queue->top, memory_order_relaxed);
     task_t* task = NULL;
-    if (top <= bottom) {
+    if (_waiting(top, bottom) >= 0) {
         // A cleared slot does not keep its task, and the task's result, alive.
         task = atomic_load_explicit(_slot(ring, bottom), memory_order_relaxed);
-        if (top < bottom) {
+        if (_waiting(top, bottom) > 0) {
             GC_STORE_MUTABLE_IN(ring, *_slot(ring, bottom), 1, (task_t*)NULL);
             return task;
         }
@@ -183,9 +190,9 @@ static task_t* _queue_take(worker_queue_t* queue) {
 
 // An idle worker takes the oldest. NULL too when another took it first.
 static task_t* _queue_steal(worker_queue_t* queue) {
-    int64_t top = atomic_load_explicit(&queue->top, memory_order_acquire);
+    size_t top = atomic_load_explicit(&queue->top, memory_order_acquire);
     atomic_thread_fence(memory_order_seq_cst);
-    if (top >= atomic_load_explicit(&queue->bottom, memory_order_acquire))
+    if (_waiting(top, atomic_load_explicit(&queue->bottom, memory_order_acquire)) <= 0)
         return NULL;
     // Read after `bottom`, so the ring is one that holds `top`.
     ring_t* ring = atomic_load_explicit(&queue->ring, memory_order_acquire);
@@ -251,7 +258,7 @@ static task_t* _next_task(worker_queue_t* queue) {
 
 static bool _any_work(void) {
     for (int32_t index = 0; index < _queues->length; ++index)
-        if (atomic_load(&_queues->array[index].top) < atomic_load(&_queues->array[index].bottom))
+        if (_waiting(atomic_load(&_queues->array[index].top), atomic_load(&_queues->array[index].bottom)) > 0)
             return true;
     return _incoming_waits();
 }
