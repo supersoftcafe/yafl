@@ -189,6 +189,11 @@ static task_t* _queue_take(worker_queue_t* queue) {
 }
 
 // An idle worker takes the oldest. NULL too when another took it first.
+//
+// There must be no safe point between reading `top` and the CAS. `top` may wrap
+// on a 32-bit target, and the CAS would take the wrong task if it came all the
+// way round meanwhile. It cannot: a thread short of a safe point holds up the
+// next collection, and memory runs out long before 2^32 tasks have been queued.
 static task_t* _queue_steal(worker_queue_t* queue) {
     size_t top = atomic_load_explicit(&queue->top, memory_order_acquire);
     atomic_thread_fence(memory_order_seq_cst);
