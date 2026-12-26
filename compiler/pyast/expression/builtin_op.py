@@ -230,7 +230,7 @@ class PinSetExpression(Expression):
                 f"{ClassStatement.MAX_FLAT_STRUCT_FIELDS} fields)"))
         vtype = self.value.get_type(resolver)
         if (field_type is not None and vtype is not None
-                and t.trivially_assignable_equals(resolver, field_type, vtype) is False):
+                and t.assignable_in_scope(resolver, field_type, vtype) is False):
             errors.append(Error(self.line_ref, "Incorrect type assigned to the field"))
         return errors
 

@@ -732,6 +732,19 @@ fun hasFreePlaceholders(sp: TypeSpec, resolver: Resolver): Bool
 fun withOpaquePlaceholders(sp: TypeSpec): TypeSpec
   ret substitute(sp, map(placeholderNames(sp), (name) => Binding(name, BuiltinSpec(sp.lineRef, $"${name}"))))
 
+# assignableEq for a check, where inference is over: a placeholder that resolves
+# here is a real type, which only it fits. One that does not is still a hole,
+# and still undecided.
+fun assignableInScope(resolver: Resolver, left: TypeSpec|None, right: TypeSpec|None): Tri
+  fun opaque(spec: TypeSpec): TypeSpec
+    ret substitute(spec, placeholderNames(spec)
+        |> (names) => filter(names, (name) => resolvesInScope(name, resolver))
+        |> (names) => map(names, (name) => Binding(name, BuiltinSpec(spec.lineRef, $"${name}"))))
+
+  ret match(left, right)
+    (expected: TypeSpec, supplied: TypeSpec) => assignableEq(resolver, opaque(expected), opaque(supplied))
+    () => None
+
 # as_unique_id_str read INSIDE a scope: a placeholder that resolves there (a
 # template's own `T`, and so `List<T>`) is a real type with an identity; one
 # that does not is still a hole ("").

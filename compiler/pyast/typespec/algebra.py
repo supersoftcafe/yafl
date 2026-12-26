@@ -20,7 +20,7 @@ from parsing.parselib import Error
 from pyast.typespec.specs import (
     TypeSpec, BuiltinSpec, CallableSpec, ClassSpec, CombinationSpec, EnumSpec,
     GenericPlaceholderSpec, NamedSpec, TupleSpec,
-    bind_tuple_entries,
+    bind_tuple_entries, trivially_assignable_equals,
 )
 
 
@@ -161,6 +161,20 @@ def with_opaque_placeholders(spec: "TypeSpec", resolver: "g.Resolver") -> "TypeS
         return spec
     return substitute_placeholders(
         spec, {name: BuiltinSpec(spec.line_ref, f"${name}") for name in names}, resolver)
+
+
+def assignable_in_scope(resolver: "g.Resolver", left: "TypeSpec | None",
+                        right: "TypeSpec | None") -> bool | None:
+    """`trivially_assignable_equals` for `check`, where inference is over: a
+    placeholder that resolves here is a real type, which only it fits. One that
+    does not is still a hole, and still undecided."""
+    def opaque(spec: "TypeSpec") -> "TypeSpec":
+        return substitute_placeholders(
+            spec, {name: BuiltinSpec(spec.line_ref, f"${name}")
+                   for name in placeholder_names_in(spec) if resolves_in_scope(name, resolver)}, resolver)
+    if left is None or right is None:
+        return None
+    return trivially_assignable_equals(resolver, opaque(left), opaque(right))
 
 
 def scoped_unique_id(spec: "TypeSpec", resolver: "g.Resolver") -> str | None:

@@ -20,6 +20,7 @@ from pyast.typespec.specs import (
 from pyast.typespec.algebra import (
     substitute_placeholders, placeholder_names_in, has_free_placeholders, has_missing_arguments,
     resolves_in_scope, with_opaque_placeholders, scoped_unique_id, is_below_root, contains_below_root,
+    assignable_in_scope,
     enum_level, enum_variant, common_parent,
     merge, receives, pattern_binding, join, converge, branch_type, refine, refine_widening,
     without_callable_params, named_at_call_site, contains_named_spec,

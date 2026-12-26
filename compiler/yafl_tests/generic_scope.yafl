@@ -1,0 +1,148 @@
+# What a generic function may do with its own `<U>`: a type of its own inside
+# the declaration that introduces it, and one still to be settled everywhere
+# else. What it may not do is in tests/test_generic_scope_check.py (#85).
+#
+# One namespace per test: a program, and the [test] beside it that checks it.
+
+namespace CompilerTests::GenericScope::SameNameInCallerAndCallee
+
+import System
+import System::Test
+
+class [final] Box<T>(v: T)
+
+fun put<T>(box: Box<T>, value: T): Box<T>
+  ret Box<T>(value)
+
+# The callee's T is this function's T, then a Box of it.
+fun rewrap<T>(box: Box<T>): Box<Box<T>>
+  ret put<Box<T>>(Box<Box<T>>(box), put<T>(box, box.v))
+
+fun [test("caller and callee both call their generic T")] check(): None|TestFailure
+  ret assertEqInt(rewrap<Int>(Box<Int>(7)).v.v, 7, "rewrap(7)")
+
+
+namespace CompilerTests::GenericScope::Recursion
+
+import System
+import System::Test
+
+fun swap<A, B>(a: A, b: B, times: Int, first: (:A): Int, second: (:B): Int): Int
+  ret times == 0 ? first(a) : swap<B, A>(b, a, times - 1, second, first)
+
+fun [test("a function calls itself with its own generics exchanged")] check(): None|TestFailure
+  ret assertEqInt(swap<Int, String>(5, "abc", 3, (n: Int) => n, (s: String) => length(s)), 3, "swap three times")
+
+
+namespace CompilerTests::GenericScope::InnerFunctionAndLambda
+
+import System
+import System::Containers
+import System::Test
+
+fun twice<U>(values: List<U>, change: (:U): U): List<U>
+  fun inner(value: U): U
+    let once: U = change(value)
+    ret change(once)
+
+  ret map(map(values, inner), (value: U) => change(value))
+
+fun [test("a nested function and a lambda use the outer generic")] check(): None|TestFailure
+  ret assertEqInt(fold(twice<Int>(listOf(1, 2), (n: Int) => n * 2), 0, (a, b) => a + b), 24, "sum")
+
+
+namespace CompilerTests::GenericScope::ClassGeneric
+
+import System
+import System::Test
+
+class [final] Pair<T>(left: T, right: T)
+  fun pick(first: Bool): T
+    let chosen: T = first ? left : right
+    ret chosen
+
+  fun turned(): Pair<T>
+    ret Pair<T>(right, left)
+
+fun [test("a class uses its own generic")] check(): None|TestFailure
+  ret assertEqInt(Pair<Int>(1, 2).turned().pick(true), 2, "turned, then the left one")
+
+
+namespace CompilerTests::GenericScope::IntoUnionAndTuple
+
+import System
+import System::Containers
+import System::Test
+
+fun orElse<U>(value: U|None, other: U): U
+  ret match(value)
+    (u: U) => u
+    () => other
+
+fun paired<U>(value: U, others: List<U>): (first: U, rest: List<U>|None)
+  let maybe: U|None = value
+  let pair: (first: U, rest: List<U>|None) = (orElse<U>(maybe, value), others)
+  ret pair
+
+fun [test("a generic goes into a union and a tuple")] check(): None|TestFailure
+  ret assertEqInt(paired<Int>(4, listOf(1)).first, 4, "first")
+
+
+namespace CompilerTests::GenericScope::Constraints
+
+import System
+import System::Test
+
+interface Source<T>
+  fun next(): T
+
+interface Named<T> : Source<T>
+  fun name(): String
+
+class [final] Constant<T>(value: T) : Named<T>
+  fun next(): T => value
+  fun name(): String => "constant"
+
+fun pull<T>(source: Source<T>): T
+  ret source.next()
+
+fun total<T>(source: Named<T>, zero: T): T where BasicMath<T>
+  let sum: T = zero + pull<T>(source)
+  ret sum + pull<T>(source)
+
+fun make<T>(value: T): Named<T>
+  ret Constant<T>(value)
+
+fun [test("a constrained generic, through a generic interface and its parent")] check(): None|TestFailure
+  ret assertEqInt(total<Int>(make<Int>(6), 0), 12, "total")
+
+
+namespace CompilerTests::GenericScope::InferredArguments
+
+import System
+import System::Containers
+import System::Test
+
+fun flatten<U>(lists: List<List<U>>): List<U>
+  ret fold(lists, List<U>(), (all: List<U>, some: List<U>) => fold(some, all, (acc: List<U>, u: U) => append(acc, u)))
+
+fun [test("a call with no generic arguments written")] check(): None|TestFailure
+  ret assertEqInt(fold(flatten<Int>(listOf(listOf(1, 2), listOf(3))), 0, (a, b) => a + b), 6, "sum")
+
+
+namespace CompilerTests::GenericScope::Assignment
+
+import System
+import System::Test
+
+class [mutable] Slot<T>(held: T, link: Slot<T>|None)
+
+fun chain<U>(first: Slot<U>, second: Slot<U>): U|None
+  first.held := second.held
+  first.link := second
+  ret match(first.link)
+    (linked: Slot<U>) => linked.held
+    () => None
+
+fun [test("a generic is assigned to a field of its own type")] check(): None|TestFailure
+  ret assertEqInt(chain<Int>(Slot<Int>(1, None), Slot<Int>(2, None)) ?? 0, 2, "held")
