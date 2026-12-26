@@ -214,7 +214,7 @@ class CallExpression(Expression):
         if not isinstance(ftype, t.CallableSpec):
             return [self.__unresolved_call_error(resolver, ptype, ftype)]
 
-        if ftype.parameters.trivially_assignable_from(resolver, ptype) is False:
+        if t.assignable_in_scope(resolver, ftype.parameters, ptype) is False:
             return [self.__rejected_arguments_error(ptype, ftype)]
 
         return []

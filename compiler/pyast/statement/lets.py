@@ -115,7 +115,7 @@ class BindingStatement(DataStatement):
         # Generic scope (S/T) is supplied by _initialiser_resolver, as in compile.
         if self.default_value and self.declared_type:
             xtype = self.default_value.get_type(resolver)
-            if xtype is not None and t.trivially_assignable_equals(resolver, self.declared_type, xtype) is False:
+            if xtype is not None and t.assignable_in_scope(resolver, self.declared_type, xtype) is False:
                 return [Error(self.line_ref, "Incorrect type")]
         err1 = self.default_value.check(resolver, self.declared_type) if self.default_value else []
         err2 = self.declared_type.check(resolver) if self.declared_type else []

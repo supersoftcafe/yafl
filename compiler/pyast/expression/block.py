@@ -115,7 +115,7 @@ class BlockExpression(Expression):
         val_errs = self.value.check(nested, expected_type)
         if not val_errs and expected_type is not None:
             xtype = self.value.get_type(nested)
-            if xtype is not None and t.trivially_assignable_equals(nested, expected_type, xtype) is False:
+            if xtype is not None and t.assignable_in_scope(nested, expected_type, xtype) is False:
                 val_errs = [Error(self.value.line_ref, "Incorrect type")]
         return (stmt_errs + val_errs + s.local_let_errors(self.statements)
                 + s.unevaluable_let_errors(self.statements, [], [self.value])

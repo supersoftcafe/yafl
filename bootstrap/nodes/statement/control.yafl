@@ -25,6 +25,7 @@ import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
@@ -148,7 +149,7 @@ fun _isArrayFieldNamed(cls: ClassStatement, name: String): Bool
 
 fun checkRet(returned: ReturnStatement, resolver: Resolver, retType: TypeSpec|None): Set<Diagnostic>
   ret match(exprType(returned.value, resolver))
-    (actual: TypeSpec) if triFalse(assignableEq(resolver, retType, actual)) => oneErr(returned.lineRef,
+    (actual: TypeSpec) if triFalse(assignableInScope(resolver, retType, actual)) => oneErr(returned.lineRef,
         "Incorrect return type")
     () => checkExpr(returned.value, resolver, retType)
 
@@ -168,7 +169,7 @@ fun checkAction(action: ActionStatement, resolver: Resolver): Set<Diagnostic>
 fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diagnostic>
   fun valueFits(): Set<Diagnostic>
     ret match(exprType(assign.target, resolver), exprType(assign.value, resolver))
-      (field: TypeSpec, value: TypeSpec) if triFalse(assignableEq(resolver, field, value)) => oneErr(assign.lineRef,
+      (field: TypeSpec, value: TypeSpec) if triFalse(assignableInScope(resolver, field, value)) => oneErr(assign.lineRef,
           $"Incorrect type assigned to the {assign.target is ArrayReadExpression ? "element" : "field"}")
       () => noErrs()
 

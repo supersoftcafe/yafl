@@ -49,7 +49,7 @@ class ReturnStatement(Statement):
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
         xtype = self.value.get_type(resolver)
-        if xtype is not None and t.trivially_assignable_equals(resolver, func_ret_type, xtype) is False:
+        if xtype is not None and t.assignable_in_scope(resolver, func_ret_type, xtype) is False:
             return [Error(self.line_ref, "Incorrect return type")]
         return self.value.check(resolver, func_ret_type)
 
@@ -275,7 +275,7 @@ class FieldAssignStatement(Statement):
         vtype = self.value.get_type(resolver)
         what = "element" if isinstance(self.target, e.ArrayReadExpression) else "field"
         if (field_type is not None and vtype is not None
-                and t.trivially_assignable_equals(resolver, field_type, vtype) is False):
+                and t.assignable_in_scope(resolver, field_type, vtype) is False):
             errors.append(Error(self.line_ref, f"Incorrect type assigned to the {what}"))
         return errors
 
