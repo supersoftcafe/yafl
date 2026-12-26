@@ -201,8 +201,12 @@ to `<prefix>/lib/yafl/system.yl`; nothing is written to `<prefix>/include` or th
 
 For Linux users who would rather not build from source, one self-installing
 script holds `yaflc` and the self-contained System library: a shell script with
-the archive embedded inside it. Build it from the repository root — the
-`yaflc` target is the ~20-minute build described above:
+the archive embedded inside it. Download one for x86-64 or aarch64 from the
+[Releases page](https://github.com/supersoftcafe/yafl/releases); it runs on any
+Linux with glibc 2.28 or newer.
+
+Or build it from the repository root, for machines whose glibc is no older than
+yours — the `yaflc` target is the ~20-minute build described above:
 ```
 cmake -B build
 cmake --build build --target installer  # -> build/package/yafl-<version>-linux-<arch>.sh

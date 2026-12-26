@@ -117,7 +117,7 @@ def libyafl_for(optimization_level: int) -> str:
 
 def static_link_for(optimization_level: int) -> list[str]:
     return ["-x", "none", libyafl_for(optimization_level),
-            "-lpthread", "-lm", "-ldl", "-Wl,--gc-sections"]
+            "-lpthread", "-lm", "-ldl", "-lrt", "-Wl,--gc-sections"]
 # Compile against the in-tree yafl.h, in strict ISO C to match the build.
 _CLANG_BUILD_FLAGS = [
     "-std=c11",   # ISO C, matching the compiler/runtime build (not gnu11)
@@ -129,7 +129,7 @@ _CLANG_BUILD_FLAGS = [
 # language from the `-x c -` stdin so the archive is treated as a library.
 # --gc-sections drops unreached runtime/program code, exercising that path on
 # every test (a guard against it removing something still needed).
-_STATIC_LINK = ["-x", "none", _LIBYAFL_A, "-lpthread", "-lm", "-ldl", "-Wl,--gc-sections"]
+_STATIC_LINK = ["-x", "none", _LIBYAFL_A, "-lpthread", "-lm", "-ldl", "-lrt", "-Wl,--gc-sections"]
 _RUN_ENV = {**os.environ}   # static binaries need no LD_LIBRARY_PATH
 
 # The port runs within the standard 8MB stack: every deep walk is a [tail]
@@ -440,7 +440,7 @@ def compile_and_run_with_c_library(source: str, c_library: str, timeout: int = 5
 
         result = subprocess.run(
             ["clang", "-g", "-x", "c", "-", "-O0", *_CLANG_BUILD_FLAGS,
-             "-x", "none", lib_obj, _LIBYAFL_A, "-lpthread", "-lm", "-ldl", "-o", binary],
+             "-x", "none", lib_obj, _LIBYAFL_A, "-lpthread", "-lm", "-ldl", "-lrt", "-o", binary],
             input=c_code, text=True, capture_output=True, timeout=30,
         )
         assert result.returncode == 0, f"clang link failed:\n{result.stderr}"

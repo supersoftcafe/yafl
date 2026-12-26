@@ -584,7 +584,7 @@ class TestBootstrapProject(TestCase):
             link = subprocess.run(
                 ["clang", "-x", "c", "-", "-O1", "-std=c11", *inc,
                  "-x", "none", *spec["statics"],
-                 "-lpthread", "-lm", "-ldl", "-o", str(binary)],
+                 "-lpthread", "-lm", "-ldl", "-lrt", "-o", str(binary)],
                 input=port_c, text=True, capture_output=True, timeout=600)
             self.assertEqual(0, link.returncode, link.stderr[:3000])
             run = subprocess.run([str(binary)], capture_output=True, timeout=120)
