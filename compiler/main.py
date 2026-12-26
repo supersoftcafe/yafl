@@ -215,8 +215,9 @@ def _link_inputs(link_spec) -> list[str]:
         # `-x c -` set the language to C for stdin; reset to "none" so the
         # static archives are treated as libraries, not C source files.
         arguments += ["-x", "none", *[str(p) for p in link_spec.static_libs]]
-    # System libraries the static runtime depends on (threads, math, dl).
-    arguments += ["-lpthread", "-lm", "-ldl"]
+    # System libraries the static runtime depends on (threads, math, dl,
+    # timers). glibc has most of them in libc itself since 2.34; an older one has not.
+    arguments += ["-lpthread", "-lm", "-ldl", "-lrt"]
     return arguments
 
 

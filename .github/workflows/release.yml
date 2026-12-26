@@ -1,0 +1,125 @@
+name: release
+
+# Builds the self-installing script (README.md) for x86-64 and aarch64, and
+# puts both on the Releases page. Run it by hand, on main: that is what makes a
+# release. A pull request that changes the packaging runs everything but the
+# publishing.
+#
+# A program linked on one glibc does not start on an older one. So the build
+# runs in AlmaLinux 8, whose glibc is 2.28, and the script works on that and on
+# anything newer (#227).
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, runner: ubuntu-latest}
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: almalinux:8
+    timeout-minutes: 120
+    steps:
+      # git before the checkout: without it the checkout brings no history, and
+      # the version (#228) is counted from the last tag. Node.js packages the
+      # VS Code extension.
+      - name: Install build tooling
+        run: |
+          dnf -y module enable nodejs:22
+          dnf -y install clang cmake make git python3.12 nodejs npm
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The checkout belongs to the runner's user, and the container is root's.
+      - name: Build the script
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          export CC=clang CXX=clang++
+          cmake -B build -DPython3_EXECUTABLE=/usr/bin/python3.12
+          cmake --build build -j"$(nproc)" --target installer
+
+      - name: yaflc needs no glibc newer than 2.28
+        run: |
+          newest=$(objdump -T build/yaflc | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "newest: $newest"
+          [ "$(printf '%s\n' "$newest" GLIBC_2.28 | sort -V | tail -1)" = GLIBC_2.28 ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.arch }}
+          path: build/package/yafl-*.sh
+          if-no-files-found: error
+
+  # As a user has it: a clean machine with nothing but the script and clang.
+  install:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, runner: ubuntu-latest}
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+    name: install (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: almalinux:8
+    steps:
+      - run: dnf -y install clang
+
+      - uses: actions/checkout@v7
+        with:
+          path: source
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-${{ matrix.arch }}
+
+      - name: Install, compile and run
+        run: |
+          sh yafl-*.sh --install --prefix "$PWD/installed"
+          installed/bin/yaflc --version
+          installed/bin/yaflc -O3 -o hello source/examples/helloWorld.yafl
+          ./hello | tee printed
+          grep -q "Hi Jeff" printed
+
+  # The tag is release-<version>, not v<version>: the version is counted from
+  # the nearest v<major>.<minor> tag, and any other v tag stops the build.
+  publish:
+    needs: install
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          script=$(ls yafl-*-linux-x86_64.sh)
+          version=${script#yafl-}
+          version=${version%%+*}
+          gh release create "release-$version" yafl-*.sh \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "YAFL $version" \
+              --notes 'For Linux with glibc 2.28 or newer, and clang or gcc. Download the script for your machine and run `sh yafl-<version>-linux-<arch>.sh --install`.'

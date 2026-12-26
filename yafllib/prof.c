@@ -25,7 +25,7 @@
 //      with buffered stdio at exit, announced once on stderr.
 //
 // pthread_getattr_np-style precedent: this file opts into _GNU_SOURCE for
-// gettid() and SIGEV_THREAD_ID; the rest of the runtime stays strict-POSIX.
+// SIGEV_THREAD_ID; the rest of the runtime stays strict-POSIX.
 #define _GNU_SOURCE
 #include "prof.h"
 
@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -386,7 +387,7 @@ HIDDEN void yafl_prof_thread_init(void) {
         sev.sigev_notify = SIGEV_THREAD_ID;
         sev.sigev_signo  = SIGPROF;
         sev.sigev_value.sival_ptr = t;
-        sev.sigev_notify_thread_id = gettid();
+        sev.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);   // gettid() needs glibc 2.30
         if (timer_create(CLOCK_THREAD_CPUTIME_ID, &sev, &t->timer) == 0) {
             long ns = 1000000000L / _hz;
             struct itimerspec its;
