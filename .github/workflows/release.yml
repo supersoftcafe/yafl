@@ -1,25 +1,16 @@
 name: release
 
 # Builds the self-installing script (README.md) for x86-64 and aarch64, and
-# puts both on the Releases page. Run it by hand, on main: that is what makes a
-# release. A pull request that changes the packaging, the runtime or how a
-# program is linked runs everything but the publishing: any of them can bring in
-# something the older glibc below does not have.
+# puts both on the Releases page as a draft, with a note Claude writes from the
+# commits since the last release. Run it by hand, on main, then read the draft
+# and publish it there. On any other branch it does everything but make the
+# draft.
 #
 # A program linked on one glibc does not start on an older one. So the build
 # runs in AlmaLinux 8, whose glibc is 2.28, and the script works on that and on
 # anything newer (#227).
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/release.yml
-      - packaging/**
-      - yafllib/**
-      - compiler/build_bootstrap.py
-      - compiler/tests/testutil.py    # its link line is yaflc's
-      - bootstrap/driver/cli.yafl
 
 concurrency:
   group: release-${{ github.ref }}
@@ -105,11 +96,60 @@ jobs:
           ./hello | tee printed
           grep -q "Hi Jeff" printed
 
+  # Claude can only read the commits and write the note: it has no shell, and
+  # the job's token cannot change the repository. CLAUDE_CODE_OAUTH_TOKEN is the
+  # one claude-review.yml uses.
+  note:
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # A draft has no tag until it is published, so one that was thrown away
+      # does not count as the last release.
+      - name: Commits since the last release
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'release-*' ||
+                 git describe --tags --abbrev=0 --match 'v*')
+          echo "since $last"
+          git log --no-merges --format='commit %h: %s%n%n%b' "$last..HEAD" > commits.txt
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          claude_args: |
+            --model opus
+            --allowedTools "Read,Grep,Glob,Write"
+          prompt: |
+            Write the release note for a new version of YAFL, a functional language with a self-hosting compiler
+            (yaflc), a standard library and a C runtime. README.md introduces it.
+
+            commits.txt holds the message of every commit since the last release, newest first. It is your only source
+            for what changed: state nothing it does not say. Read all of it.
+
+            Write the note to note.md, in Markdown and British English, for someone who writes programs in YAFL:
+            - one sentence that sums up the release;
+            - then at most eight bullets, the most important first, each one sentence on what is new, fixed or faster
+              for them, ending with the ticket number, as in (#227), where the commits give one.
+            Leave out what they would not notice: CI, tests, refactoring, documents for contributors, review fixes, and
+            work that a later commit undid. Fewer bullets are better than padding. No heading, and nothing about how to
+            install: both are added afterwards.
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: note
+          path: note.md
+          if-no-files-found: error
+
   # The tag is release-<version>, not v<version>: the version is counted from
   # the nearest v<major>.<minor> tag, and any other v tag stops the build.
   publish:
-    needs: install
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: note
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -118,13 +158,14 @@ jobs:
         with:
           merge-multiple: true
 
-      - name: Create the release
+      - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           script=$(ls yafl-*-linux-x86_64.sh)
           version=${script#yafl-}
           version=${version%%+*}
-          gh release create "release-$version" yafl-*.sh \
+          printf '\n%s\n' 'For Linux with glibc 2.28 or newer, and clang or gcc. Download the script for your machine and run `sh yafl-<version>-linux-<arch>.sh --install`.' >> note.md
+          gh release create "release-$version" yafl-*.sh --draft \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "YAFL $version" \
-              --notes 'For Linux with glibc 2.28 or newer, and clang or gcc. Download the script for your machine and run `sh yafl-<version>-linux-<arch>.sh --install`.'
+              --notes-file note.md
