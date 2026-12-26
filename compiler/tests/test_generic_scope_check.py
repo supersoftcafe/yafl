@@ -97,6 +97,18 @@ class [final, mutable] Row<T>(size: Int32, items: T[size])
     this.items(0i32) := 1 # wrong: Incorrect type assigned to the element
     ret 0
 
+fun elementOfConcreteTakesText(row: Row<Int>): Int
+  row.items(0i32) := "text" # wrong: Incorrect type assigned to the element
+  ret 0
+
+fun elementOfGenericTakesConcrete<U>(row: Row<U>): Int
+  row.items(0i32) := 1 # wrong: Incorrect type assigned to the element
+  ret 0
+
+fun elementTakesAnotherGeneric<A, B>(row: Row<A>, value: B): Int
+  row.items(0i32) := value # wrong: Incorrect type assigned to the element
+  ret 0
+
 fun main(): Int
   ret 0
 """
