@@ -75,14 +75,16 @@ def is_untyped_let(statement) -> bool:
             and (statement.declared_type is None or statement.type_inferred))
 
 
-def untyped_param_errors(fn, scope: g.Resolver) -> list:
-    """An error for each parameter of `fn` its body never typed, with the clue
-    its hints give. `scope` is the scope the body sees."""
+def untyped_param_errors(parameters, body, result: t.TypeSpec | None, owner: str, scope: g.Resolver) -> list:
+    """An error for each of `parameters` that nothing typed, with the clue the
+    hints of `body` give. `owner` names the function or lambda they belong to,
+    `result` is what its body is expected to return, and `scope` is the scope
+    the body sees."""
     from parsing.parselib import Error
-    untyped = [tgt for tgt in fn.parameters.targets if tgt.get_type() is None]
+    untyped = [tgt for tgt in parameters.targets if tgt.get_type() is None]
     if not untyped:
         return []
-    found = fn.body.compile(scope, fn.return_type)[2] if fn.body is not None else {}
+    found = body.compile(scope, result)[2] if body is not None else {}
 
     def clue(tgt) -> str:
         if UNSETTLED in found:
@@ -90,7 +92,7 @@ def untyped_param_errors(fn, scope: g.Resolver) -> list:
         return verdict(found.get(tgt.name, ()), scope).clue
 
     return [Error(tgt.line_ref,
-                  f"Parameter '{g.simple_name(tgt.name)}' of '{g.simple_name(fn.name)}' "
+                  f"Parameter '{g.simple_name(tgt.name)}' of {owner} "
                   f"has no type and could not be inferred — {clue(tgt)}")
             for tgt in untyped]
 
@@ -109,7 +111,7 @@ class Verdict:
 
 
 def verdict(hints: tuple[Hint, ...], resolver: g.Resolver) -> Verdict:
-    usable = [h for h in hints if _complete(h.spec, resolver)]
+    usable = [h for h in hints if t.is_settled(h.spec, resolver)]
     if not usable:
         if not hints:
             return Verdict(clue=NO_USE)
@@ -136,11 +138,6 @@ def verdict(hints: tuple[Hint, ...], resolver: g.Resolver) -> Verdict:
     if answer is None:
         return Verdict(clue="its uses require " + _listed(uppers, " and "))
     return Verdict(type=answer)
-
-
-def _complete(spec: t.TypeSpec, resolver: g.Resolver) -> bool:
-    open_result = isinstance(spec, t.CallableSpec) and spec.result is None
-    return spec.is_concrete() and not open_result and not t.has_free_placeholders(spec, resolver)
 
 
 def _narrowest(uppers: list[t.TypeSpec], resolver: g.Resolver) -> t.TypeSpec | None:

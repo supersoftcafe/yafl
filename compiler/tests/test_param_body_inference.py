@@ -177,6 +177,17 @@ class TestParamBodyInference(TestCase):
                        "fun main(): System::Int\n  ret outer(1)\n")
         self.assertIn("Parameter 'k' of 'inner' has no type and could not be inferred", errs)
 
+    def test_an_uninferable_lambda_parameter_is_an_error(self):
+        # Nothing calls the first lambda or says what it takes; `count`'s own T
+        # says nothing about the second's parameter (#172).
+        errs = _errors("namespace Test\nimport System\n"
+                       "fun count<T>(value: T): System::Int\n  ret 1\n"
+                       "fun main(): System::Int\n"
+                       "  let unused = (x) => (v = x, k = 1)\n"
+                       "  ret count((y) => (v = y, k = 1))\n")
+        self.assertIn("test.yafl[6:17] - Parameter 'x' of a lambda has no type and could not be inferred", errs)
+        self.assertIn("test.yafl[7:14] - Parameter 'y' of a lambda has no type and could not be inferred", errs)
+
     def test_a_generic_slot_does_not_leak_its_placeholder(self):
         errs = _errors("namespace Test\nimport System\nimport System::Containers\n"
                        "fun ident<T>(v: T): T\n  ret v\n"

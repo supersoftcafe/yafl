@@ -29,8 +29,8 @@ import Bootstrap::Types::Algebra
 # ── the entry point (NamedExpression.compile) ────────────────────────────────
 
 # The type arguments a use of generic `statement` should carry: `supplied` if
-# it is COMPLETE, otherwise re-inferred from the enclosing call's expected type.
-# Complete is scope-aware and structural (hasFreePlaceholders): a placeholder
+# it is SETTLED, otherwise re-inferred from the enclosing call's expected type.
+# Settled (isSettled) is scope-aware and structural: a placeholder
 # that resolves in scope is an enclosing generic's param passing through and
 # LATCHES; one that does not (even buried inside a compound argument) is a
 # not-yet-bound leftover, and this use refreshes once the inner hole fills.
@@ -45,10 +45,12 @@ fun useSiteTypeParams(statement: Statement, supplied: List<TypeSpec>, expected: 
     resolver: Resolver): List<TypeSpec>
   let typeParameters = stmtGens(statement)
 
-  fun complete(): Bool
-    ret sameLen(supplied, typeParameters)
-        && !any(supplied, (sp) => hasFreePlaceholders(sp, resolver))
-        && !any(supplied, containsBelowRoot)
+  # A name not resolved yet is one the author wrote: its own compile resolves
+  # it, and inference never fills it in.
+  fun settled(): Bool
+    ret any(supplied, containsNamedSpec)
+        || sameLen(supplied, typeParameters)
+        && all(supplied, (sp) => isSettled(sp, resolver) && !containsBelowRoot(sp))
 
   fun reinferred(want: CallableSpec): List<TypeSpec>
     ret match(stmtType(statement))
@@ -60,7 +62,7 @@ fun useSiteTypeParams(statement: Statement, supplied: List<TypeSpec>, expected: 
   if isEmpty(typeParameters)
     ret supplied
   ret match(expected)
-    (want: CallableSpec) => complete() ? supplied : reinferred(want)
+    (want: CallableSpec) => settled() ? supplied : reinferred(want)
     () => supplied
 
 # MONOTONE re-inference: the stored binding RECEIVES this pass's (a merge that
@@ -87,7 +89,7 @@ fun _mergedParams(typeParameters: List<GenericParameter>, supplied: List<TypeSpe
   fun unboundReadsComplete(gen: GenericParameter): Bool
     ret bindingOf(mapping, gen.name) is None
         && bindingOf(prior, gen.name) is None
-        && !hasFreePlaceholders(ownPlaceholder(gen), resolver)
+        && isSettled(ownPlaceholder(gen), resolver)
 
   fun bound(gen: GenericParameter): TypeSpec
     let fresh = bindingOf(mapping, gen.name) ?? ownPlaceholder(gen)
@@ -187,13 +189,12 @@ fun _entryPlaceholders(entry: TupleEntrySpec): List<String>
     (sp: TypeSpec) => placeholderNames(sp)
     () => List<String>()
 
-# Is the argument bound to this position known: present, concrete and whole?
+# Is the argument bound to this position known: present, and its type settled?
 fun _argumentKnown(at: Int, actual: List<TupleEntrySpec>, resolver: Resolver): Bool
   if at < 0
     ret false
   ret match(head(drop(actual, at)))
-    (:TupleEntrySpec(type = sp: TypeSpec)) =>
-        isConcrete(sp) && !hasFreePlaceholders(sp, resolver) && !hasMissingArguments(sp, resolver)
+    (entry: TupleEntrySpec) => isSettled(entry.type, resolver)
     () => false
 
 # _arguments_known: every argument whose type this call's binding does not

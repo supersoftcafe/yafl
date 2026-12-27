@@ -61,7 +61,7 @@ fun collectDiagnostics(files: List<SourceFile>, resolver: Resolver, enabledWarni
       ret add(errors, Diagnostic(syntheticLine("none", 0, 0), "Too many main functions defined"))
     ret errors
 
-  let untyped = reported((statements) => _untypedParamErrors(statements, resolver))
+  let untyped = reported((statements) => _checkUntypedParams(statements, resolver))
   if !isEmpty(untyped)
     ret Diag(untyped, noErrs())
   let future = reported(_futureGlobalErrors)
@@ -87,7 +87,7 @@ fun _hasUntypedTarget(targets: List<Statement>): Bool
     (binding: LetStatement) => binding.declaredType is None
     () => false)
 
-fun _untypedParamErrors(statements: List<Statement>, resolver: Resolver): Set<Diagnostic>
+fun _checkUntypedParams(statements: List<Statement>, resolver: Resolver): Set<Diagnostic>
   fun untyped(statement: Statement): Bool
     ret match(statement)
       (function: FunctionStatement) => _hasUntypedTarget(paramLets(function.parameters))
@@ -101,17 +101,25 @@ fun _untypedParamErrors(statements: List<Statement>, resolver: Resolver): Set<Di
 
   ret any(statements, untyped) ? fold(statements, noErrs(), errors) : noErrs()
 
-# The clue comes from the BODY's hints: the converged body compiles once more.
 fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-  if !_hasUntypedTarget(paramLets(function.parameters))
+  ret untypedParamErrors(paramLets(function.parameters), function.body, function.returnType,
+      $"'{simpleName(function.name)}'", bodyScope, errors)
+
+# An error for each of `parameters` that nothing typed. `owner` names the
+# function or lambda they belong to, and `result` is what its body is expected
+# to return. The clue comes from the BODY's hints: the converged body compiles
+# once more.
+fun untypedParamErrors(parameters: List<Statement>, body: Expression|None, result: TypeSpec|None, owner: String,
+    bodyScope: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+  if !_hasUntypedTarget(parameters)
     ret errors
-  let hints = hintsOf(compileExprOpt(function.body, bodyScope, function.returnType))
+  let hints = hintsOf(compileExprOpt(body, bodyScope, result))
 
   fun untypedError(target: LetStatement): Diagnostic
     let clue = isUnsettled(hints) ? unresolvedClue
         : hintVerdict(hintsFor(hints, target.name), bodyScope).vClue ?? "None"
     ret Diagnostic(target.lineRef,
-        $"Parameter '{simpleName(target.name)}' of '{simpleName(function.name)}' has no type and could not be inferred — {clue}")
+        $"Parameter '{simpleName(target.name)}' of {owner} has no type and could not be inferred — {clue}")
 
   fun checked(acc: Set<Diagnostic>, target: Statement): Set<Diagnostic>
     ret match(target)
@@ -120,7 +128,7 @@ fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errors: S
         () => acc
       () => acc
 
-  ret fold(paramLets(function.parameters), errors, checked)
+  ret fold(parameters, errors, checked)
 
 
 # ── phase 2: [future] on a global let ───────────────────────────────────────

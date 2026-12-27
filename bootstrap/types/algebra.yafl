@@ -27,9 +27,9 @@ import Bootstrap::Types::CheckTypes
 # ── placeholders ────────────────────────────────────────────────────────────
 
 # A LIST with a linear dedup, NOT a Set, deliberately: a spec mentions one to
-# three placeholders, and this is called from hasFreePlaceholders, in the type
-# algebra's hot path (every merge and assignability check reaches it). A Set
-# would allocate a hash tree per call to hold three names.
+# three placeholders, and this is in the type algebra's hot path (every
+# assignability check reaches it). A Set would allocate a hash tree per call to
+# hold three names.
 fun placeholderNames(sp: TypeSpec): List<String>
   ret _placeholdersIn(sp, List())
 
@@ -154,14 +154,12 @@ fun merge(left: TypeSpec|None, right: TypeSpec|None, binds: List<MBind>, widenLe
 fun mergeSpecs(left: TypeSpec|None, right: TypeSpec|None, binds: List<MBind>, resolver: Resolver): MergeOut
   ret merge(left, right, binds, false, true, resolver)
 
-# receives: does `value` fit `receiver` as it stands, both complete (nothing
+# receives: does `value` fit `receiver` as it stands, both settled (nothing
 # for the merge to fill on either side: a bare `List` shape is no `List<Int>`),
 # with a merge that contradicts nothing?
 fun receives(receiver: TypeSpec, value: TypeSpec, resolver: Resolver): Bool
-  fun complete(sp: TypeSpec): Bool
-    ret isConcrete(sp) && !hasFreePlaceholders(sp, resolver) && !hasMissingArguments(sp, resolver)
-
-  ret complete(receiver) && complete(value) && isEmpty(mergeSpecs(receiver, value, List<MBind>(), resolver).moErrs)
+  ret isSettled(receiver, resolver) && isSettled(value, resolver)
+      && isEmpty(mergeSpecs(receiver, value, List<MBind>(), resolver).moErrs)
 
 # pattern_binding: does `concrete` fit `pattern`, whose own params `names` are
 # its holes, the question every instance lookup asks (a trait instance, a drop,
@@ -653,9 +651,9 @@ fun _setAt(members: List<TypeSpec>, index: Int, member: TypeSpec|None): List<Typ
 # the inference), and a contradiction leaves it unchanged.
 fun refine(current: TypeSpec|None, resolver: Resolver, inferred: TypeSpec|None): TypeSpec|None
   ret match(current)
-    (stored: TypeSpec) => hasFreePlaceholders(stored, resolver) || hasMissingArguments(stored, resolver)
-        ? _receive(current, inferred, false, resolver)
-        : current
+    (stored: TypeSpec) => containsNamedSpec(stored) || isSettled(stored, resolver)
+        ? current
+        : _receive(current, inferred, false, resolver)
     () => _receive(current, inferred, false, resolver)
 
 # The stored type RECEIVES a concrete inference (docs/type-merge-design.md),
@@ -667,21 +665,22 @@ fun _receive(current: TypeSpec|None, inferred: TypeSpec|None, widenLevels: Bool,
         |> (m) => isEmpty(m.moErrs) ? m.moSpec ?? current : current
     () => current
 
-# A GENERIC class or enum named without its type arguments anywhere inside (a
-# leaf pattern `ListFull`, or a type stored from one): a shape whose every
-# argument is a hole, not a settled type. A monomorphised instantiation carries
-# its arguments in its name and is complete.
-fun hasMissingArguments(sp: TypeSpec, resolver: Resolver): Bool
-  fun missing(specs: List<TypeSpec>): Bool
-    ret any(specs, (each) => hasMissingArguments(each, resolver))
+# `sp` has no hole anywhere in it: THE test for a finished type. A hole is
+#
+#   * a type that is missing: a tuple entry's or a function's result, which is
+#     what `(name = item.name)` and `(x) => f(x)` have until the untyped
+#     parameter they read gets a type;
+#   * a name not resolved yet;
+#   * a placeholder that does not resolve here (resolvesInScope);
+#   * a generic class or enum named without its arguments, as a leaf pattern
+#     `ListFull` is: a shape whose every argument is missing. A monomorphised
+#     instance carries its arguments in its name.
+fun isSettled(sp: TypeSpec|None, resolver: Resolver): Bool
+  fun allSettled(specs: List<TypeSpec>): Bool
+    ret all(specs, (each) => isSettled(each, resolver))
 
-  fun inOpt(optional: TypeSpec|None): Bool
-    ret match(optional)
-      (present: TypeSpec) => hasMissingArguments(present, resolver)
-      () => false
-
-  fun genericDecl(name: String): Bool
-    if contains(name, "$generic$")
+  fun lacksArguments(name: String, typeParameters: List<TypeSpec>): Bool
+    if !isEmpty(typeParameters) || contains(name, "$generic$")
       ret false
     ret match(soleItem(findType(resolver, name)))
       (:Found(statement = declared: EnumStatement)) => !isEmpty(declared.typeParameters)
@@ -689,16 +688,18 @@ fun hasMissingArguments(sp: TypeSpec, resolver: Resolver): Bool
       () => false
 
   ret match(sp)
-    (cls: ClassSpec) => isEmpty(cls.typeParameters) ? genericDecl(cls.name) : missing(cls.typeParameters)
-    (enumeration: EnumSpec) =>
-        isEmpty(enumeration.typeParameters) ? genericDecl(enumeration.rootName) : missing(enumeration.typeParameters)
-    (named: NamedSpec) => missing(named.typeParameters)
-    (combination: CombinationSpec) => missing(combination.types)
-    (tuple: TupleSpec) => any(tuple.entries, (entry) => inOpt(entry.type))
-    (function: CallableSpec) => hasMissingArguments(function.parameters, resolver) || inOpt(function.result)
-    (field: ArrayFieldSpec) => hasMissingArguments(field.element, resolver)
-    (stub: LazyStubSpec) => inOpt(stub.targetType)
-    () => false
+    (:None|NamedSpec) => false
+    (:BuiltinSpec) => true
+    (placeholder: GenericPlaceholderSpec) => resolvesInScope(placeholder.name, resolver)
+    (cls: ClassSpec) => !lacksArguments(cls.name, cls.typeParameters) && allSettled(cls.typeParameters)
+    (enumeration: EnumSpec) => contains(enumeration.rootName, "@")
+        && !lacksArguments(enumeration.rootName, enumeration.typeParameters)
+        && allSettled(enumeration.typeParameters)
+    (combination: CombinationSpec) => allSettled(combination.types)
+    (tuple: TupleSpec) => all(tuple.entries, (entry) => isSettled(entry.type, resolver))
+    (function: CallableSpec) => isSettled(function.parameters, resolver) && isSettled(function.result, resolver)
+    (field: ArrayFieldSpec) => isSettled(field.element, resolver)
+    (stub: LazyStubSpec) => stub.targetType is None || isSettled(stub.targetType, resolver)
 
 # An enum type below its root anywhere in `sp`: `Circle` of `Shape` itself, or
 # inside a stored `List<Circle>`. Such an inferred type is provisional: a
@@ -718,13 +719,6 @@ fun containsBelowRoot(sp: TypeSpec): Bool
     (combination: CombinationSpec) => any(combination.types, containsBelowRoot)
     (function: CallableSpec) => containsBelowRoot(function.parameters) || inOpt(function.result)
     () => false
-
-# has_free_placeholders: `sp` contains a generic placeholder that does NOT
-# resolve in the current scope, a blank that leaked out of another
-# declaration's generic context. The scope-aware complement of isConcrete: a
-# placeholder is a real type inside its declaring generic, a hole elsewhere.
-fun hasFreePlaceholders(sp: TypeSpec, resolver: Resolver): Bool
-  ret any(placeholderNames(sp), (name) => !resolvesInScope(name, resolver))
 
 # `sp` read where its placeholders are in scope: each one stands as an opaque
 # ground type, named by its (globally unique) placeholder name and equal only
@@ -749,7 +743,7 @@ fun assignableInScope(resolver: Resolver, left: TypeSpec|None, right: TypeSpec|N
 # template's own `T`, and so `List<T>`) is a real type with an identity; one
 # that does not is still a hole ("").
 fun scopedUid(sp: TypeSpec, resolver: Resolver): String
-  ret hasFreePlaceholders(sp, resolver) ? "" : uid(withOpaquePlaceholders(sp))
+  ret isSettled(sp, resolver) ? uid(withOpaquePlaceholders(sp)) : ""
 
 # The scope test for a placeholder NAME: it resolves when the use sits inside
 # its declaring generic (an enclosing function's own `T`).
@@ -964,10 +958,7 @@ fun refineWidening(current: TypeSpec|None, fresh: TypeSpec|None, resolver: Resol
       ret triTrue(assignableFrom(resolver, wider, narrower)) && !triTrue(assignableFrom(resolver, narrower, wider))
 
     ret match(fresh)
-      (wider: TypeSpec) if isConcrete(wider)
-          && !hasFreePlaceholders(wider, resolver)
-          && !hasMissingArguments(wider, resolver)
-          && strictlyWider(wider) => wider
+      (wider: TypeSpec) if isSettled(wider, resolver) && strictlyWider(wider) => wider
       () => narrower
 
   ret match(refined)

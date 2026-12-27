@@ -82,13 +82,7 @@ let _noUseClue = "no use in its body determines it"
 let unresolvedClue = "a name in its body has not resolved yet"
 
 fun hintVerdict(hints: List<Hint>, resolver: Resolver): Verdict
-  fun complete(sp: TypeSpec): Bool
-    let openResult = match(sp)
-      (function: CallableSpec) => function.result is None
-      () => false
-    ret isConcrete(sp) && !openResult && !hasFreePlaceholders(sp, resolver)
-
-  let usable = filter(hints, (hint) => complete(hint.hSpec))
+  let usable = filter(hints, (hint) => isSettled(hint.hSpec, resolver))
   if isEmpty(usable)
     let written = listed(map(hints, (hint) => hint.hSpec), ", ")
     ret Verdict(None, isEmpty(hints) ? _noUseClue : $"its uses leave it incomplete — {written}")
@@ -228,10 +222,10 @@ fun branchType(types: List<TypeSpec|None>, resolver: Resolver): TypeSpec|None
         (merged: TypeSpec) => eqSpec(merged, sibling)
         () => false
 
-    if !hasFreePlaceholders(arm, resolver)
+    if isSettled(arm, resolver)
       ret arm
     let fitting = filter(candidates, fits)
-    let ground = addSpecsOnce(List<TypeSpec>(), filter(fitting, (sp) => !hasFreePlaceholders(sp, resolver)))
+    let ground = addSpecsOnce(List<TypeSpec>(), filter(fitting, (sp) => isSettled(sp, resolver)))
     ret match(head(ground))
       (only: TypeSpec) => exactly(ground, 1) ? only : arm
       () => head(fitting) ?? arm

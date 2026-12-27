@@ -110,14 +110,8 @@ def _unknown_argument_names(covariant: t.TypeSpec, actual: t.TypeSpec,
     if binding is None:
         return set()
     return {name for entry, b in zip(covariant.entries, binding)
-            if b is None or not _known(actual.entries[b].type, resolver)
+            if b is None or not t.is_settled(actual.entries[b].type, resolver)
             for name in t.placeholder_names_in(entry.type)}
-
-
-def _known(spec: t.TypeSpec | None, resolver: g.Resolver) -> bool:
-    """An argument's type is known: present, resolved, and holding no hole."""
-    return (spec is not None and spec.is_concrete() and not t.has_free_placeholders(spec, resolver)
-            and not t.has_missing_arguments(spec, resolver))
 
 
 def _arguments_known(declared: t.CallableSpec, expected: t.CallableSpec,
@@ -133,7 +127,7 @@ def _arguments_known(declared: t.CallableSpec, expected: t.CallableSpec,
     if binding is None:
         return True
     return all(b is None or isinstance(entry.type, t.CallableSpec)
-               or _known(actual.entries[b].type, resolver)
+               or t.is_settled(actual.entries[b].type, resolver)
                for entry, b in zip(parameters.entries, binding))
 
 
@@ -209,9 +203,9 @@ def use_site_type_params(statement: s.Statement,
                                 expected_type: t.TypeSpec | None,
                                 resolver: g.Resolver) -> tuple[t.TypeSpec, ...]:
     """The type arguments a use of generic `statement` should carry: `supplied` if it
-    is complete, otherwise re-inferred from the enclosing call's expected type.
+    is settled, otherwise re-inferred from the enclosing call's expected type.
 
-    "Complete" is scope-aware and structural (t.has_free_placeholders): a
+    Settled (t.is_settled) is scope-aware and structural: a
     placeholder that resolves in scope is an enclosing/self generic's param
     passing through — the `S`,`E` of a recursive `drain<S,E>(…) = drain<S,E>(…)`
     — and latches; one that does not resolve is a not-yet-bound leftover, even
@@ -236,10 +230,11 @@ def use_site_type_params(statement: s.Statement,
     # arguments are invariant, so the use must widen rather than latch. The
     # merge widens views, so re-inferring against the expected type widens the
     # binding exactly as far as the context demands and no further.
-    complete = (len(supplied) == len(stmt_type_params)
-                and not any(t.has_free_placeholders(tp, resolver) for tp in supplied)
-                and not any(t.contains_below_root(tp) for tp in supplied))
-    if complete:
+    settled = (len(supplied) == len(stmt_type_params)
+               and all(t.is_settled(tp, resolver) and not t.contains_below_root(tp) for tp in supplied))
+    # A name not resolved yet is one the author wrote: its own compile resolves
+    # it, and inference never fills it in.
+    if settled or any(t.contains_named_spec(tp) for tp in supplied):
         return supplied
     declared = statement.get_type() if hasattr(statement, "get_type") else None
     if not isinstance(declared, t.CallableSpec):
@@ -265,7 +260,7 @@ def use_site_type_params(statement: s.Statement,
     # type — and the placeholder is the answer.
     if (not _arguments_known(declared, expected_type, resolver)
             and any(p.name not in mapping and p.name not in prior
-                    and not t.has_free_placeholders(p.type, resolver) for p in stmt_type_params)):
+                    and t.is_settled(p.type, resolver) for p in stmt_type_params)):
         return supplied
     def bound(p) -> t.TypeSpec:
         fresh = mapping.get(p.name, p.type)

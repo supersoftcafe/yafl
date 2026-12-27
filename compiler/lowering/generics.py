@@ -1186,15 +1186,15 @@ def report_unresolved_generic_calls(files: list[SourceFile]) -> "list":
                 return rw.UNCHANGED
             found = scope.find_data(thing.name)
             arguments = thing.type_params or ()
-            free = any(t.has_free_placeholders(argument, scope) for argument in arguments)
+            unsettled = any(not t.is_settled(argument, scope) for argument in arguments)
             unresolved = False
             if (len(found) == 1
                     and isinstance(found[0].statement, s.FunctionStatement)
                     and (found[0].statement.type_params or ())):
                 # The template survived pruning: the use is fine only when it
                 # carries a full, ground set of type arguments.
-                unresolved = len(arguments) != len(found[0].statement.type_params) or free
-            elif not found and '@' in thing.name and arguments and free:
+                unresolved = len(arguments) != len(found[0].statement.type_params) or unsettled
+            elif not found and '@' in thing.name and arguments and unsettled:
                 # Dangling reference: the name WAS resolved (it carries the @-hash)
                 # but its generic template has been pruned, and the use still holds
                 # unbound placeholders — inference never grounded this call.

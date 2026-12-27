@@ -111,7 +111,9 @@ class LambdaExpression(Expression):
         prm_err = self.parameters.check(resolver, None)
         xpr_err = self.expression.check(resolver, sub_expected_type)
         ret_err = self.return_type.check(resolver) if self.return_type else [Error(self.line_ref, "Lambda return type is unknown")]
-        return prm_err + xpr_err + ret_err
+        untyped_err = h.untyped_param_errors(self.parameters, self.expression, sub_expected_type,
+                                             "a lambda", resolver)
+        return prm_err + xpr_err + ret_err + untyped_err
 
     def generate(self, glb: g.Resolver) -> g.OperationBundle:
         raise ValueError("Lambda code generation is not directly supported. Code lowering should have got rid of this. Look there and keep this error.")

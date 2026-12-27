@@ -87,7 +87,6 @@ from codegen.application_files import ApplicationFile
 import pyast.resolver as g
 import pyast.typespec as t
 import pyast.rewrite as rw
-import pyast.hints as hints
 from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
                                 scan_each_file_to_list)
 from dataclasses import dataclass, fields
@@ -519,8 +518,8 @@ def __check_untyped_params(statements: list[s.Statement], resolver: g.Resolver) 
     errors: list[Error] = []
     for statement in statements:
         if isinstance(statement, s.FunctionStatement):
-            errors += hints.untyped_param_errors(
-                statement, statement.body_scope(__stmt_scope_resolver(statement, resolver)))
+            errors += statement.untyped_param_errors(
+                statement.body_scope(__stmt_scope_resolver(statement, resolver)))
     return errors
 
 

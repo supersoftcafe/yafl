@@ -142,16 +142,6 @@ def contains_below_root(spec: "TypeSpec | None") -> bool:
     return False
 
 
-def has_free_placeholders(spec: "TypeSpec | None", resolver: "g.Resolver") -> bool:
-    """True when `spec` contains a GenericPlaceholderSpec that does NOT resolve in
-    the current scope — a blank that leaked out of another declaration's generic
-    context (e.g. a constructor's own params latched before inference bound them).
-    The scope-aware complement of `is_concrete()`: a placeholder is a real type
-    inside its declaring generic, a hole everywhere else."""
-    return any(not resolves_in_scope(name, resolver)
-               for name in placeholder_names_in(spec))
-
-
 def with_opaque_placeholders(spec: "TypeSpec", resolver: "g.Resolver") -> "TypeSpec":
     """`spec` read where its placeholders are in scope: each one stands as an
     opaque ground type, named by its (globally unique) placeholder name and
@@ -182,31 +172,57 @@ def scoped_unique_id(spec: "TypeSpec", resolver: "g.Resolver") -> str | None:
     (a template's own `T`, and so `List<T>`) is a real type with an identity;
     one that does not is still a hole, and anything else not yet ground stays
     None, exactly as the plain id."""
-    if has_free_placeholders(spec, resolver):
+    if not is_settled(spec, resolver):
         return None
     return with_opaque_placeholders(spec, resolver).as_unique_id_str()
 
 
-def has_missing_arguments(spec: "TypeSpec | None", resolver: "g.Resolver") -> bool:
-    """True when `spec` names a GENERIC class or enum without its type
-    arguments anywhere inside — a leaf pattern `ListFull`, or a type stored
-    from one. That is a shape whose every argument is a hole (merge fills it),
-    not a settled type. A monomorphised instantiation carries its arguments in
-    its name and is complete."""
+def is_settled(spec: "TypeSpec | None", resolver: "g.Resolver") -> bool:
+    """True when `spec` has no hole anywhere in it: THE test for a finished
+    type. A hole is
+
+      * a type that is missing: a tuple entry's or a function's result, which
+        is what `(name = item.name)` and `(x) => f(x)` have until the untyped
+        parameter they read gets a type;
+      * a name not resolved yet;
+      * a placeholder that does not resolve here (`resolves_in_scope`);
+      * a generic class or enum named without its arguments, as a leaf pattern
+        `ListFull` is: a shape whose every argument is missing. A
+        monomorphised instance carries its arguments in its name."""
     import pyast.statement as st
-    found = [False]
+
+    def lacks_arguments(name: str, type_params: tuple) -> bool:
+        if type_params or "$generic$" in name:
+            return False
+        found = resolver.find_type(name)
+        return (len(found) == 1 and isinstance(found[0].statement, (st.EnumStatement, st.ClassStatement))
+                and bool(found[0].statement.type_params))
+
+    def is_hole(thing) -> bool:
+        match thing:
+            case NamedSpec():
+                return True
+            case GenericPlaceholderSpec():
+                return not resolves_in_scope(thing.name, resolver)
+            case TupleSpec():
+                return any(entry.type is None for entry in thing.entries)
+            case CallableSpec():
+                return thing.result is None
+            case EnumSpec():
+                return '@' not in thing.root_name or lacks_arguments(thing.root_name, thing.type_params)
+            case ClassSpec():
+                return lacks_arguments(thing.name, thing.type_params)
+        return False
+
+    if spec is None:
+        return False
+    holes: list = []
     def visit(_, thing):
-        name = (thing.root_name if isinstance(thing, EnumSpec)
-                else thing.name if isinstance(thing, ClassSpec) else None)
-        if name is not None and not thing.type_params and "$generic$" not in name:
-            decl = resolver.find_type(name)
-            if (len(decl) == 1 and isinstance(decl[0].statement, (st.EnumStatement, st.ClassStatement))
-                    and decl[0].statement.type_params):
-                found[0] = True
+        if is_hole(thing):
+            holes.append(thing)
         return thing
-    if spec is not None:
-        spec.search_and_replace(resolver, visit)
-    return found[0]
+    spec.search_and_replace(resolver, visit)
+    return not holes
 
 
 def contains_named_spec(spec: "TypeSpec") -> bool:
@@ -517,13 +533,11 @@ def merge(left: "TypeSpec | None", right: "TypeSpec | None",
 
 
 def receives(receiver: "TypeSpec", value: "TypeSpec", resolver: "g.Resolver") -> bool:
-    """Does `value` fit `receiver` as it stands — both complete (nothing for
+    """Does `value` fit `receiver` as it stands — both settled (nothing for
     the merge to fill on either side: a bare `List` shape is no `List<Int>`),
     and a merge that contradicts nothing?"""
-    def complete(spec: "TypeSpec") -> bool:
-        return (spec.is_concrete() and not has_free_placeholders(spec, resolver)
-                and not has_missing_arguments(spec, resolver))
-    return complete(receiver) and complete(value) and not merge(receiver, value, {}, resolver)[2]
+    return (is_settled(receiver, resolver) and is_settled(value, resolver)
+            and not merge(receiver, value, {}, resolver)[2])
 
 
 def pattern_binding(pattern: "TypeSpec", concrete: "TypeSpec", names: "Iterable[str]",
@@ -623,12 +637,12 @@ def branch_type(types: "list[TypeSpec | None]", resolver: "g.Resolver") -> "Type
         return None
 
     def fill(arm: "TypeSpec") -> "TypeSpec":
-        if not has_free_placeholders(arm, resolver):
+        if is_settled(arm, resolver):
             return arm
         members = [m for x in known
                    for m in (x.repr_members() if isinstance(x, CombinationSpec) else (x,))]
         fitting = [x for x in members if merge(arm, x, {}, resolver)[0] == x]
-        ground = {x for x in fitting if not has_free_placeholders(x, resolver)}
+        ground = {x for x in fitting if is_settled(x, resolver)}
         if ground:
             return ground.pop() if len(ground) == 1 else arm
         return fitting[0] if fitting else arm
@@ -674,9 +688,7 @@ def refine_widening(current: "TypeSpec | None", resolver: "g.Resolver",
     if refined is not None and refined.is_concrete():
         # A fresh type still holding a hole is not wider, only less finished:
         # adopted, the hole would outlive every later, complete answer.
-        if (fresh is not None and fresh.is_concrete()
-                and not has_free_placeholders(fresh, resolver)
-                and not has_missing_arguments(fresh, resolver)
+        if (is_settled(fresh, resolver)
                 and fresh.trivially_assignable_from(resolver, refined) is True
                 and refined.trivially_assignable_from(resolver, fresh) is not True):
             return fresh
@@ -690,15 +702,12 @@ def refine(current: "TypeSpec | None", resolver: "g.Resolver",
     return_type): keep refining the stored type from the freshly inferred view
     while it still carries a hole, and never let it get worse.
 
-    Gate — refinable only while `current` is missing (None), carries an
-    out-of-scope placeholder blank, or names a generic without its arguments
-    (a shape — `has_missing_arguments`); anything else is finished and returned
-    untouched with `infer` never called (which is why `infer` is a callable:
-    a settled type pays nothing per pass). In particular a NON-CONCRETE
-    `current` is a DECLARATION whose names haven't resolved yet — its own
-    compile resolves it and check owns any mismatch; inference never
-    overwrites it. Only inference-stored types can carry a free placeholder,
-    so the gate reopens exactly for inference's own partial answers.
+    Gate — refinable only while `current` is missing (None) or has a hole
+    (`is_settled`); a settled type is returned untouched with `infer` never
+    called (which is why `infer` is a callable: it pays nothing per pass). One
+    hole is not inference's to fill: an unresolved NAME is a DECLARATION's —
+    its own compile resolves it and check owns any mismatch. Inference never
+    stores one, so the gate reopens exactly for its own partial answers.
     Threshold — an inferred view is adopted only if concrete: placeholder
     blanks may travel across a statement boundary and fill later, but an
     unresolved NAME may not (a callee's raw `T` would land in a scope that
@@ -707,8 +716,7 @@ def refine(current: "TypeSpec | None", resolver: "g.Resolver",
     contradiction (check's job to report) leaves `current` unchanged.
     Declared types are never widened: `fun f(): Car|Boat` stays `Car|Boat`
     whatever its body infers (`refine_widening` widens inferred types only)."""
-    if (current is not None and not has_free_placeholders(current, resolver)
-            and not has_missing_arguments(current, resolver)):
+    if current is not None and (contains_named_spec(current) or is_settled(current, resolver)):
         return current
     return _receive(current, infer(), resolver, widen_levels=False)
 
