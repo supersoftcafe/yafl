@@ -146,3 +146,48 @@ fun chain<U>(first: Slot<U>, second: Slot<U>): U|None
 
 fun [test("a generic is assigned to a field of its own type")] check(): None|TestFailure
   ret assertEqInt(chain<Int>(Slot<Int>(1, None), Slot<Int>(2, None)) ?? 0, 2, "held")
+
+
+# An element of a generic array class has the type its receiver gives it (#281).
+namespace CompilerTests::GenericScope::ArrayElement
+
+import System
+import System::Test
+
+class [final, mutable] Row<T>(size: Int32, items: T[size])
+  fun fill(value: T): T
+    this.items(0i32) := value
+    ret this.items(0i32)
+
+fun fillUnion(row: Row<Int|None>): Int
+  row.items(0i32) := 5
+  row.items(1i32) := None
+  ret (row.items(0i32) ?? 0) * 10 + (row.items(1i32) ?? 3)
+
+fun fillGenericUnion<U>(row: Row<U|None>, value: U): U|None
+  row.items(0i32) := value
+  ret row.items(0i32)
+
+# The class calls its generic T too.
+fun fillSameName<T>(row: Row<T>, value: T): T
+  row.items(0i32) := value
+  ret row.items(0i32)
+
+fun fillFunction(row: Row<(:Int): Int>): Int
+  row.items(0i32) := (number) => number + 1
+  ret row.items(0i32)(4)
+
+fun [test("a value converts into an element that is a union")] union(): None|TestFailure
+  ret assertEqInt(fillUnion(Row<Int|None>(2i32, (i: Int32) => 7)), 53, "5, then None")
+
+fun [test("a generic converts into an element that is a union of it")] genericUnion(): None|TestFailure
+  ret assertEqInt(fillGenericUnion<Int>(Row<Int|None>(1i32, (i: Int32) => None), 5) ?? 0, 5, "element")
+
+fun [test("class and function both call their generic T")] sameName(): None|TestFailure
+  ret assertEqInt(fillSameName<Int>(Row<Int>(1i32, (i: Int32) => 0), 5), 5, "element")
+
+fun [test("a lambda takes its parameter type from the element")] function(): None|TestFailure
+  ret assertEqInt(fillFunction(Row<(:Int): Int>(1i32, (i: Int32) => (number: Int) => number)), 5, "element(4)")
+
+fun [test("the class assigns to its own element")] ownElement(): None|TestFailure
+  ret assertEqInt(Row<Int|None>(1i32, (i: Int32) => None).fill(5) ?? 0, 5, "element")

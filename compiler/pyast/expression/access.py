@@ -709,7 +709,7 @@ class ArrayReadExpression(Expression):
             index=self.index.search_and_replace(resolver, replace))
 
     def __array_field(self, resolver: g.Resolver):
-        """(class_name, array field spec, class statement) for `object`'s array
+        """(object's type, array field spec, class statement) for `object`'s array
         class, or None if its type isn't resolved/an array class yet."""
         otype = self.object.get_type(resolver)
         if not isinstance(otype, t.ClassSpec):
@@ -721,7 +721,7 @@ class ArrayReadExpression(Expression):
         af = classstmt.array_field(resolver)
         if af is None:
             return None
-        return otype.name, checked_cast(t.ArrayFieldSpec, af.declared_type), classstmt
+        return otype, checked_cast(t.ArrayFieldSpec, af.declared_type), classstmt
 
     def __array_info(self, resolver: g.Resolver):
         """(class_name, element_spec, length_field_name) for codegen, which runs
@@ -729,18 +729,21 @@ class ArrayReadExpression(Expression):
         found = self.__array_field(resolver)
         if found is None:
             return None
-        cname, af_spec, classstmt = found
+        otype, af_spec, classstmt = found
         len_name = next((f.name for f in classstmt.get_fields(resolver)
                          if g.name_matches(f.name, af_spec.length_field)), None)
         if len_name is None:
             return None
-        return cname, af_spec.element, len_name
+        return otype.name, af_spec.element, len_name
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
         # The element type, whether or not the length field exists: that is
         # the class's own error, not every read's.
         found = self.__array_field(resolver)
-        return found[1].element if found is not None else None
+        if found is None:
+            return None
+        otype, af_spec, classstmt = found
+        return _substitute_class_type_params(resolver, otype, classstmt, af_spec.element)
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
         obj, oglb, oh = self.object.compile(resolver, None)

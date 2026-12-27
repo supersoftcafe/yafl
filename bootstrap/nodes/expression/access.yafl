@@ -345,14 +345,14 @@ fun compileArrayRead(ar: ArrayReadExpression, resolver: Resolver, expected: Type
 
 # An array read yields the ELEMENT type of the array field it indexes: the
 # object's type is the array CLASS, so the element is taken off that class's
-# trailing array field.
+# trailing array field, with the object's own type arguments in it.
 fun typeOfArrayRead(ar: ArrayReadExpression, resolver: Resolver): None|TypeSpec
   fun firstElement(fs: List<Statement>): TypeSpec|None
     ret foldWhile<Statement, TypeSpec|None>(fs, None, (found, st) => arrayElemOf(st), (found) => found is None)
   fun ofClass(c: ClassSpec): TypeSpec|None
     ret match(soleItem(findType(resolver, c.name)))
       (f: Found) => match(f.statement)
-        (cls: ClassStatement) => firstElement(classFields(cls))
+        (cls: ClassStatement) => substituteClassTypeParams(resolver, c, cls, firstElement(classFields(cls)))
         (o: Statement) => None
       () => None
   ret match(exprType(ar.object, resolver))
