@@ -230,12 +230,14 @@ Three *distinct* levels of "is this type finished?", each with one home:
 | predicate | question | placeholder counts as… |
 |---|---|---|
 | `is_concrete()` | Are all **names** resolved? (context-free) | finished |
-| `has_free_placeholders(spec, resolver)` | Does it carry a **blank that means nothing here**? (scope-aware) | finished iff it resolves in scope |
+| `is_settled(spec, resolver)` | Has it **no hole** anywhere: no missing type, no unresolved name, no blank that means nothing here, no generic without its arguments? (scope-aware) | finished iff it resolves in scope |
 | `as_unique_id_str() is not None` | Is it **ground** — a nameable, monomorphised identity? | not finished |
 
 Getting these confused causes latch bugs (adopting `Map<_,_,_,_>` as final) or
 scope leaks (a callee's raw `T` landing in a foreign scope). When writing new
-inference code, ask which of the three questions you actually mean.
+inference code, ask which of the three questions you actually mean. Whether a
+type may be DECIDED on is always `is_settled`: never list the holes again at a
+call site, as each list left some out (#172).
 
 Type inference itself is three paths, all riding the same fixpoint (no
 separate constraint solver):

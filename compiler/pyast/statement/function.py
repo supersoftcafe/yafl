@@ -341,13 +341,17 @@ class FunctionStatement(DataStatement):
                 f"function '{g.bare_name(self.name)}' declares a result but its body never returns a value — missing `ret`?"))
 
         # A top-level function's are reported before the check phase.
-        untyped_err = [] if self.is_global else h.untyped_param_errors(self, body_resolver)
+        untyped_err = [] if self.is_global else self.untyped_param_errors(body_resolver)
 
         return (err1 + err2 + err3 + err4 + foreign_err + impure_err + sync_err
                 + tail_err + inline_err + future_err + linear_param_err + terminal_err + inner_where_err + default_err
                 + missing_ret_err + untyped_err + test_err
                 + self.unknown_attribute_errors("a function") + self.parameter_attribute_errors()
                 + self.__unused_param_warnings())
+
+    def untyped_param_errors(self, body_resolver: g.Resolver) -> list[Error]:
+        return h.untyped_param_errors(self.parameters, self.body, self.return_type,
+                                      f"'{g.simple_name(self.name)}'", body_resolver)
 
     def __unused_param_warnings(self) -> list[Error]:
         # No value vanishes silently: a parameter the body never reads receives

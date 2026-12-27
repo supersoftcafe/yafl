@@ -197,7 +197,7 @@ Four refinements the port's own sources forced, each with a test:
 Moved to `merge` (both compilers):
 
 - `refine` — the stored type receives the inference (provisional views); a
-  generic spelled without arguments counts as a hole (`has_missing_arguments`).
+  generic spelled without arguments counts as a hole (`is_settled`).
   `meet` no longer used here.
 - The hints verdict — a parameter's upper bound receives its lower bound
   (the `rw` case).

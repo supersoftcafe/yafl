@@ -206,7 +206,7 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
     def with_value_type_params(pattern: MatchPattern, resolver: g.Resolver) -> MatchPattern:
         """A generic variant named without its type arguments (`(link: ChainLink)`
         matching a `Chain<String>`) takes its value's, so its fields read at the
-        instantiation (`link.value` is a String, not the enum's T). Only RESOLVED
+        instantiation (`link.value` is a String, not the enum's T). Only SETTLED
         arguments are taken: a concrete one, or a placeholder in scope — the
         enclosing generic's own, passing through (`Chain<U>` inside `f<T, U>`),
         which monomorphisation substitutes. Leaving such a pattern bare is not an
@@ -214,11 +214,9 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         names against the host's parameters and latch the wrong instantiation. An
         unresolved name or a FREE placeholder waits for a later pass."""
         parameters = getattr(pattern.value_type, "type_params", ()) or ()
-        resolved = (bool(parameters)
-                    and not any(isinstance(p, t.NamedSpec) for p in parameters)
-                    and not any(t.has_free_placeholders(p, resolver) for p in parameters))
+        settled = bool(parameters) and all(t.is_settled(p, resolver) for p in parameters)
         spec = pattern.type_spec
-        if resolved and isinstance(spec, (t.NamedSpec, t.EnumSpec)) and not spec.type_params:
+        if settled and isinstance(spec, (t.NamedSpec, t.EnumSpec)) and not spec.type_params:
             return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(parameters)))
         return pattern
 

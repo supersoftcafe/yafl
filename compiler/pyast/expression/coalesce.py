@@ -119,8 +119,7 @@ class CoalesceExpression(Expression):
         # while the fallback is still untyped is the hit arm alone, and the
         # fallback arm, an option once it settles, is never converted into it.
         ft = self.fallback.get_type(resolver)
-        if (narrowed is not None and st.is_concrete() and not t.has_free_placeholders(st, resolver)
-                and ft is not None and ft.is_concrete() and not t.has_free_placeholders(ft, resolver)):
+        if narrowed is not None and t.is_settled(st, resolver) and t.is_settled(ft, resolver):
             # Desugar from the ORIGINAL children, and drop `s1`. The match
             # compiles its own subject and arms, so passing the already-compiled
             # ones would compile each twice — and a compile is not idempotent

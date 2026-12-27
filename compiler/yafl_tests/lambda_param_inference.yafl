@@ -67,3 +67,110 @@ fun program(): System::Int
 
 fun [test("two untyped lambda parameters in a fold")] check(): None|TestFailure
     ret assertEqInt(program(), 1, "program()")
+
+
+# A lambda may build a tuple from its untyped parameters: the generic that
+# receives the tuple waits for the entries' types (#172, #89).
+
+namespace CompilerTests::LambdaParamInference::TupleFromParameters
+
+import System
+import System::Containers
+import System::Test
+
+fun pairs(bs: List<Int>) => map(bs, (b) => (b = b, c = b))
+
+fun [test("a tuple of a lambda's untyped parameter")] check(): None|TestFailure
+  ret assertEqInt(fold(pairs(listOf(10, 20)), 0, (s, bc) => s + bc.b + bc.c), 60, "sum")
+
+
+namespace CompilerTests::LambdaParamInference::TupleFromParametersOfNestedCall
+
+import System
+import System::Containers
+import System::Test
+
+fun pairs(xs: List<Int|None>, ys: List<String>, cs: List<Int>): List<Int> =>
+  zipMap(zipMap(xs, ys, (p, e) => (p = p, e = e)), cs, (pe: (p: Int|None, e: String), c: Int) => c)
+
+fun [test("a nested zipMap with an untyped inner lambda")] check(): None|TestFailure
+  let result = pairs(listOf<Int|None>(1, None), listOf("a", "b"), listOf(3, 4))
+  ret assertEqInt(fold(result, 0, (a, b) => a + b), 7, "sum")
+
+
+namespace CompilerTests::LambdaParamInference::TupleThreeCallsDeep
+
+import System
+import System::Containers
+import System::Test
+
+fun deep(xs: List<Int>, ys: List<String>): List<(outer: (inner: (n: Int, s: String), k: Int), z: Int)>
+  ret zipMap(zipMap(zipMap(xs, ys, (n, s) => (n = n, s = s)), xs, (i, k) => (inner = i, k = k)), xs,
+             (o, z) => (outer = o, z = z))
+
+fun [test("tuples of tuples, three calls deep")] check(): None|TestFailure
+  let sum = fold(deep(listOf(1, 2), listOf("a", "b")), 0, (sum, r) => sum + r.outer.inner.n + r.outer.k + r.z)
+  ret assertEqInt(sum, 9, "sum")
+
+
+namespace CompilerTests::LambdaParamInference::TupleFromFieldRead
+
+import System
+import System::Containers
+import System::Test
+
+class [final] Item(name: String)
+
+fun found(items: List<Item>): List<(name: String, size: Int)>
+  ret flatMap(items, (item) => listOf((name = item.name, size = 3)))
+
+fun [test("a tuple of a field of a lambda's untyped parameter")] check(): None|TestFailure
+  let sum = fold(found(listOf(Item("abc"), Item("de"))), 0, (sum, one) => sum + length(one.name) + one.size)
+  ret assertEqInt(sum, 11, "sum")
+
+
+namespace CompilerTests::LambdaParamInference::TupleInGenericFunction
+
+import System
+import System::Containers
+import System::Test
+
+fun paired<U, V>(us: List<U>, vs: List<V>): List<(u: U, v: V)>
+  ret zipMap(zipMap(us, vs, (u, v) => (a = u, b = v)), us, (p, u) => (u = p.a, v = p.b))
+
+# The generic names are zipMap's own, the other way round.
+fun exchanged<A, B>(first: List<A>, second: List<B>): List<(a: B, b: A)>
+  ret zipMap(second, first, (a, b) => (a = a, b = b))
+
+fun [test("tuples of the enclosing function's generics")] check(): None|TestFailure
+  let numbers = listOf(1, 2)
+  let texts = listOf("a", "bcd")
+  let first = fold(paired(numbers, texts), 0, (sum, r) => sum + r.u * length(r.v))
+  let second = fold(exchanged(numbers, texts), 0, (sum, r) => sum + r.b * length(r.a))
+  ret assertEqInt(first, 7, "paired") ?? assertEqInt(second, 7, "exchanged")
+
+
+namespace CompilerTests::LambdaParamInference::TupleInGenericClass
+
+import System
+import System::Containers
+import System::Test
+
+class [final] Holder<T>(value: T)
+
+fun [test("a generic class holding a tuple of an untyped parameter")] check(): None|TestFailure
+  let held = map(listOf(3, 4), (n) => Holder((n = n, twice = n + n)))
+  ret assertEqInt(fold(held, 0, (sum, h) => sum + h.value.n + h.value.twice), 21, "sum")
+
+
+namespace CompilerTests::LambdaParamInference::TupleWithUnionEntry
+
+import System
+import System::Containers
+import System::Test
+
+fun total(xs: List<Int|None>): Int
+  ret fold(map(xs, (x) => (v = x, k = 1)), 0, (sum, p) => sum + p.k + (p.v ?? 10))
+
+fun [test("a tuple entry takes a union from an untyped parameter")] check(): None|TestFailure
+  ret assertEqInt(total(listOf<Int|None>(5, None)), 17, "total")

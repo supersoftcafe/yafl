@@ -371,20 +371,9 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
       (e2: EnumSpec) => e2.typeParameters
       () => List()
 
-  # Resolved = non-empty, no unresolved NamedSpec arg, and no FREE placeholder —
-  # a placeholder that resolves in scope is the host's own param and latches.
-  fun resolvedParams(ps: List<TypeSpec>, resolver) => !isEmpty(ps) && !anyHoleParam(ps, resolver)
-
-  fun anyHoleParam(ps: List<TypeSpec>, resolver) => any(ps, (p) => isHoleParam(p, resolver))
-
-  fun isHoleParam(p: TypeSpec, resolver)
-    ret match(p)
-      (n: NamedSpec) => true
-      (o: TypeSpec) => hasFreePlaceholders(p, resolver)
-
   # A generic variant named without its type arguments (`(link: ChainLink)`
   # matching a `Chain<String>`) takes its value's, so its fields read at the
-  # instantiation. Only RESOLVED arguments are taken: a concrete one, or a
+  # instantiation. Only SETTLED arguments are taken: a concrete one, or a
   # placeholder in scope — the enclosing generic's own, passing through, which
   # monomorphisation substitutes. Leaving such a pattern bare is not an option:
   # mono's identity completion would match the enum template's formal names
@@ -392,7 +381,7 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
   # name or a FREE placeholder waits for a later pass.
   fun withValueTypeParams(p: MatchPattern, resolver: Resolver): MatchPattern
     let parameters = typeParamsOf(p.valueType)
-    if !resolvedParams(parameters, resolver)
+    if isEmpty(parameters) || !all(parameters, (each) => isSettled(each, resolver))
       ret p
     ret match(p.typeSpec)
       (n: NamedSpec) => isEmpty(n.typeParameters) ? with p(typeSpec = with n(typeParameters = parameters)) : p

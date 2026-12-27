@@ -1021,17 +1021,17 @@ fun reportUnresolvedGenericCalls(files: List<SourceFile>): Set<Diagnostic>
 
   fun unresolved(name: NamedExpression, scope: Resolver): Bool
     let found = findData(scope, name.name)
-    let free = any(name.typeParameters, (argument) => hasFreePlaceholders(argument, scope))
+    let unsettled = any(name.typeParameters, (argument) => !isSettled(argument, scope))
     ret match(soleItem(found))
       # The template survived pruning: the use is fine only when it carries a
       # full, ground set of type arguments.
       (:Found(statement = function: FunctionStatement)) =>
-          !isEmpty(function.typeParameters) && (!sameLen(name.typeParameters, function.typeParameters) || free)
+          !isEmpty(function.typeParameters) && (!sameLen(name.typeParameters, function.typeParameters) || unsettled)
       (:Found) => false
       # Dangling: the name WAS resolved (it carries the @-hash) but its
       # generic template has been pruned, and the use still holds unbound
       # placeholders — inference never grounded this call.
-      () => isEmpty(found.items) && findByte(name.name, '@', 0) >= 0 && !isEmpty(name.typeParameters) && free
+      () => isEmpty(found.items) && findByte(name.name, '@', 0) >= 0 && !isEmpty(name.typeParameters) && unsettled
 
   fun expression(errors: Set<Diagnostic>, scope: Resolver,
       node: Expression): (state: Set<Diagnostic>, replacement: Expression|None)

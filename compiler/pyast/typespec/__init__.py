@@ -18,7 +18,7 @@ from pyast.typespec.specs import (
     _collect_leaf_field_sets, _flatten_union_members,
 )
 from pyast.typespec.algebra import (
-    substitute_placeholders, placeholder_names_in, has_free_placeholders, has_missing_arguments,
+    substitute_placeholders, placeholder_names_in, is_settled,
     resolves_in_scope, with_opaque_placeholders, scoped_unique_id, is_below_root, contains_below_root,
     assignable_in_scope,
     enum_level, enum_variant, common_parent,
