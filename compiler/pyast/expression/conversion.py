@@ -67,7 +67,7 @@ class ConvertExpression(Expression):
         # The receiver's view wins: a ground expected that differs from our
         # target means the receiver WIDENED since this wrap was inserted
         # (inference only ever widens) — retarget to it.
-        if (expected_type is not None and expected_type.is_concrete()
+        if (t.is_settled(expected_type, resolver)
                 and expected_type.as_unique_id_str() is not None
                 and expected_type.as_unique_id_str() != target.as_unique_id_str()):
             target = expected_type

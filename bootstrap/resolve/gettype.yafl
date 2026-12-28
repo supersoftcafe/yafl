@@ -24,8 +24,10 @@ import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
+import Bootstrap::Types::CheckTypes
 
 # A destructure IS a tuple type, a nested destructure an entry of its own, and
 # this is where a parameter's `= literal` default surfaces, into the
@@ -61,6 +63,76 @@ fun stmtType(statement: Statement): TypeSpec|None
     (destructure: DestructureStatement) => destructureType(destructure)
     () => None
 
+# A value to be read for the type of `name`, which has none stored.
+class [final] _Unstored(name: String, value: Expression)
+
+# The type a statement has or, until one is stored, what its value says.
+# `owner`: the class it is a method of.
+fun storedOrRead(resolver: Resolver, statement: Statement, isGlobal: Bool, owner: Statement|None): TypeSpec|None
+  let isLocal = !isGlobal && owner is None
+
+  fun found(unstored: _Unstored): TypeSpec|None
+    ret isLocal ? readInferred(resolver, unstored, statement, isGlobal, owner)
+        : match(inferredResult(resolver, unstored.name))
+          (known: Inferred) => known.type
+          () => readInferred(resolver, unstored, statement, isGlobal, owner)
+
+  ret match(_unstored(statement), statement)
+    (unstored: _Unstored, function: FunctionStatement) => match(funType(function))
+      (callable: CallableSpec) => with callable(result = found(unstored))
+      () => None
+    (unstored: _Unstored, _) => found(unstored)
+    () => stmtType(statement)
+
+# A literal or a plain name is no junction and calls nothing, so waiting for its
+# own compile loses nothing; a parameter's default is always one, and does not
+# type the parameter.
+fun _unstored(statement: Statement): _Unstored|None
+  ret match(statement)
+    (:FunctionStatement(name = name, returnType = :None, body = body: Expression)) => _Unstored(name, body)
+    (:LetStatement(name = name, declaredType = :None, defaultValue = value: Expression))
+        if !isLiteralValue(value) && !(value is NamedExpression) => _Unstored(name, value)
+    () => None
+
+# The type of a name which has none stored yet, from its value. A read started
+# here depends on nothing before it, so its answer holds for the whole pass
+# (inferredResults). Following a name back to itself with no junction in between
+# says nothing.
+fun readInferred(reader: Resolver, unstored: _Unstored, statement: Statement, isGlobal: Bool,
+    owner: Statement|None): TypeSpec|None
+  let reading = readingOf(reader) ?? Reading(List(), false, List())
+
+  # What the value sees.
+  fun scope(): Resolver
+    ret match(statement, owner)
+      (method: FunctionStatement, cls: ClassStatement) => methodBodyScope(cls, method, rootOf(reader))
+      (function: FunctionStatement, _) =>
+          paramBodyScope(function, isGlobal ? scopeResolver(function, rootOf(reader)) : reader)
+      () => isGlobal ? scopeResolver(statement, rootOf(reader)) : reader
+
+  if contains(reading.names, unstored.name)
+    ret None
+  ret exprType(unstored.value, RReading(scope(), with reading(names = prepend(unstored.name, reading.names))))
+
+# `root` with the type of every declaration that has none stored yet, each read
+# once per pass. Python fills the same table as the types are asked for.
+fun inferredResults(root: RRoot): RRoot
+  fun known(sofar: RRoot, statement: Statement, isGlobal: Bool, owner: Statement|None): RRoot
+    ret match(_unstored(statement))
+      (unstored: _Unstored) => readInferred(sofar, unstored, statement, isGlobal, owner)
+          |> (found) => with sofar(rrInferred = put(sofar.rrInferred ?? Dict<String, Inferred>(), unstored.name,
+              Inferred(found)))
+      () => sofar
+
+  fun step(sofar: RRoot, statement: Statement): RRoot
+    ret match(statement)
+      (cls: ClassStatement) => fold(cls.statements, sofar, (acc, member) => match(member)
+        (method: FunctionStatement) => known(acc, method, false, cls)
+        () => acc)
+      () => known(sofar, statement, true, None)
+
+  ret fold(root.rrStmts.stOrdered, root, step)
+
 
 # ── expressions ─────────────────────────────────────────────────────────────
 # get_type over Expression. Nothing is cached: a type is DERIVED from the node and
@@ -89,10 +161,7 @@ fun floatBuiltin(precision: Int): String
 # type_spec, then each extra position's name at its declared type. An else arm
 # binds nothing here; only compile, which knows the subject type, can bind it.
 fun typeOfMatch(matched: MatchExpression, resolver: Resolver): TypeSpec|None
-  ret branchType(map(matched.arms, (arm) => exprType(arm.body, armBodyScope(arm, resolver))), resolver)
-
-fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
-  ret listOf<TypeSpec|None>(a, b)
+  ret junctionType(matched, matched.arms, (arm, scope) => exprType(arm.body, armBodyScope(arm, scope)), resolver)
 
 # A generic callee whose result IS one of its own placeholders (bare, or a
 # member of the result union, as `head`'s `T|None`) has no result type until
@@ -100,7 +169,7 @@ fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
 # receiver's inferred type as a union member no later answer can fill. A
 # placeholder INSIDE a named type (`put`'s `Dict<K,V>`) is a shape, and
 # inference fills it from siblings (call.py get_type).
-fun callResultType(call: CallExpression, result: TypeSpec|None, resolver: Resolver): TypeSpec|None
+fun callResultType(result: TypeSpec|None, arguments: TypeSpec|None, resolver: Resolver): TypeSpec|None
   fun freeHole(sp: TypeSpec): Bool
     ret match(sp)
       (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.name, resolver)
@@ -111,13 +180,8 @@ fun callResultType(call: CallExpression, result: TypeSpec|None, resolver: Resolv
       (combination: CombinationSpec) => any(reprMembers(combination), freeHole)
       () => freeHole(sp)
 
-  fun argumentsConcrete(): Bool
-    ret match(exprType(call.parameter, resolver))
-      (arguments: TypeSpec) => isConcrete(arguments)
-      () => false
-
   ret match(result)
-    (sp: TypeSpec) => holeMember(sp) && !argumentsConcrete() ? None : sp
+    (sp: TypeSpec) => holeMember(sp) && !isSettled(arguments, resolver) ? None : sp
     () => None
 
 fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|None
@@ -134,7 +198,8 @@ fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|N
     fun member(declared: ClassStatement): TypeSpec|None
       let found = classFindData(declared, resolver, name)
       ret match(soleItem(found))
-        (sole: Found) if found.complete => substituteClassTypeParams(resolver, cls, declared, stmtType(sole.statement))
+        (sole: Found) if found.complete => substituteClassTypeParams(resolver, cls, declared,
+            storedOrRead(resolver, sole.statement, false, sole.ownerClass ?? declared))
         () => None
 
     ret match(soleItem(findType(resolver, cls.name)))

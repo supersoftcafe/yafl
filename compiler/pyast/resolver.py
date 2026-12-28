@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import Enum
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import codegen.param as cg_p
 import codegen.ops as cg_o
@@ -229,6 +229,20 @@ class Resolver:
     def get_block_frame(self) -> object | None:
         return None
 
+    # The read under way of types nothing has stored yet (read_inferred), or None
+    # outside any.
+    def reading(self) -> "Reading | None":
+        return None
+
+    # The program, beneath every scope entered since.
+    def root(self) -> "Resolver":
+        return self
+
+    # The types this pass has already read for declarations with none stored
+    # (read_inferred), kept by the root. None where there is no root.
+    def inferred_results(self) -> "dict[str, t.TypeSpec | None] | None":
+        return None
+
     # The namespace whose code is being resolved, or None where no statement's
     # scope is in force. Private names (#17) are seen from here.
     def viewer_namespace(self) -> str | None:
@@ -304,6 +318,15 @@ class DelegatingResolver(Resolver):
 
     def get_block_frame(self) -> object | None:
         return self._parent.get_block_frame()
+
+    def root(self) -> "Resolver":
+        return self._parent.root()
+
+    def reading(self) -> "Reading | None":
+        return self._parent.reading()
+
+    def inferred_results(self) -> "dict[str, t.TypeSpec | None] | None":
+        return self._parent.inferred_results()
 
     def viewer_namespace(self) -> str | None:
         return self._parent.viewer_namespace()
@@ -598,6 +621,8 @@ class ResolverRoot(Resolver):
         # it, wrapping a list builds it once here.
         self.__statements = as_statements(statements)
         self.__base = base
+        # Per-pass memo for read_inferred (roots are per-pass).
+        self.__inferred_results: "dict[str, t.TypeSpec | None]" = {}
         # Lazy per-pass memo for get_ambient_patterns (roots are per-pass).
         self.__ambient = None
         # Lazy breaker analysis (derived is_complex) — computed once per
@@ -616,6 +641,9 @@ class ResolverRoot(Resolver):
         # Lazy per-pass merged member tables: find_in_class's per-query
         # parent-chain walk, precomputed once per class. See merged_members.
         self.__merged_members: dict = {}
+
+    def inferred_results(self) -> "dict[str, t.TypeSpec | None] | None":
+        return self.__inferred_results
 
     def is_complex_root(self, root_name: str) -> bool:
         if self.__breakers is None:
@@ -997,3 +1025,49 @@ class ResolverBlock(DelegatingResolver):
     def get_block_frame(self) -> object | None:
         return self.__frame
 
+
+@dataclass(frozen=True)
+class Reading:
+    """How a read of types nothing has stored yet got to where it is.
+    `junctions`: those it is in, each a match, a ternary or a `??`, with the
+    branch taken. `recursed`: whether it has come back to one of them. `names`:
+    those it has followed since the last."""
+    junctions: "tuple[tuple[e.Expression, int], ...]" = ()
+    recursed: bool = False
+    names: tuple[str, ...] = ()
+
+    def branches_taken(self, junction: "e.Expression") -> set[int]:
+        # The position does not say which junction it is: `a ?? b ?? c` and
+        # made-up code (a derived `==`) nest several at one. The whole expression
+        # does, as none is equal to a part of itself.
+        return {branch for entered, branch in self.junctions
+                if entered is junction or (entered.line_ref == junction.line_ref and entered == junction)}
+
+
+class ResolverReading(DelegatingResolver):
+    """The scope `parent`, seen by the read `reading`."""
+    def __init__(self, parent: Resolver, reading: Reading):
+        super().__init__(parent)
+        self.__reading = reading
+
+    def reading(self) -> Reading | None:
+        return self.__reading
+
+
+def read_inferred(reader: Resolver, name: str, scope: Resolver, value: "e.Expression",
+                  is_local: bool) -> "t.TypeSpec | None":
+    """The type of `name`, which has none stored yet, from its `value`, which
+    sees `scope`. A read started here depends on nothing before it, so its answer
+    is kept for the pass, unless `name` `is_local` and so may change within one.
+    Following a name back to itself with no junction in between says nothing."""
+    results = None if is_local else reader.inferred_results()
+    if results is not None and name in results:
+        return results[name]
+    outer = reader.reading()
+    reading = outer or Reading()
+    if name in reading.names:
+        return None
+    found = value.get_type(ResolverReading(scope, replace(reading, names=reading.names + (name,))))
+    if outer is None and results is not None:
+        results[name] = found
+    return found

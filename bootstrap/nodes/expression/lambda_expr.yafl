@@ -17,6 +17,7 @@ import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
+import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
@@ -52,7 +53,7 @@ fun compileLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None
   # via boxing and the call's parameter check sees matching types.
   fun result(bodyType: TypeSpec|None): TypeSpec|None
     ret match(subExpected, bodyType)
-      (se: TypeSpec, bt: TypeSpec) if isConcrete(se) && triTrue(assignableFrom(r, se, bt)) => se
+      (se: TypeSpec, bt: TypeSpec) if isSettled(se, r) && triTrue(assignableFrom(r, se, bt)) => se
       (se, bt) => bt
 
   # The parameter types the body was ACTUALLY compiled against, but only when
@@ -67,6 +68,19 @@ fun compileLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None
   # A lambda flowing into a union is converted there, like any expression.
   ret ExprOut(rewritten, concat(params.extraStatements, body.globals), hintsWithout(body.hints, own, Set()))
       |> (out) => convertedOut(out, expected, outer)
+
+# Its compile fills this each pass. Until it has a result, a read looks for one
+# in the body: a lambda held in a `let` can lead back to a junction like any
+# other code.
+fun typeOfLambda(closure: LambdaExpression, resolver: Resolver): TypeSpec|None
+  fun read(parameters: TypeSpec): TypeSpec
+    let scope = localScope(paramLets(closure.parameters), resolver)
+    ret CallableSpec(closure.lineRef, parameters, exprType(closure.expression, scope))
+
+  ret match(readingOf(resolver), closure.returnType)
+    (:Reading, :None) => read(paramsTuple(closure.parameters))
+    (:Reading, stored: CallableSpec) if stored.result is None => read(stored.parameters)
+    () => closure.returnType
 
 fun checkLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   let r = localScope(paramLets(lm.parameters), outer)

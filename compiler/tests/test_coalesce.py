@@ -27,3 +27,19 @@ fun main(): Int
   ret total(put(put(Dict(), "a", 1), "b", 2)) == 3 ? 0 : 1
 """)
         self.assertEqual([], [line for line in out.splitlines() if " - warning:" not in line])
+
+
+class TestCoalesceOnAnUninferredGeneric(TimedTestCase):
+    def test_the_generic_is_the_error(self):
+        # Nothing says what the list holds, so the subject is never settled
+        # and the node survives to the checks, which crashed on it.
+        out = compile_errors("""
+namespace Main
+import System
+import System::Containers
+
+fun main(): Int
+  ret head(List()) ?? 3
+""")
+        self.assertIn("cannot infer the type arguments of generic function `head`", out)
+        self.assertIn("cannot infer the type arguments of generic function `List`", out)

@@ -158,7 +158,7 @@ class TupleExpression(Expression):
         effective = expected_type
         if isinstance(expected_type, t.CombinationSpec):
             actual = self.get_type(resolver)
-            if actual is not None and actual.is_concrete():
+            if t.is_settled(actual, resolver):
                 effective = matching_tuple_variant(actual, expected_type, resolver)
         expected_entries = effective.entries if isinstance(effective, t.TupleSpec) else []
         # Each entry converges toward the field it BINDS — positionally, or by

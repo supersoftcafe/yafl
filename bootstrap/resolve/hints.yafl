@@ -197,8 +197,43 @@ fun _sharedInterfaces(specs: List<TypeSpec>, resolver: Resolver): List<TypeSpec>
   let walked = foldWhile(specs, (ok = true, shared = none), step, (state) => state.ok)
   ret !walked.ok ? None : walked.shared ?? List<TypeSpec>()
 
-# A ternary's or match's type: its branches converged, else their union. An arm
-# whose type holds a placeholder that is NOT in scope (a generic call that
+# The type of a junction (a match, a ternary, a `??`) from its `branches`, each
+# read by `branchRead` in the scope it is given. That scope records the junction
+# and the branch taken, for reading a branch can lead back here. The read has
+# then recursed: the branch that led back says nothing the others do not. From
+# there on the answer only helps to type that branch, for the first visit reads
+# every branch itself, so whatever has no type is left out, and a junction met
+# yet again adds nothing. (A list of functions would do for `branches`, but a
+# call of one from a list may suspend, and so then may every caller of exprType.)
+fun junctionType<TBranch>(junction: Expression, branches: List<TBranch>,
+    branchRead: (:TBranch, :Resolver): TypeSpec|None, resolver: Resolver): TypeSpec|None
+  fun known(types: List<TypeSpec|None>): List<TypeSpec|None>
+    ret filter(types, (type) => type is TypeSpec)
+
+  fun read(reading: Reading): TypeSpec|None
+    let taken = branchesTaken(reading, junction)
+    if !isEmpty(taken) && reading.recursed
+      ret None
+    let recursed = reading.recursed || !isEmpty(taken)
+
+    fun step(sofar: (index: Int, types: List<TypeSpec|None>),
+        branch: TBranch): (index: Int, types: List<TypeSpec|None>)
+      let entered = prepend(JunctionTaken(junction, sofar.index), reading.junctions)
+      ret (index = sofar.index + 1, types = contains(taken, sofar.index) ? sofar.types
+          : append(sofar.types, branchRead(branch, RReading(resolver, Reading(entered, recursed, List())))))
+
+    let types = fold(branches, (index = 0, types = List<TypeSpec|None>()), step).types
+    ret branchType(recursed ? known(types) : types, resolver)
+
+  ret match(readingOf(resolver))
+    (reading: Reading) => read(reading)
+    () => branchType(map(branches, (branch) => branchRead(branch, resolver)), resolver)
+
+# A ternary's or match's type: its branches converged, else their union. None
+# until every branch has a type: what the typed ones say is a guess, and a
+# generic that took it would keep it.
+#
+# An arm whose type holds a placeholder that is NOT in scope (a generic call that
 # bound nothing, `List()`) has only a SHAPE. Such an arm FITS a sibling when
 # merging the sibling into it gives back the sibling: the holes filled, nothing
 # else changed. It takes the one ground sibling it fits; with none, the earliest
@@ -231,7 +266,7 @@ fun branchType(types: List<TypeSpec|None>, resolver: Resolver): TypeSpec|None
       () => head(fitting) ?? arm
 
   let known = map(arms, filled)
-  ret isEmpty(known) ? None
+  ret isEmpty(known) || any(types, (type) => type is None) ? None
       : match(_converge(known, resolver))
         (one: TypeSpec) => one
         () => fold(drop(known, 1), head(known), join)

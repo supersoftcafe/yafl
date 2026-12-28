@@ -634,14 +634,14 @@ fun _concreteInstanceInterfaces(statements: List<Statement>, resolver: Resolver)
 # instantiation. The MONO-TIME where-discharge; its call-site counterpart is
 # solveTraitConstraint (docs/compiler-internals.md §3).
 fun [tail] _bindWhereParams(witness: LetStatement, wheres: List<TypeSpec>, mapping: List<Binding>,
-    interfaces: List<ClassSpec>, monoMap: Dict<String, _Request>): List<Binding>
+    interfaces: List<ClassSpec>, monoMap: Dict<String, _Request>, resolver: Resolver): List<Binding>
   let targets = _unbound(witness.typeParameters, mapping)
   if isEmpty(targets)
     ret mapping
 
   fun matched(one: ClassSpec, constraint: ClassSpec): List<Binding>|None
     ret match(_specFromMangled(one, monoMap))
-      (inflated: ClassSpec) => bindFromConstraintMatch(constraint, inflated, targets)
+      (inflated: ClassSpec) => bindFromConstraintMatch(constraint, inflated, targets, resolver)
       () => None
 
   fun bound(constraint: TypeSpec): List<Binding>
@@ -652,7 +652,8 @@ fun [tail] _bindWhereParams(witness: LetStatement, wheres: List<TypeSpec>, mappi
       () => mapping
 
   ret match(head(wheres))
-    (constraint: TypeSpec) => _bindWhereParams(witness, dropOne(wheres), bound(constraint), interfaces, monoMap)
+    (constraint: TypeSpec) => _bindWhereParams(witness, dropOne(wheres), bound(constraint), interfaces, monoMap,
+        resolver)
     () => mapping
 
 # The type parameters `mapping` leaves unbound, in declaration order.
@@ -669,7 +670,8 @@ fun _unbound(parameters: List<GenericParameter>, mapping: List<Binding>): List<S
 # constraint a later round discharges, so nested wrappers resolve by
 # recursion.
 fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, ClassSpec>,
-    monoRefs: Dict<String, _Request>, interfaces: List<ClassSpec>): Dict<String, _Request>
+    monoRefs: Dict<String, _Request>, interfaces: List<ClassSpec>,
+    resolver: Resolver): Dict<String, _Request>
   # After the redirect an instantiation's identity IS its unique name alone,
   # and one name serves class and enum reference forms alike.
   fun mono(acc: Dict<String, _Request>, key: String): Dict<String, _Request>
@@ -695,7 +697,7 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
     let mapping = !isEmpty(unbound)
         && !isEmpty(found)
         && all(unbound, (name) => !_appearsOutsideUnion(provider.pattern, name, false))
-            ? _bindWhereParams(provider.witness, provider.witness.traitParameters, found, interfaces, monoMap)
+            ? _bindWhereParams(provider.witness, provider.witness.traitParameters, found, interfaces, monoMap, resolver)
             : found
     if !isEmpty(_unbound(parameters, mapping))
       ret acc
@@ -754,7 +756,7 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
   let providers = scanEachFileToList(files, (statements) => _genericInstanceProviders(statements, resolver))
   let interfaces = scanEachFileToList(files, (statements) => _concreteInstanceInterfaces(statements, resolver))
   let requested = with found(data = _mergeRefs(found.data,
-      _genericInstanceRefs(providers, constraints, monoRefs, interfaces)))
+      _genericInstanceRefs(providers, constraints, monoRefs, interfaces, resolver)))
   if isEmpty(requested.data) && isEmpty(requested.types)
     ret (files = eachFile(files, _pruneUnusedGenerics), errors = Set())
   # Step 2: the specialisations, each file's.

@@ -22,7 +22,7 @@ import pyast.hints as h
 import pyast.utils as u
 from pyast import inference, union_repr
 from pyast.expression.base import Expression
-from pyast.expression.literal import StringExpression
+from pyast.expression.literal import StringExpression, is_literal_value
 from pyast.expression.tuple_expr import TupleExpression
 
 
@@ -46,6 +46,30 @@ def _is_impure(statement: s.FunctionStatement) -> bool:
 def _is_sync(statement: s.FunctionStatement) -> bool:
     """Return True if stmt has the [sync] attribute."""
     return "sync" in statement.attributes
+
+
+def _stored_or_read(resolver: g.Resolver, statement: s.Statement, is_global: bool,
+                    owner: s.ClassStatement | None = None) -> t.TypeSpec | None:
+    """The type a statement has or, until one is stored, what its value says.
+    `owner`: the class it is a method of."""
+    stored = statement.get_type()
+    if (isinstance(statement, s.FunctionStatement) and statement.return_type is None
+            and statement.body is not None):
+        if owner is not None:
+            scope = owner.method_body_scope(statement, resolver.root())
+        else:
+            scope = statement.body_scope(statement.global_scope(resolver.root()) if is_global else resolver)
+        result = g.read_inferred(resolver, statement.name, scope, statement.body, not is_global and owner is None)
+        return dataclasses.replace(stored, result=result)
+    # A literal or a plain name is no junction and calls nothing, so waiting for
+    # its own compile loses nothing; a parameter's default is always one, and
+    # does not type the parameter.
+    if (stored is None and isinstance(statement, s.LetStatement) and statement.default_value is not None
+            and not is_literal_value(statement.default_value)
+            and not isinstance(statement.default_value, NamedExpression)):
+        scope = statement.global_scope(resolver.root()) if is_global else resolver
+        return g.read_inferred(resolver, statement.name, scope, statement.default_value, not is_global)
+    return stored
 
 
 def _enum_members(resolver: g.Resolver, espec: "t.EnumSpec"):
@@ -287,7 +311,8 @@ class DotExpression(Expression):
                 # An incomplete search can't give a trustworthy type yet.
                 if datas.complete and len(datas) == 1:
                     return _substitute_class_type_params(
-                        resolver, cspec, cdecl, datas[0].statement.get_type())
+                        resolver, cspec, cdecl,
+                        _stored_or_read(resolver, datas[0].statement, False, datas[0].owner_class or cdecl))
             case t.EnumSpec() as espec:
                 ft = next((ft for fn, ft in _enum_members(resolver, espec) if fn == self.name), None)
                 return _substitute_enum_type_params(resolver, espec, ft)
@@ -500,7 +525,7 @@ class NamedExpression(Expression):
             return None
         resolved = datas[0]
         statement = resolved.statement
-        raw_type = statement.get_type()
+        raw_type = _stored_or_read(resolver, statement, resolved.scope == g.ResolvedScope.GLOBAL)
         if raw_type is None:
             return None
 

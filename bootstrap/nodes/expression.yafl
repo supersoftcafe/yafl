@@ -110,9 +110,10 @@ fun exprType(x: Expression, r: Resolver): TypeSpec|None
     (st: StringExpression) => BuiltinSpec(st.lineRef, "str")
     (rx: RegexExpression) => BuiltinSpec(rx.lineRef, "str")
     (n: NothingExpression) => None
-    # tail_loop lowering only: a loop types as its body; recur is bottom.
+    # tail_loop lowering only: a loop types as its body; a recur as the call it
+    # replaced.
     (lp: LoopExpression) => exprType(lp.body, r)
-    (rc: RecurExpression) => None
+    (rc: RecurExpression) => rc.type
     # lower_lazy_lets only: the forced value's type; the raw stub when
     # stubOnly.
     (lz: LazyExpression) => lz.stubOnly ? LazyStubSpec(lz.lineRef, lz.targetType) : lz.targetType
@@ -120,8 +121,8 @@ fun exprType(x: Expression, r: Resolver): TypeSpec|None
     (d: DotExpression) => typeOfDot(d, r)
     (c: CallExpression) => typeOfCall(c, r)
     (tp: TupleExpression) => typeOfTuple(tp, r)
-    (te: TernaryExpression) => branchType(twoTypes(exprType(te.trueResult, r), exprType(te.falseResult, r)), r)
-    (lm: LambdaExpression) => lm.returnType # its compile fills this each pass
+    (te: TernaryExpression) => typeOfTernary(te, r)
+    (lm: LambdaExpression) => typeOfLambda(lm, r)
     # Python's BlockExpression.get_type wraps the resolver in the block's
     # local scope before typing the value (a value reading a block-local let
     # must see it — the drops pass inserts such bindings before check).

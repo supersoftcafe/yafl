@@ -44,6 +44,7 @@ from parsing.tokenizer import LineRef
 import pyast.expression as e
 import pyast.match as m
 import pyast.statement as s
+import pyast.typespec as t
 import pyast.resolver as g
 import pyast.utils as u
 from pyast.source_files import SourceFile, each_file_reporting
@@ -85,7 +86,8 @@ def _lower(statement: s.Statement, resolver: g.Resolver, errors: list[Error]) ->
     if isinstance(statement, s.FunctionStatement):
         if "tail" not in statement.attributes or statement.body is None:
             return statement
-        body = _lower_body(statement.name, statement.line_ref, statement.parameters, statement.body, resolver, errors)
+        body = _lower_body(statement.name, statement.line_ref, statement.parameters, statement.return_type,
+                           statement.body, resolver, errors)
         return statement if body is None else dataclasses.replace(
             statement, body=body, attributes=_without_tail(statement.attributes))
     if isinstance(statement, s.ClassStatement):
@@ -95,8 +97,8 @@ def _lower(statement: s.Statement, resolver: g.Resolver, errors: list[Error]) ->
     if (isinstance(statement, s.LetStatement) and isinstance(statement.default_value, e.LambdaExpression)
             and "tail" in statement.attributes):
         closure = statement.default_value
-        body = _lower_body(statement.name, statement.line_ref, closure.parameters, closure.expression,
-                           resolver, errors)
+        body = _lower_body(statement.name, statement.line_ref, closure.parameters, closure.return_type.result,
+                           closure.expression, resolver, errors)
         return statement if body is None else dataclasses.replace(
             statement, default_value=dataclasses.replace(closure, expression=body),
             attributes=_without_tail(statement.attributes))
@@ -107,9 +109,10 @@ def _without_tail(attributes: dict[str, e.Expression]) -> dict[str, e.Expression
     return {k: v for k, v in attributes.items() if k != "tail"}
 
 
-def _lower_body(name: str, line_ref: LineRef, parameters: s.DestructureStatement, body: e.Expression,
-                resolver: g.Resolver, errors: list[Error]) -> e.Expression | None:
-    """The body of the `[tail]` function `name` as a loop, or None with an
+def _lower_body(name: str, line_ref: LineRef, parameters: s.DestructureStatement,
+                result: t.TypeSpec | None, body: e.Expression, resolver: g.Resolver,
+                errors: list[Error]) -> e.Expression | None:
+    """The body of the `[tail]` function `name`, returning `result`, as a loop, or None with an
     error added when it is not tail-recursive. Shared by a function and by a
     let-bound lambda, the form the hoist gives a capturing nested function."""
     params = tuple(e.NamedExpression(line_ref, prm.name) for prm in parameters.targets)
@@ -157,7 +160,7 @@ def _lower_body(name: str, line_ref: LineRef, parameters: s.DestructureStatement
         idx = recurred[0]
         recurred[0] += 1
         arguments = tuple(entry.value for entry in call.parameter.expressions)
-        return e.RecurExpression(call.line_ref, arguments, idx)
+        return e.RecurExpression(call.line_ref, arguments, idx, result)
 
     def rewrite_stmt_tails(stmts: list[s.Statement]) -> list[s.Statement]:
         """Early returns in tail position. A `ret` supplies the value of the

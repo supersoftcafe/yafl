@@ -42,7 +42,13 @@ class LambdaExpression(Expression):
             return_type=rw.opt(self.return_type, resolver, replace))
 
     def get_type(self, resolver: g.Resolver) -> t.CallableSpec | None:
-        return self.return_type
+        # Until compile stores a result, a read looks for it in the body: a
+        # lambda held in a `let` can lead back to a junction like any other code.
+        if resolver.reading() is None or (self.return_type is not None and self.return_type.result is not None):
+            return self.return_type
+        parameters = self.parameters.get_type() if self.return_type is None else self.return_type.parameters
+        return t.CallableSpec(self.line_ref, parameters,
+                              self.expression.get_type(g.ResolverData(resolver, self._find_locals)))
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
         # Include parameters in data resolution hierarchy
@@ -67,7 +73,7 @@ class LambdaExpression(Expression):
         body_type = new_xpr.get_type(resolver)
         if (sub_expected_type is not None
                 and body_type is not None
-                and sub_expected_type.is_concrete()
+                and t.is_settled(sub_expected_type, resolver)
                 and sub_expected_type.trivially_assignable_from(resolver, body_type) is True):
             new_ret_result = sub_expected_type
         else:

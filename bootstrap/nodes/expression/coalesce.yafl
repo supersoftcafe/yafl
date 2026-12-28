@@ -81,9 +81,10 @@ fun compileCoalesce(qq: CoalesceExpression, resolver: Resolver, expected: None|T
 # when the node dissolves. Undecided while the subject has no answerable
 # non-None part: the fixpoint asks again next pass.
 fun typeOfCoalesce(qq: CoalesceExpression, resolver: Resolver): TypeSpec|None
-  ret match(exprType(qq.subject, resolver))
-    (st: TypeSpec) => match(withoutNone(st))
-      (narrowed: TypeSpec) => listOf<TypeSpec|None>(narrowed, exprType(qq.fallback, resolver))
-          |> (arms) => branchType(arms, resolver)
+  fun read(branch: (value: Expression, isSubject: Bool), scope: Resolver): TypeSpec|None
+    ret match(exprType(branch.value, scope))
+      (type: TypeSpec) => branch.isSubject ? withoutNone(type) : type
       () => None
-    () => exprType(qq.fallback, resolver)
+
+  let branches = listOf((value = qq.subject, isSubject = true), (value = qq.fallback, isSubject = false))
+  ret junctionType(qq, branches, read, resolver)

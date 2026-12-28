@@ -768,7 +768,7 @@ def __bind_where_params(st: s.LetStatement, mapping: dict[str, t.TypeSpec],
             iface = __spec_from_mangled(raw_iface, mono_map)
             if not isinstance(iface, t.ClassSpec):
                 continue
-            binding = t.bind_from_constraint_match(wc_sub, iface, targets)
+            binding = t.bind_from_constraint_match(wc_sub, iface, targets, resolver)
             if binding:
                 mapping = {**mapping, **binding}
                 targets = {p.name for p in st.type_params if p.name not in mapping}

@@ -28,6 +28,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
@@ -147,6 +148,13 @@ fun funBodyScope(function: FunctionStatement, resolver: Resolver): Resolver
 # The scope a function's BODY sees, built from the scope its DECLARATION sees.
 fun paramBodyScope(function: FunctionStatement, resolver: Resolver): Resolver
   ret funBodyScope(function, genScope(function.typeParameters, function.traitParameters, resolver))
+
+# The scope the body of `method`, one of the class's, sees.
+fun methodBodyScope(cls: ClassStatement, method: FunctionStatement, root: Resolver): Resolver
+  let members = classScope(cls, RClassBody(scopeResolver(cls, root), cls))
+  ret match(head(withOwnerWheres(listOf<Statement>(method), cls.traitParameters)))
+    (marked: FunctionStatement) => paramBodyScope(marked, members)
+    () => members
 
 # What an `if`'s condition and both branches see: its leading lets
 # (IfStatement.scope). Every pass that walks an `if` with a scope builds it here.

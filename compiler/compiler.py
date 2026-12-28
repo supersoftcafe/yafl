@@ -464,21 +464,7 @@ def __shape(files: list[ApplicationFile]) -> tuple:
 
 
 def __stmt_scope_resolver(statement: s.Statement, glb: g.Resolver) -> g.Resolver:
-    if isinstance(statement, s.NamedStatement):
-        import_scopes = set(x.path for x in statement.imports.imports) if statement.imports else set()
-        own_ns = statement.name.rpartition('::')[0]  # e.g. "Main" from "Main::main@JnNy0L"
-        if own_ns:
-            import_scopes.add(own_ns)
-        scoped = g.AddScopeResolution(glb, import_scopes, own_ns)
-        # A global let's initialiser resolves like a function body: it needs the
-        # trait/interface methods (operators) in scope. FunctionStatement adds
-        # this itself (for a top-level function; an inner one adds none — see
-        # FunctionStatement.compile); a top-level LetStatement has no such hook,
-        # so add it here.
-        if isinstance(statement, s.BindingStatement):
-            return statement._initialiser_resolver(scoped)
-        return scoped
-    return glb
+    return statement.global_scope(glb) if isinstance(statement, s.NamedStatement) else glb
 
 
 def __compile(statement: s.Statement, glb: g.Resolver, expected_type: t.TypeSpec | None) -> list[s.Statement]:

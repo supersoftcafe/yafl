@@ -51,17 +51,20 @@ class RecurExpression(Expression):
     it transfers control and never produces a value, so it contributes no Phi
     source and is legal only in tail position of a `LoopExpression`. `index` is a
     per-function ordinal assigned at lowering, making this recur's phi-input and
-    exit-label names unique without a generation-time counter. Introduced by the
+    exit-label names unique without a generation-time counter. `type` is the
+    type of the call it replaced, for the branches beside it. Introduced by the
     `tail_loop` lowering pass; never written in source."""
     args: tuple[Expression, ...]
     index: int
+    type: t.TypeSpec | None
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> Expression:
         return rw.rewrite(self, replace, resolver,
-            args=rw.seq(self.args, resolver, replace))
+            args=rw.seq(self.args, resolver, replace),
+            type=rw.opt(self.type, resolver, replace))
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
-        return None  # bottom
+        return self.type
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
         return self, [], {}

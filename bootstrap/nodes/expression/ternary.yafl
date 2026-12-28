@@ -35,13 +35,17 @@ fun compileTernary(te: TernaryExpression, resolver: Resolver, expected: TypeSpec
       concat(cond.globals, concat(t2.globals, f.globals)),
       mergeHints(cond.hints, mergeHints(t2.hints, f.hints)))
 
+# A ternary is a two-arm match on a Bool condition: the same rules apply.
+fun typeOfTernary(ternary: TernaryExpression, resolver: Resolver): TypeSpec|None
+  ret junctionType(ternary, listOf(ternary.trueResult, ternary.falseResult), exprType, resolver)
+
 fun checkTernary(te: TernaryExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   let condErr = checkExpr(te.condition, resolver, BuiltinSpec(syntheticLine("none", 0, 0), "bool"))
   let trueErr = checkExpr(te.trueResult, resolver, expected)
   let falseErr = checkExpr(te.falseResult, resolver, expected)
-  let selfErr = match(exprType(te, resolver))
-    (t2: TypeSpec) => noErrs()
-    () => oneErr(te.lineRef, "Failed to resolve type of ternery expression")
+  # An arm that has already failed is why there is no type.
+  let selfErr = !isEmpty(trueErr) || !isEmpty(falseErr) || exprType(te, resolver) is TypeSpec ? noErrs()
+      : oneErr(te.lineRef, "Failed to resolve type of ternery expression")
   ret union(condErr, union(trueErr, union(falseErr, selfErr)))
 
 

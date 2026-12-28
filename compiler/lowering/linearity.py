@@ -324,6 +324,11 @@ class _Checker:
         if isinstance(expr, e.ConvertExpression):
             return self._count(expr.inner, env, resolver)
 
+        # A `??` whose subject was never settled. It survives only to be
+        # reported, as the generic nothing gave a type to.
+        if isinstance(expr, e.CoalesceExpression):
+            return self._count(expr.subject, env, resolver) + self._count(expr.fallback, env, resolver)
+
         if isinstance(expr, e.TernaryExpression):
             cond = self._count(expr.condition, env, resolver)
             t_branch = self._count(expr.trueResult, env, resolver)

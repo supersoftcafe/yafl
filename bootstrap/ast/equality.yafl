@@ -72,6 +72,10 @@ fun _eqIndex(a: Int|None, b: Int|None): Bool
     (x: None, y: None) => true
     () => false
 
+# The position first: it tells most expressions apart.
+fun eqExpression(a: Expression, b: Expression): Bool
+  ret _eqLine(a.lineRef, b.lineRef) && _eqExpr(a, b)
+
 fun _eqExpr(a: Expression, b: Expression)
   ret match(a, b)
     (x: IntegerExpression, y: IntegerExpression) =>
@@ -136,8 +140,10 @@ fun _eqExpr(a: Expression, b: Expression)
         eqBy(x.parts, y.parts, _eqInterpPart) && _eqLine(x.lineRef, y.lineRef)
     (x: LoopExpression, y: LoopExpression) =>
         _eqExpr(x.body, y.body) && _eqExprs(x.parameters, y.parameters) && _eqLine(x.lineRef, y.lineRef)
-    (x: RecurExpression, y: RecurExpression) =>
-        x.index == y.index && _eqExprs(x.arguments, y.arguments) && _eqLine(x.lineRef, y.lineRef)
+    (x: RecurExpression, y: RecurExpression) => x.index == y.index
+        && _eqExprs(x.arguments, y.arguments)
+        && eqSpecOpt(x.type, y.type)
+        && _eqLine(x.lineRef, y.lineRef)
     (x: LazyExpression, y: LazyExpression) => x.stubName == y.stubName
         && eqSpec(x.targetType, y.targetType)
         && _eqStrOpt(x.capturedClass, y.capturedClass)

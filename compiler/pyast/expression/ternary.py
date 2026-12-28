@@ -36,8 +36,8 @@ class TernaryExpression(Expression):
 
     # A ternary is a two-arm match on a Bool condition: the same rules apply.
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
-        return t.branch_type([self.trueResult.get_type(resolver),
-                              self.falseResult.get_type(resolver)], resolver)
+        return t.junction_type(self, [self.trueResult, self.falseResult],
+                               lambda branch, scope: branch.get_type(scope), resolver)
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
         condition, conditionStatements, ch = self.condition.compile(resolver, t.Bool())
@@ -60,7 +60,8 @@ class TernaryExpression(Expression):
         cond_err = self.condition.check(resolver, t.Bool())
         true_err = self.trueResult.check(resolver, expected_type)
         false_err = self.falseResult.check(resolver, expected_type)
-        self_err = [] if self.get_type(resolver) else [Error(self.line_ref, "Failed to resolve type of ternery expression")]
+        # An arm that has already failed is why there is no type.
+        self_err = [] if true_err or false_err or self.get_type(resolver) else [Error(self.line_ref, "Failed to resolve type of ternery expression")]
         return cond_err + true_err + false_err + self_err
 
     def generate_to(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> g.OperationBundle:

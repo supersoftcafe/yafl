@@ -279,6 +279,12 @@ class ClassStatement(TypeStatement):
         return result, prm_glb + trts_glb + stm_glb, {}
 
 
+    def method_body_scope(self, method: FunctionStatement, root: g.Resolver) -> g.Resolver:
+        """The scope the body of `method`, one of this class's, sees."""
+        scope = self.global_scope(root)
+        members = self._generic_scope(g.ResolverData(scope, self.__find_locals(scope)))
+        return self.__with_owner_wheres(method).body_scope(members)
+
     def __with_owner_wheres(self, x: Statement) -> Statement:
         # A member is not global — only a global function may declare type
         # params or a `where`, and FunctionStatement.check asks exactly that.

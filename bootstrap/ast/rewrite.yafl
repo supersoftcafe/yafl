@@ -478,8 +478,10 @@ fun _walkExpressionChildren<S>(expression: Expression, resolver: Resolver, state
             result = with conversion(inner = inner.result, target = target.result),
             changed = inner.changed || target.changed)
     (recursion: RecurExpression) => _walkExpressions(recursion.arguments, resolver, state, walk)
-        |> (arguments) => (state = arguments.state, result = with recursion(arguments = arguments.result),
-            changed = arguments.changed)
+        |> (arguments) => (arguments, _walkSpecOptional(recursion.type, resolver, arguments.state, walk))
+        |> (arguments, type) => (state = type.state,
+            result = with recursion(arguments = arguments.result, type = type.result),
+            changed = arguments.changed || type.changed)
     (looping: LoopExpression) => _walkExpression(looping.body, resolver, state, walk)
         |> (body) => (body, _walkExpressions(looping.parameters, resolver, body.state, walk))
         |> (body, parameters) => (state = parameters.state,

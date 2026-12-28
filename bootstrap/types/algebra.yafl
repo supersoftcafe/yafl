@@ -979,19 +979,20 @@ class [final] TraitInst(tiParams: List<String>, tiIface: ClassSpec)
 # Positionally match an already-substituted constraint against a CONCRETE
 # instance interface. Strict and positional: at each position a target
 # placeholder binds to the instance's type (only if that side is itself
-# concrete: an unresolved NAME would copy into a scope that cannot resolve it);
+# settled: an unresolved NAME would copy into a scope that cannot resolve it);
 # a concrete anchor must equal the instance's EXACTLY; anything else rejects
 # the whole match. A lenient match would bind a target from an unrelated
 # instance and cascade into runaway instantiation.
-fun bindFromConstraintMatch(constraint: ClassSpec, iface: ClassSpec, targets: List<String>): List<Binding>|None
+fun bindFromConstraintMatch(constraint: ClassSpec, iface: ClassSpec, targets: List<String>,
+    resolver: Resolver): List<Binding>|None
   if constraint.name != iface.name || !sameLen(constraint.typeParameters, iface.typeParameters)
     ret None
-  ret match(_matchArguments(constraint.typeParameters, iface.typeParameters, targets, List()))
+  ret match(_matchArguments(constraint.typeParameters, iface.typeParameters, targets, List(), resolver))
     (bound: List<Binding>) => isEmpty(bound) ? None : bound
     () => None
 
 fun [tail] _matchArguments(constraints: List<TypeSpec>, instances: List<TypeSpec>, targets: List<String>,
-    acc: List<Binding>): List<Binding>|None
+    acc: List<Binding>, resolver: Resolver): List<Binding>|None
   # The builder passes through untouched when two anchors agree, and the whole
   # match fails otherwise: an anchor adds no binding.
   fun anchored(wanted: TypeSpec, supplied: TypeSpec): List<Binding>|None
@@ -1000,12 +1001,12 @@ fun [tail] _matchArguments(constraints: List<TypeSpec>, instances: List<TypeSpec
   fun matched(wanted: TypeSpec, supplied: TypeSpec): List<Binding>|None
     ret match(wanted)
       (generic: GenericPlaceholderSpec) if contains(targets, generic.name) =>
-          isConcrete(supplied) ? append(acc, Binding(generic.name, supplied)) : None
+          isSettled(supplied, resolver) ? append(acc, Binding(generic.name, supplied)) : None
       () => anchored(wanted, supplied)
 
   ret match(head(constraints), head(instances))
     (wanted: TypeSpec, supplied: TypeSpec) => match(matched(wanted, supplied))
-      (next: List<Binding>) => _matchArguments(dropOne(constraints), dropOne(instances), targets, next)
+      (next: List<Binding>) => _matchArguments(dropOne(constraints), dropOne(instances), targets, next, resolver)
       () => None
     () => acc
 
@@ -1017,9 +1018,9 @@ fun solveTraitConstraint(constraint: ClassSpec, targets: List<String>, instances
     resolver: Resolver): List<Binding>|None
   fun grounded(provider: TraitInst, mapping: List<Binding>): List<Binding>|None
     if isEmpty(mapping)
-      ret bindFromConstraintMatch(constraint, provider.tiIface, targets)
+      ret bindFromConstraintMatch(constraint, provider.tiIface, targets, resolver)
     ret match(substitute(provider.tiIface, mapping))
-      (iface: ClassSpec) => bindFromConstraintMatch(constraint, iface, targets)
+      (iface: ClassSpec) => bindFromConstraintMatch(constraint, iface, targets, resolver)
       () => None
 
   # The instance's OWN params must all be fixed by the constraint.

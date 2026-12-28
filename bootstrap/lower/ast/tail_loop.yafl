@@ -16,6 +16,7 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
+import Bootstrap::Ast::Specs
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
@@ -64,7 +65,7 @@ fun _lower(errors: Set<Diagnostic>, statement: Statement): (errors: Set<Diagnost
   fun function(declared: FunctionStatement, body: Expression): (errors: Set<Diagnostic>, statement: Statement|None)
     if !hasAttr(declared.attributes, "tail")
       ret (errors = errors, statement = None)
-    let loop = _lowerBody(declared.name, declared.lineRef, declared.parameters, body, errors)
+    let loop = _lowerBody(declared.name, declared.lineRef, declared.parameters, declared.returnType, body, errors)
     ret match(loop.body)
       (looped: Expression) => (errors = loop.errors,
           statement = with declared(attributes = _withoutTail(declared.attributes), body = looped))
@@ -79,7 +80,10 @@ fun _lower(errors: Set<Diagnostic>, statement: Statement): (errors: Set<Diagnost
   fun bound(binding: LetStatement, closure: LambdaExpression): (errors: Set<Diagnostic>, statement: Statement|None)
     if !hasAttr(binding.attributes, "tail")
       ret (errors = errors, statement = None)
-    let loop = _lowerBody(binding.name, binding.lineRef, closure.parameters, closure.expression, errors)
+    let result = match(closure.returnType)
+      (callable: CallableSpec) => callable.result
+      () => None
+    let loop = _lowerBody(binding.name, binding.lineRef, closure.parameters, result, closure.expression, errors)
     ret match(loop.body)
       (looped: Expression) => (errors = loop.errors,
           statement = with binding(attributes = _withoutTail(binding.attributes),
@@ -95,10 +99,10 @@ fun _lower(errors: Set<Diagnostic>, statement: Statement): (errors: Set<Diagnost
 fun _withoutTail(attributes: List<Attribute>): List<Attribute>
   ret filter(attributes, (attribute) => attribute.name != "tail")
 
-# The body of the [tail] function `name` as a loop, or None with an error
+# The body of the [tail] function `name`, returning `result`, as a loop, or None with an error
 # added when it is not tail-recursive. Shared by a function and by a let-bound
 # lambda, the form the hoist gives a capturing nested function.
-fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Expression,
+fun _lowerBody(name: String, line: LineRef, parameters: Statement, result: TypeSpec|None, body: Expression,
     errors: Set<Diagnostic>): (body: Expression|None, errors: Set<Diagnostic>)
   # A self-call captured in a surviving closure is a normal recursive call,
   # not a tail call: lambdas are blanked to a leaf before counting.
@@ -114,7 +118,7 @@ fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Express
       Walk<Bool>(blanked, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
   let total = walkExpression(ownBody, emptyResolver, 0,
       Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
-  let rewritten = _rewriteTail(body, name, 0)
+  let rewritten = _rewriteTail(body, name, result, 0)
   if total == 0
     ret (body = None,
         errors = add(errors,
@@ -150,27 +154,28 @@ fun _isSelfCall(expression: Expression, name: String): Bool
 # Each tail self-call a RecurExpression, with how many so far. The ordinals follow
 # rewrite order — statements before the block value, the true branch before
 # the false, arms in order — the order Python's counter produces.
-fun _rewriteTail(expression: Expression, name: String, count: Int): (expression: Expression, count: Int)
+fun _rewriteTail(expression: Expression, name: String, result: TypeSpec|None,
+    count: Int): (expression: Expression, count: Int)
   fun recurred(call: CallExpression, arguments: TupleExpression): (expression: Expression, count: Int)
     let values = fold(arguments.expressions, List<Expression>(), (acc, entry) => append(acc, entry.value))
-    ret (expression = RecurExpression(call.lineRef, values, count), count = count + 1)
+    ret (expression = RecurExpression(call.lineRef, values, count, result), count = count + 1)
 
   # The block's value is in tail position, and so is every `ret` targeting
   # this block from its statements.
   fun inBlock(block: BlockExpression): (expression: Expression, count: Int)
-    let statements = _rewriteStatementTails(block.statements, name, count)
-    let value = _rewriteTail(block.value, name, statements.count)
+    let statements = _rewriteStatementTails(block.statements, name, result, count)
+    let value = _rewriteTail(block.value, name, result, statements.count)
     ret (expression = with block(statements = statements.statements, value = value.expression), count = value.count)
 
   fun inTernary(ternary: TernaryExpression): (expression: Expression, count: Int)
-    let whenTrue = _rewriteTail(ternary.trueResult, name, count)
-    let whenFalse = _rewriteTail(ternary.falseResult, name, whenTrue.count)
+    let whenTrue = _rewriteTail(ternary.trueResult, name, result, count)
+    let whenFalse = _rewriteTail(ternary.falseResult, name, result, whenTrue.count)
     ret (expression = with ternary(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
         count = whenFalse.count)
 
   fun inMatch(matched: MatchExpression): (expression: Expression, count: Int)
     fun armRewritten(acc: (arms: List<MatchArm>, count: Int), arm: MatchArm): (arms: List<MatchArm>, count: Int)
-      let rewrittenBody = _rewriteTail(arm.body, name, acc.count)
+      let rewrittenBody = _rewriteTail(arm.body, name, result, acc.count)
       ret (arms = append(acc.arms, with arm(body = rewrittenBody.expression)), count = rewrittenBody.count)
 
     let arms = fold(matched.arms, (arms = List<MatchArm>(), count = count), armRewritten)
@@ -188,18 +193,18 @@ fun _rewriteTail(expression: Expression, name: String, count: Int): (expression:
 # Early returns in tail position: every `ret expr` inside, including inside
 # `if` branches (which are scopes, not blocks), is a tail exit. Other
 # statements run BEFORE the block's result and are left alone.
-fun _rewriteStatementTails(statements: List<Statement>, name: String,
+fun _rewriteStatementTails(statements: List<Statement>, name: String, result: TypeSpec|None,
     count: Int): (statements: List<Statement>, count: Int)
   fun branched(acc: (statements: List<Statement>, count: Int),
       branch: IfStatement): (statements: List<Statement>, count: Int)
-    let whenTrue = _rewriteStatementTails(branch.trueBlock, name, acc.count)
-    let whenFalse = _rewriteStatementTails(branch.falseBlock, name, whenTrue.count)
+    let whenTrue = _rewriteStatementTails(branch.trueBlock, name, result, acc.count)
+    let whenFalse = _rewriteStatementTails(branch.falseBlock, name, result, whenTrue.count)
     ret (statements = append(acc.statements,
         with branch(trueBlock = whenTrue.statements, falseBlock = whenFalse.statements)), count = whenFalse.count)
 
   fun returned(acc: (statements: List<Statement>, count: Int),
       exit: ReturnStatement): (statements: List<Statement>, count: Int)
-    let value = _rewriteTail(exit.value, name, acc.count)
+    let value = _rewriteTail(exit.value, name, result, acc.count)
     ret (statements = append(acc.statements, with exit(value = value.expression)), count = value.count)
 
   fun rewritten(acc: (statements: List<Statement>, count: Int),

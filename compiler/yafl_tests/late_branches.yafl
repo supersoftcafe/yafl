@@ -1,0 +1,379 @@
+# A match or ternary has a type once every branch has one. A branch often gets
+# its type later than its siblings: it reads an untyped lambda parameter, or
+# calls a function whose result is inferred further down. A generic that takes
+# the whole expression waits for it, whatever the order (#283).
+
+namespace CompilerTests::LateBranches::FieldOfUntypedParameter
+
+import System
+import System::Containers
+import System::Test
+
+class Item(ok: Bool, size: Int)
+
+fun program(): Int
+  let items = listOf(Item(true, 4), Item(false, 5))
+  let sizes = flatMap(items, (item) => listOf(item.ok ? item.size : None))
+  ret fold(sizes, 0, (sum, size) => sum + (size ?? 10))
+
+fun [test("a branch reading an untyped lambda parameter")] check(): None|TestFailure
+  ret assertEqInt(program(), 14, "program()")
+
+
+namespace CompilerTests::LateBranches::CallOfInferredFunction
+
+import System
+import System::Test
+
+class Box<T>(value: T)
+
+fun pick(flag: Bool) => Box(flag ? 1 : text())
+fun text() => text1()
+fun text1() => text2()
+fun text2() => text3()
+fun text3() => "abc"
+
+fun program(): Int
+  ret match(pick(false).value)
+    (n: Int) => n
+    (s: String) => length(s)
+
+fun [test("a branch calling a function typed later")] check(): None|TestFailure
+  ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::LateBranches::MatchArm
+
+import System
+import System::Test
+
+class Box<T>(value: T)
+
+fun pick(n: Int|String) => Box(match(n)
+  (i: Int) => i
+  (s: String) => other(s))
+fun other(s: String) => other1(s)
+fun other1(s: String) => other2(s)
+fun other2(s: String) => s == "a" ? "yes" : None
+
+fun program(): Int
+  ret match(pick("a").value)
+    (n: Int) => n
+    (s: String) => length(s)
+    () => 9
+
+fun [test("a match arm calling a function typed later")] check(): None|TestFailure
+  ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::LateBranches::ResultOfInferredFunction
+
+import System
+import System::Test
+
+class Box<T>(value: T)
+
+fun boxed(flag: Bool) => Box(pick(flag))
+fun pick(flag: Bool) => flag ? 1 : text()
+fun text() => text1()
+fun text1() => text2()
+fun text2() => text3()
+fun text3() => "abc"
+
+fun program(): Int
+  ret match(boxed(false).value)
+    (n: Int) => n
+    (s: String) => length(s)
+
+fun [test("a function returning a branch typed later")] check(): None|TestFailure
+  ret assertEqInt(program(), 3, "program()")
+
+
+# A recursive function's own call is a branch no other branch can wait for:
+# its result type is what the other branches say.
+
+namespace CompilerTests::LateBranches::Recursion
+
+import System
+import System::Test
+
+fun fibonacci(n: Int) => n < 2 ? n : fibonacci(n - 1) + fibonacci(n - 2)
+
+fun [test("a recursive function with an inferred result")] check(): None|TestFailure
+  ret assertEqInt(fibonacci(7), 13, "fibonacci(7)")
+
+
+namespace CompilerTests::LateBranches::MutualRecursion
+
+import System
+import System::Test
+
+fun isEven(n: Int) => n == 0 ? true : isOdd(n - 1)
+fun isOdd(n: Int) => n == 0 ? false : isEven(n - 1)
+
+fun [test("mutually recursive functions with inferred results")] check(): None|TestFailure
+  ret assertEqInt(isEven(4) ? 1 : 0, 1, "isEven(4)")
+
+
+namespace CompilerTests::LateBranches::RecursionThroughLet
+
+import System
+import System::Test
+
+fun sumTo(n: Int)
+  let total = n == 0 ? 0 : n + sumTo(n - 1)
+  ret total
+
+fun [test("a recursive call held in an untyped let")] check(): None|TestFailure
+  ret assertEqInt(sumTo(4), 10, "sumTo(4)")
+
+
+namespace CompilerTests::LateBranches::RecursionThroughDestructure
+
+import System
+import System::Test
+
+fun countDown(n: Int)
+  let (steps, last) = n == 0 ? (0, n) : countDown(n - 1)
+  ret (steps + 1, last)
+
+fun [test("a recursive call taken apart by a let")] check(): None|TestFailure
+  let (steps, last) = countDown(3)
+  ret assertEqInt(steps * 10 + last, 40, "countDown(3)")
+
+
+namespace CompilerTests::LateBranches::RecursionInNestedFunction
+
+import System
+import System::Test
+
+fun program(): Int
+  let base = 100
+  fun walk(n: Int)
+    ret n == 0 ? base : walk(n - 1) + 1
+  ret walk(5)
+
+fun [test("a nested recursive function with an inferred result")] check(): None|TestFailure
+  ret assertEqInt(program(), 105, "program()")
+
+
+# The branch the recursion waits for is itself typed late: the generic must
+# not settle on the branches typed first.
+
+namespace CompilerTests::LateBranches::RecursionBesideLateBranch
+
+import System
+import System::Test
+
+class Box<T>(value: T)
+
+fun boxed(n: Int) => Box(find(n))
+fun find(n: Int) => n == 0 ? None : n == 1 ? text() : find(n - 1)
+fun text() => text1()
+fun text1() => text2()
+fun text2() => "four"
+
+fun [test("a recursive function with a branch typed later")] check(): None|TestFailure
+  ret assertEqInt(length(boxed(3).value ?? ""), 4, "length")
+
+
+namespace CompilerTests::LateBranches::TailLoop
+
+import System
+import System::Test
+
+fun [tail] countTo(n: Int, seen: Int): Int|None
+  ret n < 0 ? None : n == 0 ? seen : countTo(n - 1, seen + 1)
+
+fun [test("a [tail] call in a branch")] check(): None|TestFailure
+  ret assertEqInt(countTo(5, 0) ?? 99, 5, "countTo(5, 0)")
+
+
+# A ternary that does not recurse itself sits between two that do.
+
+namespace CompilerTests::LateBranches::TernaryBetweenRecursions
+
+import System
+import System::Test
+
+fun isEven(n: Int) => n == 0 ? true : between(n)
+fun between(n: Int) => n > 100 ? tooLarge(n) : isOdd(n - 1)
+fun isOdd(n: Int) => n == 0 ? false : isEven(n - 1)
+fun tooLarge(n: Int) => tooLarge1(n)
+fun tooLarge1(n: Int) => $"{n} is too large"
+
+fun answer(n: Int): Int
+  ret match(isEven(n))
+    (even: Bool) => even ? 1 : 0
+    (s: String) => length(s)
+
+fun [test("a ternary between two that recurse")] check(): None|TestFailure
+  ret assertEqInt(answer(4) * 1000 + answer(7) * 100 + answer(200), 1016, "answer")
+
+
+namespace CompilerTests::LateBranches::RecursionInMethod
+
+import System
+import System::Test
+
+class Counter(step: Int)
+  fun total(n: Int) => n < 1 ? 0 : step + this.total(n - 1)
+  fun isEven(n: Int) => n == 0 ? true : isOdd(n - 1)
+  fun isOdd(n: Int) => n == 0 ? false : isEven(n - 1)
+
+fun [test("methods that recurse, with inferred results")] check(): None|TestFailure
+  let counter = Counter(3)
+  ret assertEqInt(counter.total(4) + (counter.isEven(6) ? 100 : 0), 112, "total(4)")
+
+
+namespace CompilerTests::LateBranches::RecursionInGenericFunction
+
+import System
+import System::Test
+
+fun after<T>(value: T, n: Int) => n == 0 ? value : after<T>(value, n - 1)
+
+fun [test("a generic function that recurses, with an inferred result")] check(): None|TestFailure
+  ret assertEqInt(length(after("abc", 3)) + after(4, 2), 7, "after")
+
+
+# Two arms recurse, each through a function of its own that adds to the type.
+
+namespace CompilerTests::LateBranches::RecursionThroughTwoFunctions
+import System
+import System::Test
+
+fun walk(n: Int) => match(n)
+  (*0) => 1
+  (*1) => "one"
+  (*2) => viaLeft(n)
+  (x: Int) => viaRight(x)
+fun viaLeft(n: Int) => n > 100 ? None : walk(n - 1)
+fun viaRight(n: Int) => n > 100 ? true : walk(n - 1)
+
+fun answer(n: Int): Int
+  ret match(walk(n))
+    (i: Int) => i
+    (s: String) => length(s)
+    (b: Bool) => b ? 50 : 60
+    () => 70
+
+fun [test("two arms recurse through different functions")] check(): None|TestFailure
+  ret assertEqInt(answer(0) * 1000 + answer(5) * 100 + answer(200), 1350, "answer")
+
+
+# Both the junction and one of its branches are read, one after the other: what
+# the branch gave while the junction was unfinished must not be kept.
+
+namespace CompilerTests::LateBranches::JunctionThenItsBranch
+
+import System
+import System::Test
+
+class Box<T>(value: T)
+
+fun both(n: Int) => Box(pairUp(n))
+fun pairUp(n: Int) => (walk(n), viaRight(n))
+fun walk(n: Int) => match(n)
+  (*0) => 1
+  (*1) => "one"
+  (*2) => viaLeft(n)
+  (x: Int) => viaRight(x)
+fun viaLeft(n: Int) => n > 100 ? None : walk(n - 1)
+fun viaRight(n: Int) => n > 100 ? true : walk(n - 1)
+
+fun number(v: Int|String|Bool|None): Int
+  ret match(v)
+    (i: Int) => i
+    (s: String) => length(s)
+    (b: Bool) => b ? 50 : 60
+    () => 70
+
+fun take(b: Box<Bool|Int|None|String>): Int
+  ret number(b.value)
+
+fun answer(n: Int): Int
+  let (first, second) = both(n).value
+  ret number(first) * 100 + number(second)
+
+fun [test("the way through and one of its branches")] check(): None|TestFailure
+  ret assertEqInt(answer(5), 303, "answer")
+
+
+# The way back to the junction is a lambda held in a let, itself chosen by a
+# ternary.
+
+namespace CompilerTests::LateBranches::RecursionThroughHeldLambda
+import System
+import System::Test
+
+fun pick(n: Int)
+  let next = n > 5 ? (m: Int) => down(m) : (m: Int) => pick(m - 1)
+  ret match(n)
+    (*0) => None
+    (*1) => "end"
+    (x: Int) => next(x)
+fun down(n: Int) => pick(n - 2)
+
+fun [test("a let picks which function recurses")] check(): None|TestFailure
+  ret assertEqInt(length(pick(8) ?? "nothing"), 3, "pick(8)")
+
+
+namespace CompilerTests::LateBranches::RecursionDeepInBranch
+import System
+import System::Test
+
+class Pair<A, B>(first: A, second: B)
+fun depth(n: Int) => n < 1
+  ? 0
+  : (Pair("x", (1, (k: Int) => depth(k) + 1)).second |> (one, next) => one + next(n - 1)) + (n > 3 ? Pair(depth(n - 2), true).first : 0)
+
+fun [test("the recursion is deep within a branch")] check(): None|TestFailure
+  ret assertEqInt(depth(4), 12, "depth(4)")
+
+
+# The junction can sit anywhere in an expression, not only where a result is given.
+
+namespace CompilerTests::LateBranches::JunctionAnywhere
+
+import System
+import System::Containers
+import System::Test
+
+class Box<T>(value: T)
+fun same<T>(value: T): T
+  ret value
+
+fun operand(n: Int) => 1 + (n < 1 ? 0 : operand(n - 1))
+fun argument(n: Int) => same(n < 1 ? 0 : argument(n - 1) + 1)
+fun receiver(n: Int) => (n < 1 ? Box(0) : Box(receiver(n - 1) + 1)).value
+fun condition(n: Int) => (n < 1 ? true : condition(n - 1)) ? false : true
+fun subject(n: Int) => match(n < 1 ? None : subject(n - 1))
+  (i: Int) => i + 1
+  () => 1
+fun text(n: Int) => $"<{n < 1 ? "" : text(n - 1)}>"
+fun listed(n: Int) => fold(listOf(n < 1 ? 1 : listed(n - 1)), 0, (sum, x) => sum + x)
+fun coalesced(n: Int) => (n < 1 ? None : coalesced(n - 1)) ?? 3
+fun inBranch(n: Int) => n < 1 ? 0 : same(Box(n > 2 ? inBranch(n - 2) : 7).value) + 1
+fun negated(n: Int) => !(n < 1 || negated(n - 1))
+
+fun [test("operand")] operandTest(): None|TestFailure
+  ret assertEqInt(operand(3), 4, "operand")
+fun [test("argument")] argumentTest(): None|TestFailure
+  ret assertEqInt(argument(3), 3, "argument")
+fun [test("receiver")] receiverTest(): None|TestFailure
+  ret assertEqInt(receiver(3), 3, "receiver")
+fun [test("condition")] conditionTest(): None|TestFailure
+  ret assertEqInt(condition(3) ? 1 : 0, 1, "condition")
+fun [test("subject")] subjectTest(): None|TestFailure
+  ret assertEqInt(subject(3), 4, "subject")
+fun [test("text")] textTest(): None|TestFailure
+  ret assertEqInt(length(text(2)), 6, "text")
+fun [test("listed")] listedTest(): None|TestFailure
+  ret assertEqInt(listed(3), 1, "listed")
+fun [test("coalesced")] coalescedTest(): None|TestFailure
+  ret assertEqInt(coalesced(0), 3, "coalesced")
+fun [test("inBranch")] inBranchTest(): None|TestFailure
+  ret assertEqInt(inBranch(3), 9, "inBranch")
+fun [test("negated")] negatedTest(): None|TestFailure
+  ret assertEqInt(negated(3) ? 1 : 0, 1, "negated")

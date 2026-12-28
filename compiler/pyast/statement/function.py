@@ -328,15 +328,28 @@ class FunctionStatement(DataStatement):
         # A declared result must actually be produced: a body that type-checks
         # to no value (no `ret` reaches the function block and no trailing
         # value) would generate `Return(None)` and crash codegen — a bare
-        # tail-call STATEMENT where `ret f(...)` was meant.
+        # tail-call STATEMENT where `ret f(...)` was meant. A value whose type
+        # is not known is another error, reported where the cause is.
+        from pyast.match import MatchExpression
+        def has_no_value(expression: e.Expression) -> bool:
+            match expression:
+                case e.NothingExpression():
+                    return True
+                case e.BlockExpression():
+                    return has_no_value(expression.value)
+                case e.TernaryExpression():
+                    return has_no_value(expression.trueResult) or has_no_value(expression.falseResult)
+                case MatchExpression():
+                    return any(has_no_value(arm.body) for arm in expression.arms)
+            return False
+
         missing_ret_err: list[Error] = []
         declared_ret = self.return_type is not None and not self.return_inferred
         if self.body is not None and not declared_ret and (
                 self.return_type is None or self.body.get_type(body_resolver) is None):
             missing_ret_err.append(Error(self.line_ref,
                 f"Return type of '{g.bare_name(self.name)}' could not be inferred — declare it"))
-        elif (self.body is not None and declared_ret
-                and self.body.get_type(body_resolver) is None):
+        elif self.body is not None and declared_ret and has_no_value(self.body):
             missing_ret_err.append(Error(self.line_ref,
                 f"function '{g.bare_name(self.name)}' declares a result but its body never returns a value — missing `ret`?"))
 

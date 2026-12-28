@@ -705,7 +705,7 @@ class MatchExpression(e.Expression):
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
         # Every arm is a branch: the same rule as a ternary.
-        return t.branch_type([arm.get_body_type(resolver) for arm in self.arms], resolver)
+        return t.junction_type(self, self.arms, lambda arm, scope: arm.get_body_type(scope), resolver)
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[e.Expression, list[s.Statement], h.Hints]:
         def arm_hints(resolver: g.Resolver, subject: e.Expression, arms: list[MatchArm]) -> h.Hints:
@@ -763,7 +763,7 @@ class MatchExpression(e.Expression):
             return errors  # the subject's type unknown — its own errors are all there is
         for arm in self.arms:
             errors += arm.check(resolver, expected_type)
-        if value_type.is_concrete():
+        if t.is_settled(value_type, resolver):
             errors += match_coverage.coverage_warnings(self, value_type, resolver)
         return errors
 

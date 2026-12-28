@@ -618,8 +618,34 @@ def _shared_interfaces(specs: "list[ClassSpec]", resolver: "g.Resolver") -> "lis
     return [by_name[name] for name in sorted(common or ())]
 
 
+def junction_type[TBranch](junction: "e.Expression", branches: "list[TBranch]",
+                           branch_read: "Callable[[TBranch, g.Resolver], TypeSpec | None]",
+                           resolver: "g.Resolver") -> "TypeSpec | None":
+    """The type of a junction — a match, a ternary, a `??` — from its
+    `branches`, each read by `branch_read` in the scope it is given. That scope records the
+    junction and the branch taken, for reading a branch can lead back here. The
+    read has then recursed: the branch that led back says nothing the others do
+    not. From there on the answer only helps to type that branch, for the first
+    visit reads every branch itself, so whatever has no type is left out, and a
+    junction met yet again adds nothing."""
+    reading = resolver.reading()
+    if reading is None:
+        return branch_type([branch_read(branch, resolver) for branch in branches], resolver)
+    taken = reading.branches_taken(junction)
+    if taken and reading.recursed:
+        return None
+    recursed = reading.recursed or bool(taken)
+    types = [branch_read(branch, g.ResolverReading(
+                 resolver, g.Reading(reading.junctions + ((junction, index),), recursed)))
+             for index, branch in enumerate(branches) if index not in taken]
+    return branch_type([x for x in types if x is not None] if recursed else types, resolver)
+
+
 def branch_type(types: "list[TypeSpec | None]", resolver: "g.Resolver") -> "TypeSpec | None":
     """A ternary's or match's type: its branches converged, else their union.
+    None until every branch has a type: what the typed ones say is a guess, and
+    a generic that took it would keep it. A branch that recursed is not among
+    them (`junction_type`).
 
     An arm whose type holds a placeholder that is NOT in scope — a generic
     call that bound nothing, `List()` — has only a SHAPE: `List<T>` names
@@ -633,7 +659,7 @@ def branch_type(types: "list[TypeSpec | None]", resolver: "g.Resolver") -> "Type
     `List<Spec> | None` is as good a sibling as a bare one. Inside the generic
     itself the placeholder IS a type, and nothing is filled."""
     known = [x for x in types if x is not None]
-    if not known:
+    if not known or len(known) < len(types):
         return None
 
     def fill(arm: "TypeSpec") -> "TypeSpec":
@@ -843,7 +869,7 @@ def named_at_call_site(declared: "TypeSpec | None", argument: "TypeSpec | None")
 
 
 def bind_from_constraint_match(constraint: "ClassSpec", iface: "ClassSpec",
-                               target_names: set[str]) -> dict[str, "TypeSpec"] | None:
+                               target_names: set[str], resolver: g.Resolver) -> dict[str, "TypeSpec"] | None:
     """Positionally match an already-substituted `where` constraint against a
     concrete instance interface, to bind type parameters that argument inference
     (or interface unification) left undetermined.
@@ -869,9 +895,9 @@ def bind_from_constraint_match(constraint: "ClassSpec", iface: "ClassSpec",
             # it would copy the raw name into the caller's type arguments —
             # possibly into a scope that cannot resolve it. Reject the match
             # and let the fixpoint retry once the instance's interface has
-            # compiled. (A placeholder is fine — is_concrete rejects names
-            # only — so an enclosing generic's param still threads through.)
-            if not i_arg.is_concrete():
+            # compiled. (A placeholder in scope is fine, so an enclosing
+            # generic's param still threads through.)
+            if not is_settled(i_arg, resolver):
                 return None
             binding[c_arg.name] = i_arg
         elif c_arg.as_unique_id_str() is not None and c_arg.as_unique_id_str() == i_arg.as_unique_id_str():
@@ -922,7 +948,7 @@ def solve_trait_constraint(constraint: "ClassSpec", target_names: set[str],
             continue  # the instance's params are not all fixed by the constraint
         grounded = substitute_placeholders(inst.interface, mapping, resolver) if mapping else inst.interface
         if isinstance(grounded, ClassSpec):
-            binding = bind_from_constraint_match(constraint, grounded, target_names)
+            binding = bind_from_constraint_match(constraint, grounded, target_names, resolver)
             if binding:
                 return binding
     return None

@@ -125,15 +125,23 @@ fun checkFun(function: FunctionStatement, outer: Resolver): Set<Diagnostic>
 # A declared result must actually be produced: a body that type-checks to no
 # value (no `ret` reaches the function block and no trailing value) would
 # generate `Return(None)` and crash codegen: a bare tail-call STATEMENT where
-# `ret f(...)` was meant.
+# `ret f(...)` was meant. A value whose type is not known is another error,
+# reported where the cause is.
 fun _missingResultErrors(function: FunctionStatement, bodyScope: Resolver): Set<Diagnostic>
+  fun hasNoValue(expression: Expression): Bool
+    ret match(expression)
+      (:NothingExpression) => true
+      (block: BlockExpression) => hasNoValue(block.value)
+      (ternary: TernaryExpression) => hasNoValue(ternary.trueResult) || hasNoValue(ternary.falseResult)
+      (matched: MatchExpression) => any(matched.arms, (arm) => hasNoValue(arm.body))
+      () => false
+
   fun missing(body: Expression): Set<Diagnostic>
-    let produced = exprType(body, bodyScope) is TypeSpec
     if _hasDeclaredResult(function)
-      ret produced ? noErrs()
+      ret !hasNoValue(body) ? noErrs()
           : oneErr(function.lineRef,
               $"function '{bareOfUnique(function.name)}' declares a result but its body never returns a value — missing `ret`?")
-    ret function.returnType is TypeSpec && produced ? noErrs()
+    ret function.returnType is TypeSpec && exprType(body, bodyScope) is TypeSpec ? noErrs()
         : oneErr(function.lineRef,
             $"Return type of '{bareOfUnique(function.name)}' could not be inferred — declare it")
 

@@ -96,12 +96,11 @@ class CoalesceExpression(Expression):
         """The narrowed subject and the fallback as the arms of a branch — the
         rule the match it becomes gives, so the type does not shift when the
         node dissolves."""
-        st = self.subject.get_type(resolver)
-        ft = self.fallback.get_type(resolver)
-        narrowed = without_none(st) if st is not None else None
-        if narrowed is None:
-            return ft if st is None else None
-        return t.branch_type([narrowed, ft], resolver)
+        def read(branch: tuple[Expression, bool], scope: g.Resolver) -> t.TypeSpec | None:
+            value, is_subject = branch
+            found = value.get_type(scope)
+            return without_none(found) if is_subject and found is not None else found
+        return t.junction_type(self, [(self.subject, True), (self.fallback, False)], read, resolver)
 
     def compile(self, resolver: g.Resolver,
                 expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
@@ -206,7 +205,7 @@ class CoalesceExpression(Expression):
         # A surviving node at check time means the subject never became an
         # option: `??` on a type with nothing to eliminate is a mistake worth
         # naming, not a silent identity.
-        if st is not None and st.is_concrete() and without_none(st) is None:
+        if t.is_settled(st, resolver) and without_none(st) is None:
             errors = errors + [Error(self.line_ref,
                 "`??` needs a `T|None` left operand; this one cannot be None")]
         return errors

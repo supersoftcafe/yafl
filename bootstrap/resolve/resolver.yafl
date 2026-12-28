@@ -23,6 +23,7 @@ import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Frontend::MatchCoverage
 import Bootstrap::Lower::Ast::ComplexEnums
 import Bootstrap::Lower::Ast::DeriveEq
+import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
@@ -418,6 +419,8 @@ enum Resolver
   # the base's followed by this layer's own — the order one root over the
   # combined statements gives, since the libraries come first. None: a
   # single-layer root, answering exactly as it always did.
+  # rrInferred: the types this pass has read for the declarations with none
+  # stored (GetType::inferredResults), each read once.
   # rrDerivesEq: the per-pass derived-equality analysis (Python
   # ResolverRoot.derives_equality's lazy set) — which top-level enums bring a
   # derived BasicEquality instance on this pass. Like rrComplex, a closure over
@@ -425,7 +428,8 @@ enum Resolver
   enum RRoot(rrComplex: (:String): Bool, rrDerivesEq: (:String): Bool, rrStmts: Statements,
       rrDiscriminators: Dict<String, Int>|None = None, rrOptLevel: Int = 0,
       rrEnumFields: Dict<String, List<EnumFieldSpec>>|None = None, rrBoxedLeaves: Set<String>|None = None,
-      rrMerged: Dict<String, MergedOut>|None = None, rrBase: RRoot|None = None)
+      rrMerged: Dict<String, MergedOut>|None = None, rrBase: RRoot|None = None,
+      rrInferred: Dict<String, Inferred>|None = None)
 
   # A layer over a parent resolver (Python DelegatingResolver): what a layer
   # does not answer itself, its parent does.
@@ -462,6 +466,44 @@ enum Resolver
     # loop frame leaves get_block_frame to fall through to the parent, and vice
     # versa) so this file need not carry two near-identical cases.
     enum RGen(rgFrame: GenFrame)
+    # The parent's scope, seen by a read of types nothing has stored yet.
+    enum RReading(rrReading: Reading)
+
+# A type read for a declaration with none stored, or None when there is none.
+class [final] Inferred(type: TypeSpec|None)
+
+# A junction (a match, a ternary or a `??`) a read is in, and the branch taken.
+class [final] JunctionTaken(junction: Expression, branch: Int)
+
+# How a read of types nothing has stored yet got to where it is. `junctions`:
+# those it is in. `recursed`: whether it has come back to one of them. `names`:
+# those it has followed since the last.
+class [final] Reading(junctions: List<JunctionTaken>, recursed: Bool, names: List<String>)
+
+# The branches of `junction` taken to get here. The position does not say which
+# junction it is: `a ?? b ?? c` and made-up code (a derived `==`) nest several at
+# one. The whole expression does, as none is equal to a part of itself.
+fun branchesTaken(reading: Reading, junction: Expression): Set<Int>
+  ret fold(reading.junctions, Set<Int>(),
+      (taken, entered) => eqExpression(entered.junction, junction) ? add(taken, entered.branch) : taken)
+
+# The read under way of types nothing has stored yet, or None outside any.
+fun [tail] readingOf(resolver: Resolver): Reading|None
+  ret match(resolver)
+    (:RRoot) => None
+    (scope: RReading) => scope.rrReading
+    (layer: RLayer) => readingOf(layer.rlParent)
+
+# The program, beneath every scope entered since.
+fun [tail] rootOf(resolver: Resolver): RRoot
+  ret match(resolver)
+    (root: RRoot) => root
+    (layer: RLayer) => rootOf(layer.rlParent)
+
+fun inferredResult(resolver: Resolver, name: String): Inferred|None
+  ret match(rootOf(resolver).rrInferred)
+    (results: Dict<String, Inferred>) => get(results, name)
+    () => None
 
 fun findData(resolver: Resolver, query: String): Findings
   # The class's own members and `this` shadow the enclosing scope, and so does a
@@ -526,8 +568,8 @@ fun _rootResolver(own: Statements, base: RRoot|None): RRoot
   let program = _allStatements(plain)
   let breakers = computeBreakers(program)
   let derivable = derivableEnums(program, plain)
-  ret RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
-      fold(indexed.stOrdered, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(plain), base)
+  ret inferredResults(RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
+      fold(indexed.stOrdered, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(plain), base))
 
 fun findType(resolver: Resolver, query: String): Findings
   ret match(resolver)

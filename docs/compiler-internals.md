@@ -258,7 +258,17 @@ separate constraint solver):
 A call compiles its argument, then its callee against the argument shape; a
 callee that pins in that pass hands its parameter types straight back to any
 argument still open. Ternary and match share one branch rule
-(`t.branch_type`): the branches' common type or parent, else their union.
+(`t.branch_type`): the branches' common type or parent, else their union, and
+no type at all until every branch has one.
+
+A *junction* is an expression with branches: a match, a ternary, a `??`,
+wherever it stands. Reading a branch's type can lead back to the same junction,
+since a name with no stored type is read through to its value. Each junction
+entered is therefore recorded on the resolver stack with the branch taken
+(`t.junction_type`). On meeting it again the read has recursed: the branch that
+led back adds nothing, so the others give the type. That answer only helps to
+type the branch: the first visit reads every branch itself, and has no type
+until each of them has one.
 
 `where`-clause constraints are discharged at the call site by matching against
 the `[trait]` instances in scope (`solve_trait_constraint`, single-step —

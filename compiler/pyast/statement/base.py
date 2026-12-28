@@ -159,6 +159,15 @@ class NamedStatement(Statement):
         """`resolver` plus this declaration's type params and its `where`."""
         return g.ResolverType(resolver, self._find_generic_types, self.trait_params)
 
+    def global_scope(self, root: g.Resolver) -> g.Resolver:
+        """The scope this top-level statement is declared in: its imports and
+        its own namespace, over the program."""
+        import_scopes = set(x.path for x in self.imports.imports) if self.imports else set()
+        own_ns = self.name.rpartition('::')[0]  # e.g. "Main" from "Main::main@JnNy0L"
+        if own_ns:
+            import_scopes.add(own_ns)
+        return g.AddScopeResolution(root, import_scopes, own_ns)
+
     def _initialiser_resolver(self, resolver: g.Resolver,
                               local_lets: Sequence[DataStatement] = ()) -> g.Resolver:
         """Resolver for a body or initialiser: this statement's generic type

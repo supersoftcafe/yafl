@@ -121,15 +121,26 @@ class CallExpression(Expression):
             function=self.function.search_and_replace(resolver, replace),
             parameter=self.parameter.search_and_replace(resolver, replace))
 
-    def __callee_type(self, resolver: g.Resolver, function: Expression, parameter: Expression) -> t.TypeSpec | None:
+    def __callee_type(self, resolver: g.Resolver, function: Expression,
+                      arguments: t.TypeSpec | None) -> t.TypeSpec | None:
         """The callee's type as THIS call sees it: tuples its signature leaves
-        unnamed carry the field names the arguments supply."""
-        return t.named_at_call_site(function.get_type(resolver), parameter.get_type(resolver))
+        unnamed carry the field names its `arguments` supply."""
+        return t.named_at_call_site(function.get_type(resolver), arguments)
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
-        func_type = self.__callee_type(resolver, self.function, self.parameter)
+        # Read once: calls nest in arguments, so twice would be exponential.
+        arguments = self.parameter.get_type(resolver)
+        func_type = self.__callee_type(resolver, self.function, arguments)
         if not isinstance(func_type, t.CallableSpec):
-            return None
+            # Not chosen yet. The arguments may be typed here all the same, when
+            # they lead back to a junction this read came through, and then the
+            # choice compile would make is known.
+            if resolver.reading() is None or not t.is_settled(arguments, resolver):
+                return None
+            chosen, _globals, _hints = self.function.compile(resolver, t.CallableSpec(self.line_ref, arguments, None))
+            func_type = self.__callee_type(resolver, chosen, arguments)
+            if not isinstance(func_type, t.CallableSpec):
+                return None
         # A generic callee whose result IS one of its own placeholders — bare,
         # or a member of the result union (`head`'s `T|None`) — has no result
         # type until its arguments are typed and bind it: reported now, that
@@ -137,14 +148,12 @@ class CallExpression(Expression):
         # answer can fill. A placeholder INSIDE a named type (`put`'s
         # `Dict<K,V>`) is a shape, and inference fills it from siblings.
         result = func_type.result
-        if _has_hole_member(result, resolver):
-            ptype = self.parameter.get_type(resolver)
-            if ptype is None or not ptype.is_concrete():
-                return None
+        if _has_hole_member(result, resolver) and not t.is_settled(arguments, resolver):
+            return None
         return result
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
-        func_type = self.__callee_type(resolver, self.function, self.parameter)
+        func_type = self.__callee_type(resolver, self.function, self.parameter.get_type(resolver))
 
         # Compile the ARGUMENT before inferring the function's generic type
         # params. The argument may itself be a generic call (e.g. `c(wrap(x))`);
@@ -161,8 +170,8 @@ class CallExpression(Expression):
         function, fglb, fhints = self.function.compile(resolver, t.CallableSpec(self.line_ref, prtr_type, expected_type))
 
         # The callee pinned just now: give the open arguments its parameter types.
-        pinned = _parameters_of(self.__callee_type(resolver, function, parameter))
-        if _parameters_of(func_type) is None and pinned is not None and not prtr_type.is_concrete():
+        pinned = _parameters_of(self.__callee_type(resolver, function, prtr_type))
+        if _parameters_of(func_type) is None and pinned is not None and not t.is_settled(prtr_type, resolver):
             parameter, retry_glb, phints = parameter.compile(resolver, pinned)
             pglb = pglb + retry_glb
 

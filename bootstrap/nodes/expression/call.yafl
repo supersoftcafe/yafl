@@ -24,7 +24,7 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
 fun compileCall(c: CallExpression, resolver: Resolver, expected: None|TypeSpec): ExprOut
-  let before = _paramShapeOf(_calleeType(c.function, c.parameter, resolver))
+  let before = _paramShapeOf(_calleeType(c.function, exprType(c.parameter, resolver), resolver))
   let arg = compileExpr(c.parameter, resolver, before)
 
   fun shaped(tp: TupleSpec): ExprOut
@@ -33,8 +33,9 @@ fun compileCall(c: CallExpression, resolver: Resolver, expected: None|TypeSpec):
     fun again(first: ExprOut, second: ExprOut): ExprOut
       ret with second(globals = concat(first.globals, second.globals))
     fun retried(): ExprOut
-      ret match(_paramShapeOf(_calleeType(callee.expression, arg.expression, resolver)))
-        (pinned: TypeSpec) if before is None && !isConcrete(tp) => again(arg, compileExpr(arg.expression, resolver, pinned))
+      ret match(_paramShapeOf(_calleeType(callee.expression, tp, resolver)))
+        (pinned: TypeSpec) if before is None && !isSettled(tp, resolver) => again(arg,
+            compileExpr(arg.expression, resolver, pinned))
         (pinned) => arg
     let args = retried()
     ret ExprOut(converted(with c(function = callee.expression, parameter = args.expression), expected, resolver),
@@ -50,17 +51,30 @@ fun _paramShapeOf(ft: TypeSpec|None): None|TypeSpec
     () => None
 
 # The callee's type as THIS call sees it: tuples its signature leaves unnamed
-# carry the field names the arguments supply (call.py __callee_type).
-# `function` and `parameter` are the call's parts as they now stand — compile
+# carry the field names its `arguments` supply (call.py __callee_type).
+# `function` and `arguments` are the call's parts as they now stand — compile
 # asks about the ones it has just compiled.
-fun _calleeType(function: Expression, parameter: Expression, resolver: Resolver): TypeSpec|None
-  ret namedAtCallSite(exprType(function, resolver), exprType(parameter, resolver))
+fun _calleeType(function: Expression, arguments: TypeSpec|None, resolver: Resolver): TypeSpec|None
+  ret namedAtCallSite(exprType(function, resolver), arguments)
 
 # A call's type is its callee's RESULT — and nothing else. A callee that has
 # not resolved to a callable yet simply has no result yet.
 fun typeOfCall(c: CallExpression, resolver: Resolver): None|TypeSpec
-  ret match(_calleeType(c.function, c.parameter, resolver))
-    (cl: CallableSpec) => callResultType(c, cl.result, resolver)
+  # Read once: calls nest in arguments, so twice would be exponential.
+  let arguments = exprType(c.parameter, resolver)
+
+  # The callee is not chosen yet. The arguments may be typed here all the same,
+  # when they lead back to a junction this read came through, and then the
+  # choice compile would make is known.
+  fun chosen(typed: TypeSpec): None|TypeSpec
+    let callee = compileExpr(c.function, resolver, CallableSpec(c.lineRef, typed, None))
+    ret match(_calleeType(callee.expression, typed, resolver))
+      (cl: CallableSpec) => callResultType(cl.result, typed, resolver)
+      () => None
+
+  ret match(_calleeType(c.function, arguments, resolver), arguments, readingOf(resolver))
+    (cl: CallableSpec, _, _) => callResultType(cl.result, arguments, resolver)
+    (_, typed: TypeSpec, :Reading) if isSettled(typed, resolver) => chosen(typed)
     () => None
 
 fun checkCall(c: CallExpression, resolver: Resolver): Set<Diagnostic>

@@ -48,6 +48,12 @@ class BindingStatement(DataStatement):
     # identity: excluded from equality/hash.
     type_inferred: bool = field(default=False, compare=False, kw_only=True)
 
+    def global_scope(self, root: g.Resolver) -> g.Resolver:
+        # A global let's initialiser resolves like a function body: it needs the
+        # trait/interface methods (operators) in scope. A function adds them
+        # itself, when it compiles its body.
+        return self._initialiser_resolver(super().global_scope(root))
+
     def slot_type(self) -> t.TypeSpec|None:
         """The type of the slot the binding fills: what its RHS converges
         toward and boxes itself against, and what codegen sizes."""
