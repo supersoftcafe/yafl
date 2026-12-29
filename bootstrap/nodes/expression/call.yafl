@@ -16,6 +16,7 @@ import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Lower::Ast::TailLoop
+import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -196,23 +197,56 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
   # An operator-named call with its operator's arity is the operator; a chain of
   # calls is a pipeline.
   fun shape(): Shape|None
+    fun ofTwo(operator: String, left: Expression, right: Expression): Shape|None
+      if operator == "[]"
+        ret ShIndex(left, right)
+
+      if operator == "&~"
+        ret ShBinary("&", left,
+            CallExpression(right.position(), NamedExpression(right.position(), "`~`", List()),
+                oneEntryTuple(right, right.position()), None), precedenceBitAnd)
+
+      let level = _binaryPrecedence(operator)
+      ret level < 0 ? None : ShBinary(operator, left, right, level)
+
+    fun operation(operator: String): Shape|None
+      let arguments = _positionalArguments(parameter)
+
+      ret match(head(arguments), head(dropOne(arguments)))
+        (only: Expression, :None) => _isUnaryOperator(operator) ? ShUnary(operator, only) : None
+        (left: Expression, right: Expression) if exactly(arguments, 2) => ofTwo(operator, left, right)
+        () => None
+
     let operator = match(function.asName())
-      (name: NamedExpression) if isEmpty(name.typeParameters) => operatorShape(name.name,
-          positionalArguments(parameter))
+      (name: NamedExpression) if isEmpty(name.typeParameters) => operation(_operatorOf(name.name))
       () => None
 
     ret operator ?? chainShape(this)
 
-  # `value ?> stage` is a stage of a pipeline, and so are calls nested deep
-  # enough.
+  # `value ?> stage` is a stage of a pipeline, and so is each of three or more
+  # single-argument plain calls, one in the argument of another.
   fun chain(): Chain|None
-    let arguments = positionalArguments(parameter)
+    fun depth(expression: Expression): Int
+      ret match(_singleArgumentCall(expression))
+        (call: (function: Expression, argument: Expression)) => 1 + depth(call.argument)
+        () => 0
+
+    # From the innermost argument out.
+    fun chained(expression: Expression): Chain
+      ret match(_singleArgumentCall(expression))
+        (call: (function: Expression, argument: Expression)) => withStage(chained(call.argument), "|>", call.function)
+        () => Chain(expression, List())
+
+    let arguments = _positionalArguments(parameter)
 
     let isBind = match(function.asName())
       (name: NamedExpression) => name.name == "`?>`" && exactly(arguments, 2)
       () => false
 
-    ret isBind ? withStage(chainOf(forceNth(arguments, 0)), "?>", forceNth(arguments, 1)) : nestedCalls(this)
+    if isBind
+      ret withStage(chainOf(forceNth(arguments, 0)), "?>", forceNth(arguments, 1))
+
+    ret depth(this) >= 3 ? chained(this) : None
 
   # A method call `receiver.method(arguments)` passes the receiver as `this`:
   # counting the method-access dot would read it as a borrow, so the receiver
@@ -316,3 +350,55 @@ fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, res
   if isEmpty(cands)
     ret Diagnostic(c.lineRef, $"no function named {_backTicked(bareOfUnique(nm.name))} is in scope")
   ret _noOverloadError(c.lineRef, nm.name, CallableSpec(c.lineRef, ptype, None), map(cands, candidateSignature))
+
+# The positional entries of an argument tuple, or nothing when any entry is
+# named or spread (those print as a call).
+fun _positionalArguments(parameter: Expression): List<Expression>
+  ret match(parameter.asTuple())
+    (tuple: TupleExpression) if all(tuple.expressions, (entry) => entry.name == "" && !entry.spread) =>
+        map(tuple.expressions, (entry) => entry.value)
+    () => List()
+
+# `f(argument)`, when f is a plain function (not an operator) and the argument is
+# one positional value that is not itself a tuple — a piped tuple spreads into
+# the arguments, so `(a, b) |> h` is not `h((a, b))`.
+fun _singleArgumentCall(expression: Expression): (function: Expression, argument: Expression)|None
+  fun plain(function: Expression): Bool
+    ret match(function.asName())
+      (name: NamedExpression) => _operatorOf(name.name) == ""
+      () => function.asDot() is DotExpression
+
+  fun single(call: CallExpression): (function: Expression, argument: Expression)|None
+    let arguments = _positionalArguments(call.parameter)
+    ret match(head(arguments))
+      (only: Expression) if plain(call.function) && isEmpty(dropOne(arguments)) && only.asTuple() is None =>
+          (function = call.function, argument = only)
+      () => None
+
+  ret expression.asCall() ?> (call: CallExpression) => single(call)
+
+# A backticked operator name's operator, or "".
+fun _operatorOf(name: String): String
+  if length(name) < 3 || !startsWith(name, "`") || !endsWith(name, "`")
+    ret ""
+  let operator = slice(name, 1, length(name) - 1)
+  ret _binaryPrecedence(operator) >= 0
+      || _isUnaryOperator(operator)
+      || operator == "[]"
+      || operator == "&~"
+      || operator == "?>" ? operator : ""
+
+fun _isUnaryOperator(operator: String): Bool
+  ret operator == "-" || operator == "!" || operator == "~"
+
+# How tightly a binary operator binds, or -1 when it is not one.
+fun _binaryPrecedence(operator: String): Int
+  ret match(operator)
+    (*"*" | "/" | "%") => precedenceMultiply
+    (*"+" | "-") => precedenceAdd
+    (*"<<" | ">>") => precedenceShift
+    (*"&") => precedenceBitAnd
+    (*"^") => precedenceBitXor
+    (*"|") => precedenceBitOr
+    (*"<" | "==" | ">" | "!=" | "<=" | ">=") => precedenceCompare
+    () => -1

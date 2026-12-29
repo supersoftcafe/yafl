@@ -33,7 +33,6 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Format::Comments
 import Bootstrap::Format::Layout
 import Bootstrap::Nodes::Expression
-import Bootstrap::Parse::Builders
 import Bootstrap::Parse::Parser
 
 
@@ -441,58 +440,6 @@ class [final] Stage(stOp: String, stFn: Expression)
 fun shapeOf(x: Expression): Shape
   ret x.shape() ?? ShOther(x)
 
-# An operator-named call with its operator's arity, as the operator.
-fun operatorShape(name: String, arguments: List<Expression>): Shape|None
-  let op = _operatorOf(name)
-  if op == ""
-    ret None
-  let first: Expression = head(arguments) ?? NothingExpression(syntheticLine("", 0, 0))
-  if itemCount(arguments) == 1
-    ret _isUnaryOp(op) ? ShUnary(op, first) : None
-  ret itemCount(arguments) == 2 ? _twoArgShape(op, first, head(dropOne(arguments)) ?? first) : None
-
-fun _twoArgShape(op: String, a: Expression, b: Expression): Shape|None
-  if op == "[]"
-    ret ShIndex(a, b)
-  if op == "&~"
-    ret ShBinary("&", a,
-        CallExpression(b.position(), NamedExpression(b.position(), "`~`", List()), oneEntryTuple(b, b.position()),
-            None), precedenceBitAnd)
-
-  if op == "?>"
-    ret None
-  let p = _binaryPrec(op)
-  ret p < 0 ? None : ShBinary(op, a, b, p)
-
-# A backticked operator name's operator, or "".
-fun _operatorOf(name: String): String
-  if length(name) < 3 || !startsWith(name, "`") || !endsWith(name, "`")
-    ret ""
-  let op = slice(name, 1, length(name) - 1)
-  ret _binaryPrec(op) >= 0 || _isUnaryOp(op) || op == "[]" || op == "&~" || op == "?>" ? op : ""
-
-fun _isUnaryOp(op: String): Bool
-  ret op == "-" || op == "!" || op == "~"
-
-fun _binaryPrec(op: String): Int
-  ret match(op)
-    (*"*" | "/" | "%") => precedenceMultiply
-    (*"+" | "-") => precedenceAdd
-    (*"<<" | ">>") => precedenceShift
-    (*"&") => precedenceBitAnd
-    (*"^") => precedenceBitXor
-    (*"|") => precedenceBitOr
-    (*"<" | "==" | ">" | "!=" | "<=" | ">=") => precedenceCompare
-    () => -1
-
-# The positional entries of an argument tuple, or nothing when any entry is
-# named or spread (those print as a call).
-fun positionalArguments(x: Expression): List<Expression>
-  ret match(x.asTuple())
-    (t2: TupleExpression) if all(t2.expressions, (e) => e.name == "" && !e.spread) => map(t2.expressions,
-        (e) => e.value)
-    () => List()
-
 
 # ── pipelines ────────────────────────────────────────────────────────────────
 # A written pipeline prints as one; so does a chain of three or more nested
@@ -510,39 +457,6 @@ fun chainOf(x: Expression): Chain
 
 fun withStage(chain: Chain, operator: String, applied: Expression): Chain
   ret with chain(stages = append(chain.stages, Stage(operator, applied)))
-
-# `f(arg)`, when f is a plain function (not an operator) and arg is one
-# positional value that is not itself a tuple — a piped tuple spreads into
-# the arguments, so `(a, b) |> h` is not `h((a, b))`.
-fun _singleArgCall(x: Expression): (fn: Expression, arg: Expression)|None
-  fun plain(function: Expression): Bool
-    ret match(function.asName())
-      (name: NamedExpression) => _operatorOf(name.name) == ""
-      () => function.asDot() is DotExpression
-
-  fun single(call: CallExpression): (fn: Expression, arg: Expression)|None
-    let arguments = positionalArguments(call.parameter)
-    ret match(head(arguments))
-      (only: Expression) if plain(call.function) && isEmpty(dropOne(arguments)) && only.asTuple() is None =>
-          (fn = call.function, arg = only)
-      () => None
-
-  ret x.asCall() ?> (call: CallExpression) => single(call)
-
-# Three or more single-argument plain calls, one in the argument of another, as a
-# chain from the innermost argument out.
-fun nestedCalls(x: Expression): Chain|None
-  fun depth(from: Expression): Int
-    ret match(_singleArgCall(from))
-      (c: (fn: Expression, arg: Expression)) => 1 + depth(c.arg)
-      () => 0
-
-  fun chained(from: Expression): Chain
-    ret match(_singleArgCall(from))
-      (c: (fn: Expression, arg: Expression)) => withStage(chained(c.arg), "|>", c.fn)
-      () => Chain(from, List())
-
-  ret depth(x) >= 3 ? chained(x) : None
 
 # Once a chain wraps, every stage is on its own line, four in.
 fun _chainDoc(h: Expression, stages: List<Stage>): Doc
