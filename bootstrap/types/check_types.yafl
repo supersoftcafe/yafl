@@ -11,7 +11,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::Checks
-import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Inference
 import Bootstrap::Resolve::Resolver
@@ -111,10 +111,8 @@ fun defaultValueErrors(default: Expression|None, resolver: Resolver, lineRef: Li
       () => List()
 
   fun constReference(expression: Expression): Bool
-    ret match(expression)
-      (name: NamedExpression) => match(soleItem(findData(resolver, name.name)))
-        (found: Found) => hasAttr(attributes(found.statement), "const")
-        () => false
+    ret match(expression.asName() ?> (name: NamedExpression) => soleItem(findData(resolver, name.name)))
+      (found: Found) => hasAttr(attributes(found.statement), "const")
       () => false
 
   ret match(default)
@@ -122,15 +120,21 @@ fun defaultValueErrors(default: Expression|None, resolver: Resolver, lineRef: Li
         : oneErr(lineRef, $"a {what} default must be a literal or a [const] value")
     () => noErrs()
 
+interface Defaulted
+  # Whether it is a literal, or a tuple of them.
+  fun isLiteral(): Bool
+    ret false
+
+  # The value it converts, when it is a conversion.
+  fun convertedFrom(): Expression|None
+    ret None
+
 fun isLiteralValue(x: Expression): Bool
-  ret match(_stripConversions(x))
-    (:IntegerExpression|FloatExpression|StringExpression|BoolExpression|NothingExpression) => true
-    (tuple: TupleExpression) => all(tuple.expressions, (entry) => !entry.spread && isLiteralValue(entry.value))
-    () => false
+  ret _stripConversions(x).isLiteral()
 
 fun [tail] _stripConversions(x: Expression): Expression
-  ret match(x)
-    (converted: ConvertExpression) => _stripConversions(converted.inner)
+  ret match(x.convertedFrom())
+    (inner: Expression) => _stripConversions(inner)
     () => x
 
 

@@ -16,8 +16,6 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Expression::Access
-import Bootstrap::Nodes::Expression::Call
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
@@ -62,7 +60,7 @@ fun checkDot(dot: DotExpression, resolver: Resolver, expected: TypeSpec|None): S
       (:NfAmbiguous) => oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}")
       (:NfMiss) => oneErr(dot.lineRef, $"Could not find field {dot.member}")
 
-  ret match(exprType(dot.base, resolver))
+  ret match(dot.base.getType(resolver))
     (tuple: TupleSpec) =>
         dotTupleEntry(dot, tuple.entries) is Int ? noErrs() : oneErr(dot.lineRef, $"Could not find field {dot.member}")
     (cls: ClassSpec) => classMember(cls)
@@ -159,7 +157,7 @@ let referencedNamesWalk: Walk<List<String>> = Walk<List<String>>((names, _resolv
     unchangedSpec<List<String>>)
 
 fun _withReference(names: List<String>, x: Expression): List<String>
-  ret match(x)
+  ret match(x.asName())
     (name: NamedExpression) => prepend(name.name, names)
     () => names
 
@@ -174,7 +172,7 @@ fun nameReferences(x: Expression, names: Set<String>): List<NamedExpression>
 fun _referencesWalk(names: Set<String>): Walk<List<NamedExpression>>
   fun found(state: List<NamedExpression>, _resolver: Resolver,
       expression: Expression): (state: List<NamedExpression>, replacement: Expression|None)
-    ret match(expression)
+    ret match(expression.asName())
       (name: NamedExpression) if contains(names, name.name) => (state = prepend(name, state), replacement = None)
       () => (state = state, replacement = None)
   ret Walk<List<NamedExpression>>(found, unchangedStatement<List<NamedExpression>>,
@@ -199,15 +197,6 @@ fun namesAlwaysRead(statement: Statement): Set<String>
 # `conditional` every part that runs only on some paths. Every other node is
 # kept, so its references count.
 fun _withoutParts(statement: Statement, conditional: Bool): Statement
-  fun expression(x: Expression): Expression|None
-    ret match(x)
-      (closure: LambdaExpression) => NothingExpression(closure.lineRef)
-      (choice: TernaryExpression) if conditional => with choice(trueResult = NothingExpression(choice.lineRef),
-          falseResult = NothingExpression(choice.lineRef))
-      (coalesce: CoalesceExpression) if conditional => with coalesce(fallback = NothingExpression(coalesce.lineRef))
-      (matched: MatchExpression) if conditional => with matched(arms = List<MatchArm>())
-      () => None
-
   fun branches(st: Statement): Statement|None
     ret match(st)
       (nested: FunctionStatement) => with nested(body = NothingExpression(nested.lineRef))
@@ -215,4 +204,10 @@ fun _withoutParts(statement: Statement, conditional: Bool): Statement
           falseBlock = List<Statement>())
       () => None
 
-  ret rewriteStatement(statement, Rewrite(expression, keepSpec, branches))
+  ret rewriteStatement(statement, Rewrite((expression) => expression.withoutParts(conditional), keepSpec, branches))
+
+interface Evaluated
+  # With what evaluating it does not run emptied, a lambda's body, and with
+  # `conditional` what runs only on some paths; None when it has none.
+  fun withoutParts(_conditional: Bool): Expression|None
+    ret None

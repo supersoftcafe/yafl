@@ -14,6 +14,7 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Ir::Ir
+import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -59,10 +60,9 @@ fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
       |> (inFiles) => fold(inFiles, Dict<String, TypeSpec>(), putAllIfAbsent)
 
   fun reference(expression: Expression): Expression|None
-    ret match(expression)
-      (name: NamedExpression) => match(get(lazies, name.name))
-        (declared: TypeSpec) => LazyExpression(name.lineRef, name.name, declared, None, false)
-        () => None
+    ret match(expression.asName())
+      (name: NamedExpression) => get(lazies, name.name)
+          ?> (declared: TypeSpec) => LazyExpression(name.lineRef, name.name, declared, None, false)
       () => None
 
   fun thunk(line: LineRef, value: Expression, declared: TypeSpec): Expression

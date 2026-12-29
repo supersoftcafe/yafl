@@ -1,185 +1,148 @@
-# bootstrap/nodes/expression.yafl — the expression interface (Python's pyast/expression/base.py):
-# one dispatcher per question the compiler asks of any expression — compile,
-# check, its type, generate. Each routes to the node kind's own function in
-# bootstrap/nodes/expression/, which holds everything about that kind.
+# bootstrap/nodes/expression.yafl — the expression interface (Python's
+# pyast/expression/base.py). Each kind of expression is a class that implements
+# it, in a file of its own in bootstrap/nodes/expression/, which holds everything
+# the compiler asks of that kind.
+#
+# What only one pass asks is declared beside that pass, in a small interface that
+# Expression takes in, with the usual answer as its default.
 namespace Bootstrap::Nodes::Expression
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileExpr
-import Bootstrap::Ir::Param
-import Bootstrap::Nodes::Expression::Access
-import Bootstrap::Nodes::Expression::Block
-import Bootstrap::Nodes::Expression::BuiltinOp
-import Bootstrap::Nodes::Expression::Call
-import Bootstrap::Nodes::Expression::Coalesce
-import Bootstrap::Nodes::Expression::Conversion
-import Bootstrap::Nodes::Expression::LambdaExpr
-import Bootstrap::Nodes::Expression::Literal
-import Bootstrap::Nodes::Expression::Loop
-import Bootstrap::Nodes::Expression::New
-import Bootstrap::Nodes::Expression::Ternary
-import Bootstrap::Nodes::Expression::TupleExpr
-import Bootstrap::Nodes::Expression::WithExpr
-import Bootstrap::Nodes::Match
+import Bootstrap::Lower::Ast::AstInline
+import Bootstrap::Lower::Ast::Constants
+import Bootstrap::Lower::Ast::Drops
+import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Lower::Ast::Lambdas
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Lower::Ast::Regexes
+import Bootstrap::Lower::Ast::TailLoop
+import Bootstrap::Lsp::Analysis
+import Bootstrap::Lsp::Navigation
+import Bootstrap::Nodes::Statement::Control
+import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
-import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
-import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
-import Bootstrap::Types::CompileTypes
 
-fun compileExpr(x: Expression, resolver: Resolver, expected: None|TypeSpec): ExprOut
-  ret match(x)
-    # A literal's ONLY conversion is boxing into a union slot.
-    (i: IntegerExpression) => noGlobals(converted(x, expected, resolver))
-    (f: FloatExpression) => noGlobals(converted(x, expected, resolver))
-    (b: BoolExpression) => noGlobals(converted(x, expected, resolver))
-    (st: StringExpression) => noGlobals(converted(x, expected, resolver))
-    (rx: RegexExpression) => noGlobals(converted(x, expected, resolver))
-    (ng: NothingExpression) => noGlobals(x) # nothing has no type to convert
-    # tail_loop lowering only — never present during the fixpoint; Python's
-    # compile returns (self, []) for both.
-    (lp: LoopExpression) => noGlobals(x)
-    (rc: RecurExpression) => noGlobals(x)
-    (lz: LazyExpression) => noGlobals(x)
-    (nm: NamedExpression) => compileName(nm, resolver, expected)
-    (d: DotExpression) => compileDot(d, resolver, expected)
-    (c: CallExpression) => compileCall(c, resolver, expected)
-    (tp: TupleExpression) => compileTuple(tp, resolver, expected)
-    (te: TernaryExpression) => compileTernary(te, resolver, expected)
-    (bk: BlockExpression) => compileBlock(bk, resolver, expected)
-    (mt: MatchExpression) => compileMatch(mt, resolver, expected)
-    (op: BuiltinOpExpression) => compileBuiltinOp(op, resolver, expected)
-    (ps: PinSetExpression) => compilePinSet(ps, resolver, expected)
-    (nw: NewExpression) => compileNew(nw, resolver, expected)
-    (ne: NewEnumExpression) => compileNewEnum(ne, resolver, expected)
-    (ar: ArrayReadExpression) => compileArrayRead(ar, resolver, expected)
-    (lm: LambdaExpression) => compileLambda(lm, resolver, expected)
-    (wx: WithExpression) => compileWith(wx, resolver, expected)
-    (cv: ConvertExpression) => compileConvert(cv, resolver, expected)
-    (qq: CoalesceExpression) => compileCoalesce(qq, resolver, expected)
-    # Unreachable: fixupProgram lowers every pipeline. Python raises here.
-    (pp: PipeExpression) => noGlobals(x)
-    (ip: InterpolatedStringExpression) => noGlobals(x) # unreachable: lowered by fixupProgram
+interface Expression : Printed|Checked|Lowered
+  # Where it is written, and where it starts: `a + b` is a call written at the
+  # `+` and starts at the `a`.
+  fun position(): LineRef
+  fun start(): LineRef
+    ret position()
 
-fun checkExpr(x: Expression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  ret match(x)
-    (i: IntegerExpression) => noErrs()
-    (f: FloatExpression) => noErrs()
-    (b: BoolExpression) => noErrs()
-    (s2: StringExpression) => noErrs()
-    (rx: RegexExpression) => oneErr(rx.lineRef, "internal: regex literal was not lowered (lowering/regexes.py)")
-    (ng: NothingExpression) => noErrs()
-    (nm: NamedExpression) => checkName(nm, resolver, expected)
-    (d: DotExpression) => union(checkExpr(d.base, resolver, None), checkDot(d, resolver, expected))
-    (c: CallExpression) => checkCall(c, resolver)
-    (tp: TupleExpression) => checkTupleExpr(tp, resolver, expected)
-    (te: TernaryExpression) => checkTernary(te, resolver, expected)
-    (lm: LambdaExpression) => checkLambda(lm, resolver, expected)
-    (bk: BlockExpression) => checkBlock(bk, resolver, expected)
-    (mt: MatchExpression) => checkMatch(mt, resolver, expected)
-    (op: BuiltinOpExpression) => checkBuiltinOp(op, resolver)
-    (ps: PinSetExpression) => checkPinSet(ps, resolver)
-    (nw: NewExpression) => checkNew(nw, resolver)
-    (ne: NewEnumExpression) => fold(ne.fieldArguments, noErrs(),
-        (a2, fa) => union(a2, checkExpr(fa.value, resolver, None)))
-    (ar: ArrayReadExpression) => union(checkExpr(ar.object, resolver, None), checkExpr(ar.index, resolver, None))
-    (wx: WithExpression) => checkWith(wx, resolver)
-    (cv: ConvertExpression) => checkExpr(cv.inner, resolver, None)
-    (qq: CoalesceExpression) => union(checkExpr(qq.subject, resolver, None), checkExpr(qq.fallback, resolver, expected))
-    (pp: PipeExpression) => noErrs() # unreachable: lowered by fixupProgram
-    (ip: InterpolatedStringExpression) => noErrs() # unreachable: lowered by fixupProgram
-    # tail_loop lowering only — never present at check time; mirrored from
-    # loop.py's check methods for completeness.
-    (lp: LoopExpression) => checkExpr(lp.body, resolver, expected)
-    (rc: RecurExpression) => checkRecur(rc, resolver)
-    (lz: LazyExpression) => noErrs()
+  # What tells it from another expression, beside its children and where it is
+  # written: its kind, and the names and values of its own.
+  fun kind(): String
+  fun own(): List<String>
+    ret List()
 
-fun exprType(x: Expression, r: Resolver): TypeSpec|None
-  ret match(x)
-    (wx: WithExpression) => exprType(wx.subject, r)
-    (i: IntegerExpression) => BuiltinSpec(i.lineRef, intBuiltin(i.precision))
-    (f: FloatExpression) => BuiltinSpec(f.lineRef, floatBuiltin(f.precision))
-    (bo: BoolExpression) => BuiltinSpec(bo.lineRef, "bool")
-    (st: StringExpression) => BuiltinSpec(st.lineRef, "str")
-    (rx: RegexExpression) => BuiltinSpec(rx.lineRef, "str")
-    (n: NothingExpression) => None
-    # tail_loop lowering only: a loop types as its body; recur is bottom.
-    (lp: LoopExpression) => exprType(lp.body, r)
-    (rc: RecurExpression) => None
-    # lower_lazy_lets only: the forced value's type; the raw stub when
-    # stubOnly.
-    (lz: LazyExpression) => lz.stubOnly ? LazyStubSpec(lz.lineRef, lz.targetType) : lz.targetType
-    (nm: NamedExpression) => typeOfName(nm, r)
-    (d: DotExpression) => typeOfDot(d, r)
-    (c: CallExpression) => typeOfCall(c, r)
-    (tp: TupleExpression) => typeOfTuple(tp, r)
-    (te: TernaryExpression) => branchType(twoTypes(exprType(te.trueResult, r), exprType(te.falseResult, r)), r)
-    (lm: LambdaExpression) => lm.returnType # its compile fills this each pass
-    # Python's BlockExpression.get_type wraps the resolver in the block's
-    # local scope before typing the value (a value reading a block-local let
-    # must see it — the drops pass inserts such bindings before check).
-    (bk: BlockExpression) => exprType(bk.value, blockScope(bk.statements, r))
-    (mt: MatchExpression) => typeOfMatch(mt, r)
-    (op: BuiltinOpExpression) => op.type
-    (ps: PinSetExpression) => exprType(ps.target, r)
-    (ne: NewEnumExpression) => typeOfNewEnum(ne, r)
-    (nw: NewExpression) => nw.type
-    (ar: ArrayReadExpression) => typeOfArrayRead(ar, r)
-    (cv: ConvertExpression) => cv.target
-    (qq: CoalesceExpression) => typeOfCoalesce(qq, r)
-    (pp: PipeExpression) => None # unreachable: lowered by fixupProgram
-    (ip: InterpolatedStringExpression) => None # unreachable: lowered by fixupProgram
+  # What is inside it, in the order the tree walk visits it (ast/rewrite.yafl);
+  # it again with those replaced; and the scope it gives the inner ones, within
+  # `resolver`, the scope it is in itself.
+  fun children(): List<Child>
+    ret List()
+  fun withChildren(replacements: List<Child>): Expression
+    ret this
+  fun innerScope(resolver: Resolver): Resolver
+    ret resolver
 
-fun genExpr(x: Expression, resolver: Resolver): OperationBundle
-  ret match(x)
-    (i: IntegerExpression) => bundleValue(IntegerConstant(i.value, i.precision))
-    (f: FloatExpression) => bundleValue(FloatConstant(genFloatValue(f.value), f.precision == 0 ? 64 : f.precision))
-    (bo: BoolExpression) => bundleValue(IntegerConstant(bo.value ? 1 : 0, 8))
-    (st: StringExpression) => bundleValue(StringConstant(st.value))
-    (rx: RegexExpression) => emptyBundle() # unreachable: regex literals are interned away
-    # before generate (lowering/regexes.py)
-    (n: NothingExpression) => emptyBundle()
-    (nm: NamedExpression) => genName(nm, resolver)
-    (d: DotExpression) => genDot(d, resolver)
-    (c: CallExpression) => genCall(c, resolver)
-    (tp: TupleExpression) => genTuple(tp, resolver)
-    (te: TernaryExpression) => genTernary(te, resolver, None)
-    (ps: PinSetExpression) => genPinSet(ps, resolver)
-    (lm: LambdaExpression) => emptyBundle() # unreachable: lambdas are lowered away before generate
-    (bk: BlockExpression) => genBlockTo(bk, resolver, None)
-    (mt: MatchExpression) => genMatch(mt, resolver, None)
-    (op: BuiltinOpExpression) => genBuiltinOp(op, resolver)
-    (wx: WithExpression) => emptyBundle() # unreachable: withExpand runs during compile
-    (ne: NewEnumExpression) => genNewEnum(ne, resolver, false)
-    (nw: NewExpression) => genNew(nw, resolver, false)
-    (ar: ArrayReadExpression) => genArrayRead(ar, resolver)
-    (cv: ConvertExpression) => genConvert(cv, resolver)
-    # CoalesceExpression dissolves into a match during compile, once the subject's
-    # type is ground. Reaching codegen means it never did — a compile bug, not
-    # a shape to emit. Python raises here; the port has no exception, so it
-    # emits the empty bundle, which fails loudly downstream rather than
-    # silently generating a wrong value.
-    (qq: CoalesceExpression) => emptyBundle()
-    (pp: PipeExpression) => emptyBundle() # unreachable: lowered by fixupProgram
-    (ip: InterpolatedStringExpression) => emptyBundle() # unreachable: lowered by fixupProgram
-    (lp: LoopExpression) => genLoop(lp, resolver, None)
-    (rc: RecurExpression) => genRecur(rc, resolver)
-    (lz: LazyExpression) => genLazy(lz, resolver)
+  # The stages every expression goes through. `expected` is the type its
+  # receiver wants, None when that says nothing.
+  fun getType(resolver: Resolver): TypeSpec|None
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+  fun generate(resolver: Resolver): OperationBundle
 
-# The kinds that thread `expected` down; any other generates as it is.
-fun genExprTo(x: Expression, resolver: Resolver, expected: TypeSpec|None): OperationBundle
-  ret match(x)
-    (bk: BlockExpression) => genBlockTo(bk, resolver, expected)
-    (te: TernaryExpression) => genTernary(te, resolver, expected)
-    (mt: MatchExpression) => genMatch(mt, resolver, expected)
-    (lp: LoopExpression) => genLoop(lp, resolver, expected)
-    # Generate never converts: compile has already inserted a ConvertExpression
-    # wherever the value is not what is expected.
-    (o: Expression) => genExpr(o, resolver)
+  # Generated for a receiver of type `expected`: only the kinds that join several
+  # values pass it on. Generate never converts: compile has already put a
+  # ConvertExpression wherever the value is not what is expected.
+  fun generateTo(resolver: Resolver, expected: TypeSpec|None): OperationBundle
+    ret generate(resolver)
+
+  # Generated with its object born pinned (`new_pinned`): a construction, perhaps in
+  # a block inlining made.
+  fun generatePinned(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable: Python asserts a construction
+
+  # The expression itself when it is one of these, else None.
+  fun asName(): NamedExpression|None
+    ret None
+  fun asCall(): CallExpression|None
+    ret None
+  fun asDot(): DotExpression|None
+    ret None
+  fun asTuple(): TupleExpression|None
+    ret None
+  fun asBlock(): BlockExpression|None
+    ret None
+  fun asMatch(): MatchExpression|None
+    ret None
+  fun asLambda(): LambdaExpression|None
+    ret None
+  fun asNew(): NewExpression|None
+    ret None
+  fun asString(): StringExpression|None
+    ret None
+  fun asInteger(): IntegerExpression|None
+    ret None
+  fun asFloat(): FloatExpression|None
+    ret None
+  fun isNothing(): Bool
+    ret false
+
+# What the passes ask, each declared beside its pass: those that show an expression
+# to a person, those that check it, and those that lower it.
+interface Printed : Dumped|Formatted|NameUse|Renamable
+interface Checked : Evaluated|Defaulted|AssignmentTarget|LinearlyUsed
+interface Lowered : ParseForm|LiteralValue|RegexLiteral|Inlined|TailPosition|Droppable|Capturing|Instantiating
+
+# One thing inside an expression, as the tree walk visits it. `isInner`: whether
+# it is in the scope the expression gives (innerScope) or in the one it is in.
+enum Child(isInner: Bool)
+  enum ExpressionChild(expression: Expression)
+  enum StatementChild(statement: Statement)
+  # isIdentity: false for a type worked out from the rest, which tells no two
+  # expressions apart.
+  enum TypeChild(spec: TypeSpec, isIdentity: Bool = true)
+  enum EntryChild(entry: TupleEntryExpression)
+  enum ArmChild(arm: MatchArm)
+
+# Expressions, or types, in the scope their parent is in.
+fun expressionChildren(expressions: List<Expression>): List<Child>
+  ret map<Expression, Child>(expressions, (expression) => ExpressionChild(false, expression))
+
+fun typeChildren(specs: List<TypeSpec>): List<Child>
+  ret map<TypeSpec, Child>(specs, (spec) => TypeChild(false, spec))
+
+# The children of one sort, in order: a walk replaces each by another of its sort.
+fun expressionsOf(children: List<Child>): List<Expression>
+  ret fold(children, List<Expression>(), (found, child) => match(child)
+    (one: ExpressionChild) => append(found, one.expression)
+    () => found)
+
+fun statementsOf(children: List<Child>): List<Statement>
+  ret fold(children, List<Statement>(), (found, child) => match(child)
+    (one: StatementChild) => append(found, one.statement)
+    () => found)
+
+fun typesOf(children: List<Child>): List<TypeSpec>
+  ret fold(children, List<TypeSpec>(), (found, child) => match(child)
+    (one: TypeChild) => append(found, one.spec)
+    () => found)
+
+# The only expression, or type, among the children.
+fun expressionOf(children: List<Child>): Expression
+  ret forceNth(expressionsOf(children), 0)
+
+fun typeOf(children: List<Child>): TypeSpec
+  ret forceNth(typesOf(children), 0)

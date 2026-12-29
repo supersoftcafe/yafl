@@ -27,6 +27,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
@@ -40,7 +41,7 @@ fun hoistNestedFunctions(statements: List<Statement>): List<Statement>
   fun hoisted(statement: Statement): (result: Statement, extra: List<Statement>)
     ret match(statement)
       # A free function has no receiver, so nothing is class-hoisted out of it.
-      (function: FunctionStatement(body = :BlockExpression)) => _hoistFunction(function, None)
+      (function: FunctionStatement) if _bodyBlock(function) is BlockExpression => _hoistFunction(function, None)
           |> (out) => (result = out.function, extra = out.hoisted)
       (declaration: ClassStatement) => _hoistInClass(declaration)
           |> (out) => (result = out.declaration, extra = out.hoisted)
@@ -52,6 +53,12 @@ fun hoistNestedFunctions(statements: List<Statement>): List<Statement>
   let result = map(parts, (part) => part.result)
   let extra = flatMap(parts, (part) => part.extra)
   ret isEmpty(extra) ? result : concat(result, hoistNestedFunctions(extra))
+
+
+# A function's body when it is a block: a global lambda's may be a plain value, which
+# has no nested functions.
+fun _bodyBlock(function: FunctionStatement): BlockExpression|None
+  ret function.body ?> (body: Expression) => body.asBlock()
 
 
 # ══ shared with lambda_lift ═════════════════════════════════════════════════
@@ -70,14 +77,14 @@ fun freeReferences(function: FunctionStatement, alsoExclude: Set<String>): Set<S
 
     fun referenced(names: Set<String>, _scope: Resolver,
         node: Expression): (state: Set<String>, replacement: Expression|None)
-      ret match(node)
+      ret match(node.asName())
         (name: NamedExpression) if !contains(exclude, name.name) => (state = add(names, name.name), replacement = None)
         () => (state = names, replacement = None)
 
     ret walkExpression(body, emptyResolver, Set<String>(),
         Walk<Set<String>>(referenced, unchangedStatement<Set<String>>, unchangedSpec<Set<String>>)).state
 
-  ret match(function.body)
+  ret match(_bodyBlock(function))
     (body: BlockExpression) => free(body)
     () => Set()
 
@@ -97,7 +104,9 @@ fun classDeclaresNestedFunctions(declaration: ClassStatement): Bool
 
   fun declaresNested(member: Statement): Bool
     ret match(member)
-      (:FunctionStatement(body = body: BlockExpression)) => declares(body.statements)
+      (function: FunctionStatement) => match(_bodyBlock(function))
+        (body: BlockExpression) => declares(body.statements)
+        () => false
       () => false
 
   ret any(declaration.statements, declaresNested)
@@ -122,7 +131,7 @@ fun [tail] _classRounds(pending: List<Statement>, receiver: TypeSpec, members: L
     hoisted: List<Statement>): (members: List<Statement>, hoisted: List<Statement>)
   fun hoistedMember(round: _ClassRound, member: Statement): _ClassRound
     ret match(member)
-      (function: FunctionStatement(body = :BlockExpression)) => _hoistFunction(function, receiver)
+      (function: FunctionStatement) if _bodyBlock(function) is BlockExpression => _hoistFunction(function, receiver)
           |> (out) => _ClassRound(append(round.members, out.function), concat(round.hoisted, out.hoisted),
               concat(round.added, out.classHoisted))
       () => with round(members = append(round.members, member))
@@ -180,7 +189,7 @@ fun _hoistFunction(host: FunctionStatement,
   # took.
   fun hoistBody(state: _Hoisted, function: FunctionStatement,
       visible: Dict<String, TypeSpec|None>): (state: _Hoisted, function: FunctionStatement)
-    ret match(function.body)
+    ret match(_bodyBlock(function))
       (body: BlockExpression) => hoistBlock(state, function, body, visible)
       () => (state = state, function = function)
 
@@ -379,7 +388,7 @@ fun _hoistFunction(host: FunctionStatement,
 fun _nestedFunctions(statements: List<Statement>): List<FunctionStatement>
   fun nested(found: List<FunctionStatement>, statement: Statement): List<FunctionStatement>
     ret match(statement)
-      (function: FunctionStatement(body = :BlockExpression)) => append(found, function)
+      (function: FunctionStatement) if _bodyBlock(function) is BlockExpression => append(found, function)
       () => found
 
   ret fold(statements, List<FunctionStatement>(), nested)
@@ -423,7 +432,7 @@ fun _rewriteForClassMethod(statements: List<Statement>, thisTarget: Dict<String,
 
 fun _throughThis(thisTarget: Dict<String, String>): Walk<Bool>
   fun redirected(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
-    ret match(node)
+    ret match(node.asName())
       (name: NamedExpression) => match(get(thisTarget, name.name))
         (target: String) => (state = state,
             replacement = DotExpression(name.lineRef,
@@ -513,8 +522,6 @@ fun _withRenames(expression: Expression, renames: Dict<String, String>): Express
   ret isEmpty(renames) ? expression : rewriteExpression(expression, onExpressions((node) => _renamed(node, renames)))
 
 fun _renamed(node: Expression, renames: Dict<String, String>): Expression|None
-  ret match(node)
-    (name: NamedExpression) => match(get(renames, name.name))
-      (renamed: String) => with name(name = renamed)
-      () => None
+  ret match(node.asName())
+    (name: NamedExpression) => name.renamed(renames)
     () => None

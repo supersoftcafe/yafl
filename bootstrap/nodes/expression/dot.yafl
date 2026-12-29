@@ -1,0 +1,200 @@
+# bootstrap/nodes/expression/dot.yafl — DotExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/access.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Narrowed
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
+
+# A field or member read. `index` is a tuple field's position: field names are sugar
+# for the program as written, and lower/ast/field_names.yafl turns every one into
+# the position it meant, once, before monomorphisation. From there on the index is
+# the field and `member` only what the author wrote.
+class DotExpression(lineRef: LineRef, base: Expression, member: String, index: Int|None = None) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun start(): LineRef
+    ret base.start()
+
+  fun kind(): String
+    ret "Dot"
+
+  fun own(): List<String>
+    ret match(index)
+      (at: Int) => listOf(member, String(at))
+      () => listOf(member)
+
+  fun children(): List<Child>
+    ret listOf<Child>(ExpressionChild(false, base))
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(base = expressionOf(replacements))
+
+  # A field read: through a tuple by POSITION once names are erased (index)
+  # and by entry NAME before, through a class or enum by looking the member up on
+  # the DECLARATION.
+  fun getType(resolver: Resolver): TypeSpec|None
+    fun entryAt(es: List<TupleEntrySpec>, i: Int): TypeSpec|None
+      ret match(listAt(es, i))
+        (e: TupleEntrySpec) => e.type
+        () => None
+    fun entry(es: List<TupleEntrySpec>): TypeSpec|None
+      ret match(dotTupleEntry(this, es))
+        (i: Int) => entryAt(es, i)
+        () => None
+    ret match(base.getType(resolver))
+      (t: TupleSpec) => entry(t.entries)
+      (bt: TypeSpec) => memberType(bt, member, resolver)
+      () => None
+
+  # A field read: the base compiles with NO expectation (it is not the value the
+  # receiver wants), then the read owns its own conversion.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    let base = this.base.compile(resolver, None)
+
+    # None while the class cannot say yet which of its members have the name.
+    fun declared(declaration: ClassStatement): String|None
+      let found = classFindData(declaration, resolver, this.member)
+
+      if !found.complete
+        ret None
+
+      ret match(soleOf(resolveOverloads(resolver, expected, found.items)))
+        (member: Found) => member.uniqueName
+        () => this.member
+
+    # A CLASS member resolves on the DECLARATION — constructor params and body
+    # statements, then implemented interfaces — disambiguated by the expected
+    # shape.
+    fun ofClass(name: String): String|None
+      ret match(soleItem(findType(resolver, name)))
+        (:Found(statement = declaration: ClassStatement)) => declared(declaration)
+        () => this.member
+
+    fun ofEnum(enumeration: EnumSpec): String
+      ret match(enumMember(resolver, enumeration, this.member))
+        (hit: NfHit) => hit.nfName
+        () => this.member
+
+    # An ENUM-typed base resolves a bare member through the enum's narrowing.
+    fun memberName(): String|None
+      ret match(base.expression.getType(resolver))
+        (enumeration: EnumSpec) => contains(this.member, "@") ? this.member : ofEnum(enumeration)
+        (cls: ClassSpec) => ofClass(cls.name)
+        () => this.member
+
+    let member = memberName()
+    let read = with this(base = base.expression, member = member ?? this.member)
+    ret with base(expression = converted(read, expected, resolver),
+        hints = member is None ? mergeHints(base.hints, unsettled()) : base.hints)
+
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    ret union(base.check(resolver, None), checkDot(this, resolver, expected))
+
+  fun generate(resolver: Resolver): OperationBundle
+    let base = this.base.generate(resolver)
+
+    # A field read that reaches here without a field to read. The checks passed,
+    # so an earlier stage of THIS compiler broke the program: say which read and
+    # stop. Emitting it as anything else turns a compiler bug into a wrong program.
+    fun broken(what: String): OperationBundle
+      let line = lineRef
+      let at = $"{line.filename}[{line.line}:{line.offset}]"
+      ret abort<OperationBundle>($"compiler bug: field read `.{this.member}` at {at}: {what}")
+
+    fun read(value: RValue): OperationBundle
+      ret bundleJoin(base, bundleValue(value))
+
+    # By position only: a read that still has just a name here was missed by
+    # lower/ast/field_names.yafl.
+    fun ofTuple(): OperationBundle
+      ret match(index)
+        (i: Int) => read(StructField(mustResult(base), $"_{i}"))
+        () => broken("it reached code generation with no position")
+
+    fun method(cs: ClassStatement, fn: FunctionStatement): OperationBundle
+      let direct = hasAttr(cs.attributes, "final") || !occupiesSlot(cs, this.member)
+      ret direct
+          ? read(GlobalFunction(this.member, mustResult(base), false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+          : read(VirtualFunction(this.member, mustResult(base), false, false))
+
+    fun field(cs: ClassStatement, l: LetStatement): OperationBundle
+      ret read(ObjectField(specGenerateOpt(l.declaredType, resolver), mustResult(base), cs.name, this.member, None, false,
+          false))
+
+    fun member(cs: ClassStatement, data: Statement): OperationBundle
+      ret match(data)
+        (fn: FunctionStatement) => method(cs, fn)
+        (l: LetStatement) => field(cs, l)
+        (o: Statement) => broken($"the member of class {cs.name} is neither a function nor a field")
+
+    fun declared(declaration: ClassStatement): OperationBundle
+      ret match(head(classFindData(declaration, resolver, this.member).items))
+        (found: Found) => member(declaration, found.statement)
+        () => broken($"class {declaration.name} has no member of that name")
+
+    fun ofClass(c: ClassSpec): OperationBundle
+      ret match(soleItem(findType(resolver, c.name)))
+        (found: Found) => match(found.statement)
+          (cs: ClassStatement) => declared(cs)
+          (o: Statement) => broken($"its base's type {c.name} is not a class")
+        () => broken($"its base's class {c.name} does not resolve to one declaration")
+
+    fun ofEnum(e: EnumSpec): OperationBundle
+      ret read(reprReadField(classifyRepr(e, resolver), mustResult(base), this.member, resolver))
+
+    ret match(this.base.getType(resolver))
+      (:TupleSpec) => ofTuple()
+      (c: ClassSpec) => ofClass(c)
+      (e: EnumSpec) => ofEnum(e)
+      (o: TypeSpec) => broken("its base is not a tuple, a class or an enum")
+      () => broken("its base has no type")
+
+  fun asDot(): DotExpression|None
+    ret this
+
+  # The member, and its position once names are erased.
+  fun label(): String
+    ret match(index)
+      (at: Int) => $"{member}#{at}"
+      () => member
+
+  fun layout(): Doc
+    ret cat(operandDoc(base, precedencePostfix, true), text($".{member}"))
+
+  fun usedName(): String|None
+    ret member
+
+  fun countedUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
+    ret Uses(countPath(this, owed, resolver), errors)
+
+  fun isCheap(): Bool
+    ret base.isCheap()
+
+# The position of the tuple entry a read names: by position once names are
+# erased, by name before; None when there is none.
+fun dotTupleEntry(d: DotExpression, es: List<TupleEntrySpec>): Int|None
+  ret match(d.index)
+    (i: Int) => i >= 0 && sizeAtLeast(es, i + 1) ? i : None
+    () => findIndex(es, (e) => e.name == d.member)

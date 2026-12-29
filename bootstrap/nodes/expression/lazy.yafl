@@ -1,0 +1,108 @@
+# bootstrap/nodes/expression/lazy.yafl — LazyExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/access.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
+
+# A reference to a [lazy] let, which forces it: made by lower/ast/lower_lazy_lets.yafl
+# only. `capturedClass` is the closure class that holds the stub when the reference
+# is inside a lifted lambda; `stubOnly` asks for the stub itself, as a lambda's
+# capture does, and not the forced value.
+class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, capturedClass: String|None,
+    stubOnly: Bool) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Lazy"
+
+  fun own(): List<String>
+    let names = listOf(stubName, stubOnly ? "stub" : "value")
+    ret match(capturedClass)
+      (holder: String) => append(names, holder)
+      () => names
+
+  fun children(): List<Child>
+    ret listOf<Child>(TypeChild(false, targetType))
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(targetType = typeOf(replacements))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret stubOnly ? LazyStubSpec(lineRef, targetType) : targetType
+
+  fun compile(_resolver: Resolver, _expected: TypeSpec|None): ExprOut
+    ret noGlobals(this)
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs()
+
+  fun generate(resolver: Resolver): OperationBundle
+    let irT = specGenerate(targetType, resolver)
+    let pointer = DataPointerType(false)
+
+    fun isGlobal(found: Findings): Bool
+      ret exactly(found.items, 1) && match(head(found.items))
+            (:Found(scope = :ScGlobal)) => true
+            (o) => false
+
+    fun named(): RValue
+      ret isGlobal(findData(resolver, stubName)) ? GlobalVariable(pointer, stubName)
+          : StackVariable(pointer, stubName)
+
+    fun stub(): RValue
+      ret match(capturedClass)
+        (cls: String) => ObjectField(pointer, StackVariable(pointer, "this"), cls, stubName, None, false, false)
+        () => named()
+
+    fun force(from: RValue): OperationBundle
+      let result = StackVariable(irT, "$force_result")
+      let fetch = GlobalFunction(fetchFunctionName(irT), from, false, None, false, false)
+      let call = CallOperation(Dict(), fetch, NewStruct(List()), result, false, false, None)
+      ret bundleFull(listOf(result), arrayOf<Operation>(call), result)
+
+    ret stubOnly ? bundleValue(stub()) : force(stub())
+
+  fun asLazy(): LazyExpression|None
+    ret this
+
+  fun label(): String
+    let holder = match(capturedClass)
+      (named: String) => $"!cap={named}"
+      () => ""
+    ret $"{stubName}:{typeLabel(targetType)}{holder}{stubOnly ? "!stub" : ""}"
+
+  fun layout(): Doc
+    ret nothing()
+
+fun irMangle(t: CType): String
+  fun signature(fields: List<StructMember>): String
+    ret join(map(fields, (f) => $"{f.name}:{irMangle(f.type)}"), "|")
+  ret match(t)
+    (:DataPointerType) => "ptr"
+    (i: IntType) => $"i{i.precision}"
+    (f: FloatType) => $"f{f.precision}"
+    (:FunctionPointerType) => "fun"
+    (:StringType) => "str"
+    # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]).
+    (s: StructType) => $"s_{slice(sha1Hex(signature(s.fields)), 0, 16)}"
+    (o: CType) => "unsupported"
+
+fun fetchFunctionName(t: CType): String
+  ret $"lazy_fetch${irMangle(t)}"

@@ -1,0 +1,65 @@
+# bootstrap/nodes/expression/integer.yafl — IntegerExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/literal.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Param
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# An integer literal. `precision` is its width in bits, 0 for an Int; `text` is how
+# it was written, "" when the compiler made it.
+class IntegerExpression(lineRef: LineRef, value: Int, precision: Int, text: String = "") : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Int"
+
+  fun own(): List<String>
+    ret listOf(String(value), String(precision))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret BuiltinSpec(lineRef, intBuiltin(precision))
+
+  # A literal's only conversion is boxing into a union slot.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    ret noGlobals(converted(this, expected, resolver))
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs()
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret bundleValue(IntegerConstant(value, precision))
+
+  fun asInteger(): IntegerExpression|None
+    ret this
+
+  fun label(): String
+    ret $"{value}:{precision}:{pyRepr(text)}"
+
+  fun layout(): Doc
+    let width = precision == 0 ? "" : $"i{precision}"
+    ret Bootstrap::Format::Layout::text(text == "" ? $"{value}{width}" : text)
+
+  fun precedence(): Int
+    ret value < 0 ? precedenceUnary : precedencePostfix
+
+  fun isLiteral(): Bool
+    ret true
+
+  fun literalAt(line: LineRef): Expression|None
+    ret with this(lineRef = line)
+
+  fun isCheap(): Bool
+    ret true

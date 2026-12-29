@@ -1,0 +1,147 @@
+# bootstrap/nodes/expression/lambda.yafl — LambdaExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/lambda_expr.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::Checks
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Lower::Ast::Drops
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+
+# A lambda. `returnType` is its own CallableSpec, which its compile works out each
+# pass: the parameters as actually compiled, and the result, the call site's
+# expected one where it fits.
+class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expression,
+    returnType: TypeSpec|None = None) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Lambda"
+
+  # Its parameters and its type are in the scope around it, its body in its own.
+  fun children(): List<Child>
+    let signature = listOf<Child>(StatementChild(false, parameters), ExpressionChild(true, expression))
+    ret match(returnType)
+      (declared: TypeSpec) => append(signature, TypeChild(false, declared))
+      () => signature
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(parameters = forceNth(statementsOf(replacements), 0), expression = expressionOf(replacements),
+        returnType = head(typesOf(replacements)))
+
+  fun innerScope(resolver: Resolver): Resolver
+    ret localScope(flattenParams(parameters), resolver)
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret returnType
+
+  # A lambda: its parameters join the scope. An un-annotated parameter must fit
+  # its body's uses and accept what the expected signature passes it (hints).
+  # The lambda's own type is rebuilt each pass: the parameters as actually
+  # compiled (only when fully ground — a placeholder mid-resolution keeps the
+  # original), and the result preferring the call site's expected type so a
+  # narrower body widens via boxing.
+  fun compile(outer: Resolver, expected: TypeSpec|None): ExprOut
+    let r = localScope(paramLets(parameters), outer)
+    let params = compileStmt(parameters, r, None)
+    let subExpected = _expectedResult(expected)
+    let body = expression.compile(r, subExpected)
+
+    # What the expected signature passes each parameter: a LOWER hint.
+    fun passed(): Dict<String, List<Hint>>
+      let ps = paramLets(parameters)
+      fun hint(p: Statement, ty: TypeSpec|None): Dict<String, List<Hint>>
+        ret match(ty, p)
+          (t: TypeSpec, l: LetStatement) => hintOf(l.name, t, true)
+          (t, o) => noHints()
+      ret match(expected)
+        (c: CallableSpec) => match(c.parameters)
+          (tp: TupleSpec) if sameLen(tp.entries, ps) => zipFold(ps, tp.entries, noHints(),
+              (acc, p, e) => mergeHints(acc, hint(p, e.type)))
+          (o: TypeSpec) => noHints()
+        () => noHints()
+
+    let newParams = inferredParams(stmtOr(params, parameters), mergeHints(body.hints, passed()), r)
+
+    # Prefer the expected result when the body's type fits it: the lambda widens
+    # via boxing and the call's parameter check sees matching types.
+    fun result(bodyType: TypeSpec|None): TypeSpec|None
+      ret match(subExpected, bodyType)
+        (se: TypeSpec, bt: TypeSpec) if isConcrete(se) && triTrue(assignableFrom(r, se, bt)) => se
+        (se, bt) => bt
+
+    # The parameter types the body was ACTUALLY compiled against, but only when
+    # fully ground; mid-resolution the original is reported.
+    fun reported(): TypeSpec
+      let compiled = paramsTuple(newParams)
+      ret uid(compiled) != "" ? compiled : paramsTuple(parameters)
+
+    let rewritten = with this(parameters = newParams, expression = body.expression,
+        returnType = CallableSpec(lineRef, reported(), result(body.expression.getType(r))))
+    let own = letNames(flattenParams(parameters))
+    # A lambda flowing into a union is converted there, like any expression.
+    ret ExprOut(rewritten, concat(params.extraStatements, body.globals), hintsWithout(body.hints, own, Set()))
+        |> (out) => convertedOut(out, expected, outer)
+
+  fun check(outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    let r = localScope(paramLets(parameters), outer)
+    let paramErrs = checkStmtKind(parameters, r, None)
+    let bodyErrs = expression.check(r, _expectedResult(expected))
+    let resultErrs = match(returnType)
+      (t: TypeSpec) => checkSpec(t, r)
+      () => oneErr(lineRef, "Lambda return type is unknown")
+    ret untypedParamErrors(paramLets(parameters), expression, _expectedResult(expected), "a lambda", r,
+        union(paramErrs, union(bodyErrs, resultErrs)))
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable: lambdas are lowered away before generate
+
+  fun asLambda(): LambdaExpression|None
+    ret this
+
+  # Its type is compared, and the lambda-lifting passes read it: a dump that left it
+  # out would show two different trees as the same.
+  fun label(): String
+    ret typeLabel(returnType)
+
+  fun layout(): Doc
+    ret cat(parametersDoc(parameters, returnType), arrowDoc(expression))
+
+  fun endsOpen(): Bool
+    ret true
+
+  fun withoutParts(_conditional: Bool): Expression|None
+    ret NothingExpression(lineRef)
+
+  # A lambda adds nothing to the count around it: it may run zero or many times, so
+  # it may not capture a linear binding from there, and its own linear parameters
+  # are its own scope's obligations.
+  fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
+    ret Uses(Dict(), checkLambda(this, Dict(), scope, resolver, checkCapture(expression, owed, lineRef, errors)))
+
+  fun withBranchDrops(variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
+    ret (state = mentions(this, variable.name) ? misfit : state, replacement = None)
+
+fun _expectedResult(expected: TypeSpec|None): None|TypeSpec
+  ret match(expected)
+    (c: CallableSpec) => c.result
+    (o) => None

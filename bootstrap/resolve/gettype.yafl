@@ -84,12 +84,6 @@ fun intBuiltin(precision: Int): String
 fun floatBuiltin(precision: Int): String
   ret precision == 32 ? "float32" : "float64"
 
-# Every arm is a branch: the same rule as a ternary. Each body types under its
-# arm's OWN bindings (get_body_type): position 0's name, a local of the arm's
-# type_spec, then each extra position's name at its declared type. An else arm
-# binds nothing here; only compile, which knows the subject type, can bind it.
-fun typeOfMatch(matched: MatchExpression, resolver: Resolver): TypeSpec|None
-  ret branchType(map(matched.arms, (arm) => exprType(arm.body, armBodyScope(arm, resolver))), resolver)
 
 fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
   ret listOf<TypeSpec|None>(a, b)
@@ -112,7 +106,7 @@ fun callResultType(call: CallExpression, result: TypeSpec|None, resolver: Resolv
       () => freeHole(sp)
 
   fun argumentsConcrete(): Bool
-    ret match(exprType(call.parameter, resolver))
+    ret match(call.parameter.getType(resolver))
       (arguments: TypeSpec) => isConcrete(arguments)
       () => false
 

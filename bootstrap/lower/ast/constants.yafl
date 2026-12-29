@@ -17,37 +17,25 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
+import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Resolver
 
 # The files with every const let's literal inlined at its uses, and the const
 # lets dropped.
 fun inlineConstants(files: List<SourceFile>): List<SourceFile>
-  fun isLiteral(expression: Expression): Bool
-    ret expression is IntegerExpression|FloatExpression|StringExpression|BoolExpression
-
   fun collected(constants: Dict<String, Expression>, statement: Statement): Dict<String, Expression>
     ret match(statement)
       (binding: LetStatement(defaultValue = value: Expression)) if hasAttr(binding.attributes, "const")
-          && isLiteral(value) => put(constants, binding.name, value)
+          && value.literalAt(value.position()) is Expression => put(constants, binding.name, value)
       () => constants
 
   # Every const let's name in the program, and its literal value.
   let constants = fold(programStatements(files), Dict<String, Expression>(), collected)
 
-  # The literal, re-stamped with the reference's line, everything else kept.
-  fun restamped(literal: Expression, line: LineRef): Expression
-    ret match(literal)
-      (integer: IntegerExpression) => with integer(lineRef = line)
-      (float: FloatExpression) => with float(lineRef = line)
-      (string: StringExpression) => with string(lineRef = line)
-      (boolean: BoolExpression) => with boolean(lineRef = line)
-      () => literal
-
   fun replaced(expression: Expression): Expression|None
-    ret match(expression)
-      (name: NamedExpression) => match(get(constants, name.name))
-        (literal: Expression) => restamped(literal, name.lineRef)
-        () => None
+    ret match(expression.asName())
+      (name: NamedExpression) => get(constants, name.name)
+          ?> (literal: Expression) => literal.literalAt(name.lineRef)
       () => None
 
   # Const declarations are DROPPED: they live entirely as inlined uses.
@@ -59,3 +47,9 @@ fun inlineConstants(files: List<SourceFile>): List<SourceFile>
   if isEmpty(constants)
     ret files
   ret eachFile(files, (statements) => rewriteStatements(filter(statements, kept), onExpressions(replaced)))
+
+interface LiteralValue
+  # The literal written at `line`, everything else kept; None when it is not one a
+  # constant can be.
+  fun literalAt(_line: LineRef): Expression|None
+    ret None

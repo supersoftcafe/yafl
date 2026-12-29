@@ -1,0 +1,63 @@
+# bootstrap/nodes/expression/pipe.yafl — PipeExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/pipe.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Parse::Builders
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# `subject |> stage`, as the parser read it. It lasts only until fixupProgram, which
+# lowers every one; the formatter prints it before then. It is written where its stage
+# is, the position every lowering of it carries.
+class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  # Where its lowering starts: at the piped value when the stage binds it, else at the
+  # stage it calls.
+  fun start(): LineRef
+    ret (pipeBindsSubject(stage) ? subject : stage).start()
+
+  fun kind(): String
+    ret "Pipe"
+
+  fun children(): List<Child>
+    ret expressionChildren(listOf(subject, stage))
+
+  fun withChildren(replacements: List<Child>): Expression
+    let expressions = expressionsOf(replacements)
+    ret with this(subject = forceNth(expressions, 0), stage = forceNth(expressions, 1))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret None # unreachable: lowered before anything asks
+
+  fun compile(_resolver: Resolver, _expected: TypeSpec|None): ExprOut
+    ret noGlobals(this) # unreachable
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs() # unreachable
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable
+
+  fun lowered(): Expression|None
+    ret lowerPipe(subject, stage)
+
+  fun shape(): Shape|None
+    ret chainShape(this)
+
+  fun layout(): Doc
+    ret shapeDoc(shapeOf(this))
+
+  fun chain(): Chain|None
+    ret withStage(chainOf(subject), "|>", stage)

@@ -1,0 +1,47 @@
+# bootstrap/nodes/expression/regex.yafl — RegexExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/literal.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A regex literal. lower/ast/regexes.yafl makes each a global before code generation.
+class RegexExpression(lineRef: LineRef, pattern: String) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Regex"
+
+  fun own(): List<String>
+    ret listOf(pattern)
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret BuiltinSpec(lineRef, "str")
+
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    ret noGlobals(converted(this, expected, resolver))
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret oneErr(lineRef, "internal: regex literal was not lowered (lowering/regexes.py)")
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable: every one is a global by now
+
+  fun asRegex(): RegexExpression|None
+    ret this
+
+  fun label(): String
+    ret pyRepr(pattern)
+
+  fun layout(): Doc
+    ret text($"re\"{pattern}\"")

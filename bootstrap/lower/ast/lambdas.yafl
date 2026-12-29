@@ -28,6 +28,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::GetType
@@ -68,7 +69,7 @@ fun _scanFunctionAndExportLambdas(statement: Statement, resolver: Resolver,
   let paths = _collectLambdaPaths(statement)
 
   fun exported(state: _Scan, scope: Resolver, expression: Expression): (state: _Scan, replacement: Expression|None)
-    ret match(expression)
+    ret match(expression.asLambda())
       (literal: LambdaExpression) => _exportLambda(literal, scope, get(paths, literal.lineRef) ?? List(), state)
       () => (state = state, replacement = None)
 
@@ -97,9 +98,10 @@ fun _exportLambda(literal: LambdaExpression, resolver: Resolver, path: List<Stri
   fun bindsThisLambda(capture: _Capture): Bool
     ret match(soleItem(findData(resolver, capture.name)))
       (found: Found) => match(found.statement)
-        (binding: LetStatement) if !isDeferredInit(binding) => match(binding.defaultValue)
-          (value: LambdaExpression) => value.lineRef == line
-          (other) => false
+        (binding: LetStatement) if !isDeferredInit(binding) => match(binding.defaultValue
+            ?> (value: Expression) => value.asLambda())
+          (bound: LambdaExpression) => bound.lineRef == line
+          () => false
         (other) => false
       (other) => false
 
@@ -135,12 +137,12 @@ fun _discoverCaptures(resolver: Resolver, literal: LambdaExpression): List<_Capt
     ret acc
 
   fun checked(acc: Dict<String, TypeSpec|None>, expression: Expression): Dict<String, TypeSpec|None>
-    ret match(expression)
-      (reference: NamedExpression) => match(soleItem(findData(resolver, reference.name)))
+    ret match(expression.asName(), expression.asLazy())
+      (reference: NamedExpression, _) => match(soleItem(findData(resolver, reference.name)))
         (:Found(scope = :ScGlobal)) => acc
         (found: Found) => put(acc, reference.name, stmtType(found.statement))
         () => acc
-      (stub: LazyExpression) => match(soleItem(findData(resolver, stub.stubName)))
+      (_, stub: LazyExpression) => match(soleItem(findData(resolver, stub.stubName)))
         (:Found(scope = :ScGlobal)) => acc
         (:Found) => put<String, TypeSpec|None>(acc, stub.stubName, LazyStubSpec(stub.lineRef, stub.targetType))
         () => acc
@@ -157,23 +159,29 @@ fun _discoverCaptures(resolver: Resolver, literal: LambdaExpression): List<_Capt
 
   ret fold(filter(sort(keys(references)), (name) => !contains(parameters, name)), List<_Capture>(), captured)
 
+interface Capturing
+  # The expression itself when it is a reference to a [lazy] let, else None.
+  fun asLazy(): LazyExpression|None
+    ret None
+
 # Captured names read `this.<field>`, self-references `this.<method>`, and a
 # captured stub goes through the closure class. `line` is the LAMBDA's own: it
 # names the captured-`this` field, as the class and the construction do; the
 # rewritten nodes sit at the body's line.
 fun _redirectReferencesToClass(expression: Expression, captures: List<_Capture>, line: LineRef, selfNames: Set<String>,
     name: String): Expression
-  let at = expression.lineRef
+  let at = expression.position()
   let receiver = NamedExpression(at, "this", List(), None)
   let captured = Set(map(captures, (capture) => capture.name))
 
   fun redirected(node: Expression): Expression|None
-    ret match(node)
-      (reference: NamedExpression) if contains(captured, reference.name) => DotExpression(at, receiver,
+    ret match(node.asName(), node.asLazy())
+      (reference: NamedExpression, _) if contains(captured, reference.name) => DotExpression(at, receiver,
           capturedFieldName(reference.name, line))
-      (reference: NamedExpression) if contains(selfNames, reference.name) => DotExpression(at, receiver, name)
-      (stub: LazyExpression) if contains(captured, stub.stubName) => with stub(capturedClass = name)
+      (reference: NamedExpression, _) if contains(selfNames, reference.name) => DotExpression(at, receiver, name)
+      (_, stub: LazyExpression) if contains(captured, stub.stubName) => with stub(capturedClass = name)
       () => None
+
 
   ret rewriteExpression(expression, onExpressions(redirected))
 
@@ -282,55 +290,15 @@ fun _pathsInStatements(statements: List<Statement>, path: List<String>,
 
 fun _pathsInExpression(expression: Expression, path: List<String>,
     acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
-  ret match(expression)
-    (reference: NamedExpression) => _pathsInSpecs(reference.typeParameters, path, acc)
-    (dot: DotExpression) => _pathsInExpression(dot.base, path, acc)
-    (call: CallExpression) => _pathsInExpression(call.parameter, path, _pathsInExpression(call.function, path, acc))
-    (tuple: TupleExpression) => fold(tuple.expressions, acc,
-        (paths, entry) => _pathsInExpression(entry.value, path, paths))
-    (ternary: TernaryExpression) => acc
-        |> (paths) => _pathsInExpression(ternary.condition, path, paths)
-        |> (paths) => _pathsInExpression(ternary.trueResult, path, paths)
-        |> (paths) => _pathsInExpression(ternary.falseResult, path, paths)
-    (literal: LambdaExpression) => (contains(acc, literal.lineRef) ? acc : put(acc, literal.lineRef, path))
-        |> (paths) => _pathsInStatement(literal.parameters, path, paths)
-        |> (paths) => _pathsInExpression(literal.expression, path, paths)
-        |> (paths) => _pathsInSpecOption(literal.returnType, path, paths)
-    (block: BlockExpression) => _pathsInExpression(block.value, path, _pathsInStatements(block.statements, path, acc))
-    (matched: MatchExpression) => fold(matched.arms, _pathsInExpression(matched.subject, path, acc),
-        (paths, arm) => _pathsInArm(arm, path, paths))
-    (operation: BuiltinOpExpression) => _pathsInExpression(operation.parameters, path,
-        _pathsInSpec(operation.type, path, acc))
-    (pinned: PinSetExpression) => acc
-        |> (paths) => _pathsInExpression(pinned.subject, path, paths)
-        |> (paths) => _pathsInExpression(pinned.target, path, paths)
-        |> (paths) => _pathsInExpression(pinned.value, path, paths)
-    (created: NewExpression) => _pathsInExpression(created.parameter, path, _pathsInSpec(created.type, path, acc))
-    (created: NewEnumExpression) => fold(created.fieldArguments, acc,
-        (paths, argument) => _pathsInExpression(argument.value, path, paths))
-        |> (paths) => _pathsInSpecs(created.typeParameters, path, paths)
-    (coalesce: CoalesceExpression) => _pathsInExpression(coalesce.fallback, path,
-        _pathsInExpression(coalesce.subject, path, acc))
-    (pipe: PipeExpression) => _pathsInExpression(pipe.stage, path, _pathsInExpression(pipe.subject, path, acc))
-    (interpolation: InterpolatedStringExpression) => fold(interpolation.parts, acc,
-        (paths, part) => _pathsInPart(part, path, paths))
-    (read: ArrayReadExpression) => _pathsInExpression(read.index, path, _pathsInExpression(read.object, path, acc))
-    (conversion: ConvertExpression) => _pathsInSpec(conversion.target, path,
-        _pathsInExpression(conversion.inner, path, acc))
-    (rebuilt: WithExpression) => _pathsInExpression(rebuilt.replacements, path,
-        _pathsInExpression(rebuilt.subject, path, acc))
-    (loop: LoopExpression) => fold(loop.parameters, _pathsInExpression(loop.body, path, acc),
-        (paths, parameter) => _pathsInExpression(parameter, path, paths))
-    (recur: RecurExpression) => fold(recur.arguments, acc,
-        (paths, argument) => _pathsInExpression(argument, path, paths))
-    (stub: LazyExpression) => _pathsInSpec(stub.targetType, path, acc)
-    (:LiteralExpression) => acc
-
-fun _pathsInPart(part: InterpolationPart, path: List<String>,
-    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
-  ret match(part)
-    (slot: InterpolationSlot) => _pathsInExpression(slot.expression, path, acc)
-    (:InterpolationText) => acc
+  let own = match(expression.asLambda())
+    (literal: LambdaExpression) if !contains(acc, literal.lineRef) => put(acc, literal.lineRef, path)
+    () => acc
+  ret fold(expression.children(), own, (paths, child) => match(child)
+    (one: ExpressionChild) => _pathsInExpression(one.expression, path, paths)
+    (one: StatementChild) => _pathsInStatement(one.statement, path, paths)
+    (one: TypeChild) => _pathsInSpec(one.spec, path, paths)
+    (one: EntryChild) => _pathsInExpression(one.entry.value, path, paths)
+    (one: ArmChild) => _pathsInArm(one.arm, path, paths))
 
 fun _pathsInExpressionOption(expression: Expression|None, path: List<String>,
     acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>

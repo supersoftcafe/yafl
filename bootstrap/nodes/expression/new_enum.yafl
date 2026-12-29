@@ -1,0 +1,119 @@
+# bootstrap/nodes/expression/new_enum.yafl — NewEnumExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/new.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::EnumTree
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# The construction of one variant of an enum: what its constructor's body holds.
+class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fieldArguments: List<FieldArgument>,
+    typeParameters: List<TypeSpec>) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "NewEnum"
+
+  fun own(): List<String>
+    ret concat(listOf(rootName, leafName), map(fieldArguments, (argument) => argument.name))
+
+  fun children(): List<Child>
+    ret concat(expressionChildren(map(fieldArguments, (argument) => argument.value)), typeChildren(typeParameters))
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(fieldArguments = zipMap(fieldArguments, expressionsOf(replacements),
+        (argument, value) => with argument(value = value)), typeParameters = typesOf(replacements))
+
+  # A construction builds exactly one variant, so its type is the LEAF — read
+  # from the declaration, never from a spec instance in hand (which may be a
+  # stale copy).
+  fun getType(resolver: Resolver): None|TypeSpec
+    ret match(findEnum(resolver, rootName))
+      (root: EnumStatement) => match(findVariant(root, leafName))
+        (found: VariantAt) => found.vaNode.enumSpec
+        () => root.enumSpec
+      () => None
+
+  # Each construction argument is compiled against its declared FIELD type: the
+  # argument node owns any boxing toward it, and the constructed value owns its
+  # own conversion to the receiver.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    fun fieldsOfLeaf(root: EnumStatement): List<Statement>
+      ret match(asEnumVariant(root.enumSpec))
+        (sp: EnumSpec) if contains(sp.allLeafNames, leafName) => forceNth(collectLeafFieldSets(root, List()),
+            indexOfString(sp.allLeafNames, leafName))
+        () => List()
+    let leafFields = match(soleItem(findType(resolver, rootName)))
+      (f: Found) => match(f.statement)
+        (root: EnumStatement) => fieldsOfLeaf(root)
+        (o: Statement) => List<Statement>()
+      () => List<Statement>()
+    let out = fold(fieldArguments, (args = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
+        (st, fa) => fa.value.compile(resolver, letTypeOf(letNamed(leafFields, fa.name)))
+            |> (o) => (args = append(st.args, with fa(value = o.expression)), globals = concat(st.globals, o.globals),
+                hints = mergeHints(st.hints, o.hints)))
+    ret ExprOut(converted(with this(fieldArguments = out.args), expected, resolver), out.globals, out.hints)
+
+  fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret fold(fieldArguments, noErrs(), (errors, argument) => union(errors, argument.value.check(resolver, None)))
+
+  fun generate(resolver: Resolver): OperationBundle
+    ret _genNewEnum(this, resolver, false)
+
+  fun generatePinned(resolver: Resolver): OperationBundle
+    ret _genNewEnum(this, resolver, true)
+
+  # Names only, sorted: the values are deliberately not dumped (astdump.py prints the
+  # dict's keys).
+  fun label(): String
+    ret $"{rootName}|{leafName}|{join(sort(map(fieldArguments, (argument) => argument.name)), ",")}"
+
+  fun dumpChildren(_depth: Int, out: String): String|None
+    ret out
+
+  fun layout(): Doc
+    ret text(leafName)
+
+  fun renamed(names: Dict<String, String>): Expression|None
+    fun other(name: String): String
+      ret get(names, name) ?? name
+    ret with this(rootName = other(rootName), leafName = other(leafName),
+        fieldArguments = map(fieldArguments, (argument) => with argument(name = other(argument.name))))
+
+  fun instantiation(): Instantiation|None
+    ret Instantiation(rootName, typeParameters)
+
+  # The specialised enum's variant tree carries specialised names, so the leaf's must
+  # match.
+  fun specialised(): Expression|None
+    ret with this(rootName = specialisedName(rootName, typeParameters),
+        leafName = specialisedName(leafName, typeParameters), typeParameters = List())
+
+# One constructor argument: the declared field's name, and the argument. Never a bare
+# name: what renames expressions rewrites this one like any other (Python's
+# NewEnumExpression.field_args dict entry).
+class FieldArgument(name: String, value: Expression)
+
+fun _genNewEnum(ne: NewEnumExpression, resolver: Resolver, pinned: Bool): OperationBundle
+  fun construct(rootSpec: TypeSpec): OperationBundle
+    let arguments = ne.fieldArguments
+    ret classifyRepr(rootSpec, resolver)
+        |> (repr) => reprConstructEnumValue(repr, ne.leafName, arguments, resolver, pinned)
+  ret match(findEnum(resolver, ne.rootName))
+    (root: EnumStatement) => match(root.enumSpec)
+      (rootSpec: TypeSpec) => construct(rootSpec)
+      () => emptyBundle() # unreachable: compile always fills enumSpec before generate
+    () => emptyBundle() # unreachable

@@ -12,6 +12,7 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Expression
 import Bootstrap::StdlibCandidates
 
 
@@ -24,13 +25,17 @@ fun hashName(name: String, lineRef: LineRef): String
 # An entry the compiler makes up around `value`: it begins where the value
 # does and marks no source text of its own (TupleEntryExpression.invented).
 fun madeEntry(name: String, spread: Bool, value: Expression): TupleEntryExpression
-  ret TupleEntryExpression(name, spread, value, inventedAt(value.lineRef))
+  ret TupleEntryExpression(name, spread, value, inventedAt(value.position()))
 
 fun oneEntryTuple(value: Expression, lineRef: LineRef): Expression
   ret TupleExpression(lineRef, listOf(madeEntry("", false, value)))
 
 fun twoEntryTuple(first: Expression, second: Expression, lineRef: LineRef): Expression
   ret TupleExpression(lineRef, listOf(madeEntry("", false, first), madeEntry("", false, second)))
+
+# The name a call calls, when it calls one.
+fun calledName(expression: Expression): NamedExpression|None
+  ret expression.asCall() ?> (call: CallExpression) => call.function.asName()
 
 fun callNamed(name: String, arguments: Expression, lineRef: LineRef): Expression
   ret CallExpression(lineRef, NamedExpression(lineRef, name, List()), arguments, None)
@@ -51,11 +56,9 @@ fun foldBinary(operator: String, operatorAt: LineRef, lhs: Expression, rhs: Expr
   # A `~x` operand's inner expression, when the operand is exactly the
   # complement call the unary parser built (`` `~` ``(x)).
   fun inverted(operand: Expression): Expression|None
-    ret match(operand)
-      (call: CallExpression(function = name: NamedExpression, parameter = tuple: TupleExpression)) if name.name == "`~`"
-          && isEmpty(dropOne(tuple.expressions)) => match(head(tuple.expressions))
-        (only: TupleEntryExpression) => only.value
-        () => None
+    ret match(calledName(operand), operand.asCall() ?> (call: CallExpression) => call.parameter.asTuple())
+      (name: NamedExpression, tuple: TupleExpression) if name.name == "`~`" && isEmpty(dropOne(tuple.expressions)) =>
+          head(tuple.expressions) ?> (only: TupleEntryExpression) => only.value
       () => None
 
   if operator != "&"
@@ -77,13 +80,12 @@ fun operatorCall(operator: String, operatorAt: LineRef, lhs: Expression, rhs: Ex
 # inside a slot is lowered before the string that holds it (parser.py
 # __lower_parse_forms).
 fun lowerParseForms(statements: List<Statement>): List<Statement>
-  fun lowered(expression: Expression): Expression|None
-    ret match(expression)
-      (pipe: PipeExpression) => lowerPipe(pipe.subject, pipe.stage)
-      (interpolated: InterpolatedStringExpression) => lowerInterpolation(interpolated)
-      () => None
+  ret rewriteStatements(statements, onExpressions((expression) => expression.lowered()))
 
-  ret rewriteStatements(statements, onExpressions(lowered))
+interface ParseForm
+  # What a form that exists only as the parser read it stands for.
+  fun lowered(): Expression|None
+    ret None
 
 
 # ── Interpolated strings ─────────────────────────────────────────────────────
@@ -135,7 +137,7 @@ fun [tail] _concatOf(operands: List<Expression>, count: Int, lineRef: LineRef): 
 fun _joined(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
   ret BuiltinOpExpression(lineRef, BuiltinSpec(lineRef, "str"), StringExpression(lineRef, "str_concat_n", ""),
       TupleExpression(lineRef,
-          map(prepend(IntegerExpression(lineRef, count, 32, ""), operands),
+          map(prepend<Expression>(IntegerExpression(lineRef, count, 32, ""), operands),
               (operand) => madeEntry("", false, operand))))
 
 
@@ -150,28 +152,31 @@ let _pipeTempPrefix = "$pipe@"
 # subject to $pipe@hash and substitutes; any other stage becomes
 # stage(subject), the subject wrapped in a tuple unless it is one.
 fun lowerPipe(subject: Expression, stage: Expression): Expression
-  let lineRef = stage.lineRef
+  let lineRef = stage.position()
   let temporary = _pipeTempPrefix + hash6(lineRef.filename, lineRef.line, lineRef.offset)
   let binding = LetStatement(lineRef, temporary, None, List(), List(), List(), subject, None, false, "",
       inventedAt(lineRef))
   if placeholderCount(stage) == 1
     ret BlockExpression(lineRef, listOf(binding), _filled(stage, temporary), "")
-  ret match(stage)
+  ret match(stage.asLambda())
     (stageLambda: LambdaExpression) => BlockExpression(lineRef, listOf(binding), _betaReduced(stageLambda, temporary),
         "")
-    () => CallExpression(lineRef, stage, subject is TupleExpression ? subject : oneEntryTuple(subject, subject.lineRef),
-        None)
+    () => CallExpression(lineRef, stage, subject.asTuple() ?? oneEntryTuple(subject, subject.position()), None)
 
 # A stage's `_` placeholder replaced by the intermediate.
 fun _filled(stage: Expression, temporary: String): Expression
   fun entry(tupleEntry: TupleEntryExpression): TupleEntryExpression
-    ret _isHole(tupleEntry.value) ? with tupleEntry(value = NamedExpression(stage.lineRef, temporary, List()))
+    ret _isHole(tupleEntry.value) ? with tupleEntry(value = NamedExpression(stage.position(), temporary, List()))
         : tupleEntry
 
-  ret match(stage)
-    (call: CallExpression(parameter = tuple: TupleExpression)) =>
+  ret match(stage.asCall(), _stageArguments(stage))
+    (call: CallExpression, tuple: TupleExpression) =>
         with call(parameter = with tuple(expressions = map(tuple.expressions, entry)))
     () => stage
+
+# A call stage's arguments.
+fun _stageArguments(stage: Expression): TupleExpression|None
+  ret stage.asCall() ?> (call: CallExpression) => call.parameter.asTuple()
 
 # Beta-reduction, capture-avoiding as parser.py's: the outer block (made by
 # lowerPipe) binds the subject to the intermediate, and an inner block binds
@@ -192,40 +197,18 @@ fun _betaReduced(stageLambda: LambdaExpression, temporary: String): Expression
 # Whether a stage lowers to blocks that bind the piped value (a lambda, or a
 # call with one `_` placeholder) rather than to a call of the stage.
 fun pipeBindsSubject(stage: Expression): Bool
-  ret stage is LambdaExpression || placeholderCount(stage) == 1
+  ret stage.asLambda() is LambdaExpression || placeholderCount(stage) == 1
 
 # How many `_` placeholders a call stage's arguments hold.
 fun placeholderCount(stage: Expression): Int
-  ret match(stage)
-    (:CallExpression(parameter = tuple: TupleExpression)) => fold(tuple.expressions, 0,
-        (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
+  ret match(_stageArguments(stage))
+    (tuple: TupleExpression) => fold(tuple.expressions, 0, (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
     () => 0
 
 fun _isHole(expression: Expression): Bool
-  ret match(expression)
+  ret match(expression.asName())
     (:NamedExpression(name = *"_")) => true
     () => false
-
-# Where an expression starts, read from its shape (parser.py
-# __expression_start): a call at its callee, or at its own position when that
-# comes first (an operator is written between its operands, and `a op b` sits
-# where it starts, a leading bracket included); a dot or ternary at its left
-# or condition; a pipeline where its lowering starts, at the piped value when
-# the stage binds it, else at the stage it calls; a match at its subject (the
-# `is`/`!is` sugar is a match over its left operand); anything else at its own
-# position.
-fun expressionStart(expression: Expression): LineRef
-  fun earlier(first: LineRef, second: LineRef): LineRef
-    ret second.line < first.line || second.line == first.line && second.offset < first.offset ? second : first
-
-  ret match(expression)
-    (call: CallExpression) => earlier(expressionStart(call.function), call.lineRef)
-    (dot: DotExpression) => expressionStart(dot.base)
-    (ternary: TernaryExpression) => expressionStart(ternary.condition)
-    (pipe: PipeExpression) => expressionStart(pipeBindsSubject(pipe.stage) ? pipe.subject : pipe.stage)
-    (matched: MatchExpression) => expressionStart(matched.subject)
-    () => expression.lineRef
-
 
 # ══ Constructors (pyast/utils.py) ════════════════════════════════════════════
 
@@ -480,8 +463,9 @@ fun _splitTupleDestructure(statement: Statement): List<Statement>|None
     ret zipFold(typed(destructure), entries, List<Statement>(), boundAlone)
 
   ret match(statement)
-    (destructure: DestructureStatement(defaultValue = tuple: TupleExpression)) if fits(destructure,
-        tuple.expressions) => split(destructure, tuple.expressions)
+    (destructure: DestructureStatement(defaultValue = value: Expression)) => match(value.asTuple())
+      (tuple: TupleExpression) if fits(destructure, tuple.expressions) => split(destructure, tuple.expressions)
+      () => None
     () => None
 
 # The statement, split as _splitTupleDestructure splits it.

@@ -9,7 +9,18 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Expression
 import Bootstrap::Types::Algebra
+
+# What the dump asks of an expression, beside its kind, its place and its children.
+interface Dumped
+  # The rest of its line.
+  fun label(): String
+    ret ""
+
+  # The dump of its children, when it is not each of them in turn.
+  fun dumpChildren(_depth: Int, _out: String): String|None
+    ret None
 
 fun _dLine(out: String, depth: Int, kind: String, lineRef: LineRef, extra: String) =>
     $"{out}{_indentOf(depth)}{kind}|{lineRef.line}:{lineRef.offset}:{lineRef.length}|{extra}\n"
@@ -53,20 +64,20 @@ fun _hexByte(v: Int)
 
 # ── type spelling ────────────────────────────────────────────────────────────
 
-fun _tyStr(o: TypeSpec|None)
+fun typeLabel(o: TypeSpec|None)
   ret match(o)
     (ty: TypeSpec) => _tyOf(ty)
     () => "-"
 
 fun _tyOf(ty: TypeSpec)
   fun angled(parameters: List<TypeSpec>): String
-    ret isEmpty(parameters) ? "" : $"<{_tyList(parameters)}>"
+    ret isEmpty(parameters) ? "" : $"<{typeLabels(parameters)}>"
   ret match(ty)
     (n: NamedSpec) => $"N({n.name}{angled(n.typeParameters)})"
     (b: BuiltinSpec) => $"B({b.typeName})"
     (t2: TupleSpec) => $"T({_tyEnts(t2.entries)})"
     (u: CombinationSpec) => $"U({_joinBar(u.types)})"
-    (c: CallableSpec) => $"F({_tyOf(c.parameters)}->{_tyStr(c.result)})"
+    (c: CallableSpec) => $"F({_tyOf(c.parameters)}->{typeLabel(c.result)})"
     (g: GenericPlaceholderSpec) => $"G({g.name})"
     (c2: ClassSpec) => $"C({c2.name}{angled(c2.typeParameters)})"
     (af: ArrayFieldSpec) => "ArrayFieldSpec"
@@ -76,7 +87,7 @@ fun _tyOf(ty: TypeSpec)
     (e: EnumSpec) => $"E({e.rootName}:{join(sort(e.validLeafNames), ",")})"
     (ls: LazyStubSpec) => "LazyStubSpec"
 
-fun _tyList(ts: List<TypeSpec>) => join(map(ts, _tyOf), ",")
+fun typeLabels(ts: List<TypeSpec>) => join(map(ts, _tyOf), ",")
 fun _joinBar(ts: List<TypeSpec>) => join(map(ts, _tyOf), "|")
 fun _tyEnts(es: List<TupleEntrySpec>) => join(map(es, _tyEnt), ",")
 
@@ -84,7 +95,7 @@ fun _tyEnt(en: TupleEntrySpec)
   let d = match(en.default)
     (x: Expression) => "=D"
     () => ""
-  ret $"{en.name}:{_tyStr(en.type)}{d}"
+  ret $"{en.name}:{typeLabel(en.type)}{d}"
 
 fun _attrsStr(attributes: List<Attribute>)
   if isEmpty(attributes)
@@ -104,128 +115,47 @@ fun _wheresStr(ws: List<TypeSpec>) => join(map(ws, _tyOf), ",")
 
 fun _dumpExprOpt(o: Expression|None, depth: Int, out: String)
   ret match(o)
-    (x: Expression) => _dumpExpr(x, depth, out)
+    (x: Expression) => dumpExpression(x, depth, out)
     () => $"{out}{_indentOf(depth)}None|-|\n"
 
-fun _dumpExpr(x: Expression, depth: Int, out: String)
-  fun argumentNames(ne: NewEnumExpression): String
-    ret join(sort(map(ne.fieldArguments, (fa) => fa.name)), ",")
-  ret match(x)
-    (i: IntegerExpression) => _dLine(out, depth, "Int", i.lineRef, $"{i.value}:{i.precision}:{pyRepr(i.text)}")
-    (f: FloatExpression) => _dLine(out, depth, "Float", f.lineRef, $"{f.value}:{f.precision}:{pyRepr(f.text)}")
-    (b: BoolExpression) => _dLine(out, depth, "Bool", b.lineRef, b.value ? "True" : "False")
-    (s2: StringExpression) => _dLine(out, depth, "Str", s2.lineRef, $"{pyRepr(s2.value)}:{pyRepr(s2.text)}")
-    (r: RegexExpression) => _dLine(out, depth, "Regex", r.lineRef, pyRepr(r.pattern))
-    (n: NamedExpression) => _dLine(out, depth, "Name", n.lineRef, $"{n.name}|{_tyList(n.typeParameters)}")
-    (d: DotExpression) => _dLine(out, depth, "Dot", d.lineRef, _dotLabel(d)) |> (s1) => _dumpExpr(d.base, depth + 1, s1)
-    (c: CallExpression) => _dLine(out, depth, "Call", c.lineRef, "")
-        |> (s1) => _dumpExpr(c.function, depth + 1, s1)
-        |> (s2) => _dumpExpr(c.parameter, depth + 1, s2)
-    (tu: TupleExpression) => _dLine(out, depth, "Tuple", tu.lineRef, "")
-        |> (s1) => _dumpTupEnts(tu.expressions, tu.lineRef, depth + 1, s1)
-    (t3: TernaryExpression) => _dLine(out, depth, "Ternary", t3.lineRef, "")
-        |> (s1) => _dumpExpr(t3.condition, depth + 1, s1)
-        |> (s2) => _dumpExpr(t3.trueResult, depth + 1, s2)
-        |> (s3) => _dumpExpr(t3.falseResult, depth + 1, s3)
-    # returnType IS compared by eqExpr, and the lambda-lifting passes read it, so
-    # it belongs in the dump — a contract that cannot see it reports two
-    # DIFFERENT trees as equal. `tyStr` is the existing TypeSpec|None speller.
-    (lm: LambdaExpression) => _dLine(out, depth, "Lambda", lm.lineRef, _tyStr(lm.returnType))
-        |> (s1) => _dumpStmt(lm.parameters, depth + 1, s1)
-        |> (s2) => _dumpExpr(lm.expression, depth + 1, s2)
-    (bk: BlockExpression) => _dLine(out, depth, "Block", bk.lineRef, bk.tag)
-        |> (s1) => _dumpStmts(bk.statements, depth + 1, s1)
-        |> (s2) => _dumpExpr(bk.value, depth + 1, s2)
-    (m: MatchExpression) => _dLine(out, depth, "Match", m.lineRef, "")
-        |> (s1) => _dumpExpr(m.subject, depth + 1, s1)
-        |> (s2) => _dumpArms(m.arms, depth + 1, s2)
-    (bo: BuiltinOpExpression) => _dLine(out, depth, "BuiltinOp", bo.lineRef, _tyOf(bo.type))
-        |> (s1) => _dumpExpr(bo.op, depth + 1, s1)
-        |> (s2) => _dumpExpr(bo.parameters, depth + 1, s2)
-    (ps: PinSetExpression) => _dLine(out, depth, "PinSet", ps.lineRef, "")
-        |> (s1) => _dumpExpr(ps.subject, depth + 1, s1)
-        |> (s2) => _dumpExpr(ps.target, depth + 1, s2)
-        |> (s3) => _dumpExpr(ps.value, depth + 1, s3)
-    (ng: NothingExpression) => _dLine(out, depth, "Nothing", ng.lineRef, "")
-    # Names only, SORTED — the value expressions are deliberately not dumped
-    # (Python's astdump prints the dict keys; keep the bytes identical).
-    (ne: NewEnumExpression) => _dLine(out, depth, "NewEnum", ne.lineRef,
-        $"{ne.rootName}|{ne.leafName}|{argumentNames(ne)}")
-    (nw: NewExpression) => _dLine(out, depth, "New", nw.lineRef, _tyOf(nw.type))
-        |> (s1) => _dumpExpr(nw.parameter, depth + 1, s1)
-    (ar: ArrayReadExpression) => _dLine(out, depth, "ArrayRead", ar.lineRef, "")
-        |> (s1) => _dumpExpr(ar.object, depth + 1, s1)
-        |> (s2) => _dumpExpr(ar.index, depth + 1, s2)
-    # Compile-phase only — the parser never builds one.
-    (wx: WithExpression) => _dLine(out, depth, "With", wx.lineRef, "")
-        |> (s1) => _dumpExpr(wx.subject, depth + 1, s1)
-        |> (s2) => _dumpExpr(wx.replacements, depth + 1, s2)
-    (cv: ConvertExpression) => _dLine(out, depth, "Convert", cv.lineRef, _tyOf(cv.target))
-        |> (s1) => _dumpExpr(cv.inner, depth + 1, s1)
-    (qq: CoalesceExpression) => _dLine(out, depth, "Coalesce", qq.lineRef, "")
-        |> (s1) => _dumpExpr(qq.subject, depth + 1, s1)
-        |> (s2) => _dumpExpr(qq.fallback, depth + 1, s2)
-    # Never dumped: fixupProgram lowers every pipeline before a dump can see it.
-    (pp: PipeExpression) => _dLine(out, depth, "Pipe", pp.lineRef, "")
-        |> (s1) => _dumpExpr(pp.subject, depth + 1, s1)
-        |> (s2) => _dumpExpr(pp.stage, depth + 1, s2)
-    # Never dumped: fixupProgram lowers every interpolated string first.
-    (ip: InterpolatedStringExpression) => fold(ip.parts, _dLine(out, depth, "Interp", ip.lineRef, ""),
-        (acc, part) => match(part)
-          (sl: InterpolationSlot) => _dumpExpr(sl.expression, depth + 1, acc)
-          (t2: InterpolationText) => acc)
-    # tail_loop lowering only — exercised by the tail-stage contract.
-    (lp: LoopExpression) => _dLine(out, depth, "Loop", lp.lineRef, join(_loopParamNames(lp.parameters, List()), ","))
-        |> (s1) => _dumpExpr(lp.body, depth + 1, s1)
-    (rc: RecurExpression) => _dumpExprs(rc.arguments, depth + 1,
-        _dLine(out, depth, "Recur", rc.lineRef, String(rc.index)))
-    (lz: LazyExpression) => _dLine(out, depth, "Lazy", lz.lineRef,
-        $"{lz.stubName}:{_tyOf(lz.targetType)}{_lazyCapMark(lz.capturedClass)}{lz.stubOnly ? "!stub" : ""}")
+fun dumpExpression(expression: Expression, depth: Int, out: String): String
+  let line = _dLine(out, depth, expression.kind(), expression.position(), expression.label())
+  ret expression.dumpChildren(depth + 1, line)
+      ?? fold(expression.children(), line, (dumped, child) => _dumpChild(child, depth + 1, dumped))
 
-fun _lazyCapMark(c: String|None)
-  ret match(c)
-    (n: String) => $"!cap={n}"
-    () => ""
-
-fun _loopParamNames(ps: List<Expression>, acc: List<String>): List<String>
-  fun add(names: List<String>, p: Expression): List<String>
-    ret match(p)
-      (nm: NamedExpression) => append(names, nm.name)
-      (o: Expression) => names
-  ret fold(ps, acc, add)
-
-fun _dumpExprs(es: List<Expression>, depth: Int, out: String) => fold(es, out, (o, x) => _dumpExpr(x, depth, o))
-
-fun _dumpTupEnts(es: List<TupleEntryExpression>, lineRef: LineRef, depth: Int, out: String)
-  ret fold(es, out,
-      (o, en) => _dumpExpr(en.value, depth + 1,
-          _dLine(o, depth, "Entry", en.lineRef, $"{en.name}|{en.spread ? "*" : ""}")))
-
-fun _dumpArms(arms: List<MatchArm>, depth: Int, out: String) => fold(arms, out, (o, a) => _dumpArm(a, depth, o))
+# A type is part of its expression's own line.
+fun _dumpChild(child: Child, depth: Int, out: String): String
+  ret match(child)
+    (one: ExpressionChild) => dumpExpression(one.expression, depth, out)
+    (one: StatementChild) => _dumpStmt(one.statement, depth, out)
+    (one: EntryChild) => dumpExpression(one.entry.value, depth + 1,
+        _dLine(out, depth, "Entry", one.entry.lineRef, $"{one.entry.name}|{one.entry.spread ? "*" : ""}"))
+    (one: ArmChild) => _dumpArm(one.arm, depth, out)
+    (:TypeChild) => out
 
 fun _dumpArm(a: MatchArm, depth: Int, out: String)
   let lits = _dumpPattern(a.pattern, depth + 1, _dLine(out, depth, "Arm", a.lineRef, ""))
   let guarded = match(a.guard)
-    (g2: Expression) => _dumpExpr(g2, depth + 2,
+    (g2: Expression) => dumpExpression(g2, depth + 2,
         _dumpStmts(a.lets, depth + 2, _dLine(lits, depth + 1, "Guard", a.lineRef, "")))
     () => lits
-  ret _dumpExpr(a.body, depth + 1, guarded)
+  ret dumpExpression(a.body, depth + 1, guarded)
 
 fun _dumpValues(ls: List<MatchValue>, depth: Int, out: String): String
   ret fold(ls, out, (o, l) => _dumpValue(l, depth, o))
 
 fun _dumpPattern(p: MatchPattern, depth: Int, out: String): String
   ret _dumpFields(p.fields, depth + 1,
-      _dumpValues(p.values, depth + 1, _dLine(out, depth, "Pattern", p.lineRef, $"{p.name}|{_tyStr(p.typeSpec)}")))
+      _dumpValues(p.values, depth + 1, _dLine(out, depth, "Pattern", p.lineRef, $"{p.name}|{typeLabel(p.typeSpec)}")))
 
 fun _dumpFields(fs: List<MatchField>, depth: Int, out: String): String
   ret fold(fs, out, (o, f) => _dumpPattern(f.pattern, depth + 1, _dLine(o, depth, "Field", f.lineRef, f.field)))
 
 fun _dumpValue(l: MatchValue, depth: Int, out: String): String
   ret match(l)
-    (x: MatchValueExpression) => _dumpExpr(x.expression, depth, out)
-    (r: MatchRange) => _dumpExpr(r.high, depth + 1,
-        _dumpExpr(r.low, depth + 1, _dLine(out, depth, "Range", r.lineRef, "")))
+    (x: MatchValueExpression) => dumpExpression(x.expression, depth, out)
+    (r: MatchRange) => dumpExpression(r.high, depth + 1,
+        dumpExpression(r.low, depth + 1, _dLine(out, depth, "Range", r.lineRef, "")))
 
 
 # ── statement walk ───────────────────────────────────────────────────────────
@@ -235,14 +165,14 @@ fun _dumpStmts(ss: List<Statement>, depth: Int, out: String) => fold(ss, out, (o
 fun _dumpStmt(st: Statement, depth: Int, out: String)
   ret match(st)
     (f: FunctionStatement) => _dLine(out, depth, "Fun", f.lineRef,
-        $"{f.name}|{_attrsStr(f.attributes)}|{_gensStr(f.typeParameters)}|{_tyStr(f.returnType)}|{_wheresStr(f.traitParameters)}")
+        $"{f.name}|{_attrsStr(f.attributes)}|{_gensStr(f.typeParameters)}|{typeLabel(f.returnType)}|{_wheresStr(f.traitParameters)}")
         |> (s1) => _dumpStmt(f.parameters, depth + 1, s1)
         |> (s2) => _dumpExprOpt(f.body, depth + 1, s2)
     (d: DestructureStatement) => _dLine(out, depth, "Destructure", d.lineRef,
-        $"{d.name}|{_attrsStr(d.attributes)}|{_tyStr(d.declaredType)}")
+        $"{d.name}|{_attrsStr(d.attributes)}|{typeLabel(d.declaredType)}")
         |> (s1) => _dumpStmts(d.targets, depth + 1, s1)
     (l: LetStatement) => _dLine(out, depth, "Let", l.lineRef,
-        $"{l.name}|{_attrsStr(l.attributes)}|{_gensStr(l.typeParameters)}|{_tyStr(l.declaredType)}")
+        $"{l.name}|{_attrsStr(l.attributes)}|{_gensStr(l.typeParameters)}|{typeLabel(l.declaredType)}")
         |> (s1) => _dumpExprOpt(l.defaultValue, depth + 1, s1)
     (c: ClassStatement) => _dLine(out, depth, c.isInterface ? "Interface" : "Class", c.lineRef,
         $"{c.name}|{_attrsStr(c.attributes)}|{_gensStr(c.typeParameters)}|{_wheresStr(c.implements)}|{_wheresStr(c.traitParameters)}")
@@ -254,21 +184,21 @@ fun _dumpStmt(st: Statement, depth: Int, out: String)
         |> (s2) => _dumpStmts(e.variants, depth + 1, s2)
     (ta: TypeAliasStatement) => _dLine(out, depth, "Typealias", ta.lineRef,
         $"{ta.name}|{_gensStr(ta.typeParameters)}|{_tyOf(ta.type)}")
-    (r: ReturnStatement) => _dumpExpr(r.value, depth + 1, _dLine(out, depth, "Ret", r.lineRef, String(r.index)))
+    (r: ReturnStatement) => dumpExpression(r.value, depth + 1, _dLine(out, depth, "Ret", r.lineRef, String(r.index)))
     (i2: IfStatement) => _dLine(out, depth, "If", i2.lineRef, "")
         |> (s0) => _dumpStmts(i2.lets, depth + 1, s0)
-        |> (s1) => _dumpExpr(i2.condition, depth + 1, s1)
+        |> (s1) => dumpExpression(i2.condition, depth + 1, s1)
         |> (s2) => _dumpStmts(i2.trueBlock, depth + 1, s2)
         |> (s3) => _dumpStmts(i2.falseBlock, depth + 1, s3)
     (ei: ElseIfStatement) => _dLine(out, depth, "ElseIf", ei.lineRef, "")
         |> (s0) => _dumpStmts(ei.lets, depth + 1, s0)
-        |> (s1) => _dumpExpr(ei.condition, depth + 1, s1)
+        |> (s1) => dumpExpression(ei.condition, depth + 1, s1)
         |> (s2) => _dumpStmts(ei.body, depth + 1, s2)
     (el: ElseStatement) => _dLine(out, depth, "Else", el.lineRef, "") |> (s1) => _dumpStmts(el.body, depth + 1, s1)
-    (ac: ActionStatement) => _dLine(out, depth, "Action", ac.lineRef, "") |> (s1) => _dumpExpr(ac.action, depth + 1, s1)
+    (ac: ActionStatement) => _dLine(out, depth, "Action", ac.lineRef, "") |> (s1) => dumpExpression(ac.action, depth + 1, s1)
     (fa: FieldAssignStatement) => _dLine(out, depth, "FieldAssign", fa.lineRef, "")
-        |> (s1) => _dumpExpr(fa.target, depth + 1, s1)
-        |> (s2) => _dumpExpr(fa.value, depth + 1, s2)
+        |> (s1) => dumpExpression(fa.target, depth + 1, s1)
+        |> (s2) => dumpExpression(fa.value, depth + 1, s2)
     (im: ImportStatement) => _dLine(out, depth, "ImportStatement", im.lineRef, "")
     (ns: NamespaceStatement) => _dLine(out, depth, "NamespaceStatement", ns.lineRef, "")
     (inst: TraitInstanceStatement) => _dLine(out, depth, "TraitInstance", inst.lineRef,
@@ -278,9 +208,3 @@ fun _dumpStmt(st: Statement, depth: Int, out: String)
 # Python's dump is `"\n".join(out) + "\n"` — an EMPTY statement list (a file
 # monomorphisation pruned to nothing) still prints one newline.
 fun dumpProgram(statements: List<Statement>) => isEmpty(statements) ? "\n" : _dumpStmts(statements, 0, "")
-
-# A field read's label: the member, and its position once names are erased.
-fun _dotLabel(d: DotExpression): String
-  ret match(d.index)
-    (i: Int) => $"{d.member}#{i}"
-    () => d.member

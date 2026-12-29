@@ -17,6 +17,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ir::Ops
 import Bootstrap::Lower::Ast::HoistNested
+import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -52,7 +53,7 @@ fun _liftInFunction(function: FunctionStatement): Statement
       (nested: FunctionStatement) => _liftInFunction(nested)
       () => statement
 
-  ret match(function.body)
+  ret match(function.body ?> (body: Expression) => body.asBlock())
     (body: BlockExpression) => map(body.statements, deeper)
         |> (statements) => _lifted(with function(body = with body(statements = statements)), statements)
     () => function
@@ -88,10 +89,10 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
 
   # Counted over the whole body, lambda subtrees included.
   fun counted(acc: _References, expression: Expression): _References
-    ret match(expression)
-      (name: NamedExpression) if contains(siblings, name.name) => with acc(total = put(acc.total, name.name,
+    ret match(expression.asName(), calledName(expression))
+      (name: NamedExpression, _) if contains(siblings, name.name) => with acc(total = put(acc.total, name.name,
           (get(acc.total, name.name) ?? 0) + 1))
-      (:CallExpression(function = name: NamedExpression)) if contains(siblings, name.name) =>
+      (_, name: NamedExpression) if contains(siblings, name.name) =>
           with acc(called = put(acc.called, name.name, (get(acc.called, name.name) ?? 0) + 1))
       () => acc
 
@@ -145,14 +146,14 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
 fun _rewrite(function: FunctionStatement, liftSets: Dict<String, List<String>>,
     parameters: Dict<String, LetStatement>): Statement
   fun arguments(parameter: Expression): List<TupleEntryExpression>
-    ret match(parameter)
+    ret match(parameter.asTuple())
       (tuple: TupleExpression) => tuple.expressions
-      (:NothingExpression) => List()
+      () if parameter.isNothing() => List()
       () => listOf(madeEntry("", false, parameter))
 
   fun call(expression: Expression): Expression|None
-    ret match(expression)
-      (called: CallExpression(function = name: NamedExpression)) => match(get(liftSets, name.name))
+    ret match(expression.asCall(), calledName(expression))
+      (called: CallExpression, name: NamedExpression) => match(get(liftSets, name.name))
         (extras: List<String>) => with called(parameter = TupleExpression(called.lineRef,
             concat(arguments(called.parameter),
                 map(extras, (extra) => madeEntry("", false, NamedExpression(called.lineRef, extra, List(), None))))))

@@ -21,9 +21,9 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Ops
+import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Inference
@@ -49,7 +49,17 @@ fun convertGenericToConcrete(files: List<SourceFile>): (files: List<SourceFile>,
 # wanted at. Requests are deduplicated BY IDENTITY (the ruling: identity =
 # name + ALL type arguments, as TypeIds), keyed by _instanceKey; the request
 # keeps the argument SPECS, which instantiation substitutes into the template.
-class [final] _Request(name: String, arguments: List<TypeSpec>)
+class Instantiation(name: String, arguments: List<TypeSpec>)
+
+interface Instantiating
+  # The generic it names and the type arguments it gives it; None when it can name
+  # none.
+  fun instantiation(): Instantiation|None
+    ret None
+
+  # It naming that instantiation instead, by the instantiation's own name.
+  fun specialised(): Expression|None
+    ret None
 
 # The identity key of an instantiation request. Callers gate on
 # _isConcreteTypeArgs first, where the total spelling IS the identity.
@@ -57,21 +67,21 @@ fun _instanceKey(name: String, arguments: List<TypeSpec>): String
   ret $"{name}|{tiJoin(spellList(arguments))}"
 
 # A first-wins merge: an identity already requested keeps its original request.
-fun _mergeRefs(base: Dict<String, _Request>, extra: Dict<String, _Request>): Dict<String, _Request>
-  fun merged(acc: Dict<String, _Request>, key: String): Dict<String, _Request>
+fun _mergeRefs(base: Dict<String, Instantiation>, extra: Dict<String, Instantiation>): Dict<String, Instantiation>
+  fun merged(acc: Dict<String, Instantiation>, key: String): Dict<String, Instantiation>
     ret match(get(extra, key))
-      (request: _Request) if !contains(acc, key) => put(acc, key, request)
+      (request: Instantiation) if !contains(acc, key) => put(acc, key, request)
       () => acc
 
   ret fold(keys(extra), base, merged)
 
-fun _requested(refs: Dict<String, _Request>, request: _Request): Dict<String, _Request>
+fun _requested(refs: Dict<String, Instantiation>, request: Instantiation): Dict<String, Instantiation>
   let key = _instanceKey(request.name, request.arguments)
   ret contains(refs, key) ? refs : put(refs, key, request)
 
 # The unique name of a monomorphised generic: `name$generic$uid1_uid2`,
 # "unknown" for an argument without one.
-fun _createUniqueName(baseName: String, arguments: List<TypeSpec>): String
+fun specialisedName(baseName: String, arguments: List<TypeSpec>): String
   ret isEmpty(arguments) ? baseName : $"{baseName}$generic${_typeSignature(arguments)}"
 
 fun _typeSignature(arguments: List<TypeSpec>): String
@@ -154,27 +164,26 @@ fun _appearsOutsideUnion(spec: TypeSpec|None, name: String, inUnion: Bool): Bool
 
 # ══ finding instantiations ══════════════════════════════════════════════════
 
-class [final] _Found(data: Dict<String, _Request>, types: Dict<String, _Request>)
+class [final] _Found(data: Dict<String, Instantiation>, types: Dict<String, Instantiation>)
 
 # Every concrete instantiation: a name, a constructor, an enum or a named spec
 # with concrete type arguments is a DATA reference; a class spec a TYPE one.
 fun _findConcreteInstantiations(statements: List<Statement>): _Found
   fun data(found: _Found, name: String, arguments: List<TypeSpec>): _Found
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments)
-        ? with found(data = _requested(found.data, _Request(name, arguments)))
+        ? with found(data = _requested(found.data, Instantiation(name, arguments)))
         : found
 
   fun expression(found: _Found, _scope: Resolver, node: Expression): (state: _Found, replacement: Expression|None)
-    let next = match(node)
-      (name: NamedExpression) => data(found, name.name, name.typeParameters)
-      (created: NewEnumExpression) => data(found, created.rootName, created.typeParameters)
+    let next = match(node.instantiation())
+      (request: Instantiation) => data(found, request.name, request.arguments)
       () => found
     ret (state = next, replacement = None)
 
   fun spec(found: _Found, _scope: Resolver, node: TypeSpec): (state: _Found, replacement: TypeSpec|None)
     let next = match(node)
       (declared: ClassSpec) if !isEmpty(declared.typeParameters) && _isConcreteTypeArgs(declared.typeParameters) =>
-          with found(types = _requested(found.types, _Request(declared.name, declared.typeParameters)))
+          with found(types = _requested(found.types, Instantiation(declared.name, declared.typeParameters)))
       (enumeration: EnumSpec) => data(found, enumeration.rootName, enumeration.typeParameters)
       (named: NamedSpec) => data(found, named.name, named.typeParameters)
       () => found
@@ -263,7 +272,7 @@ fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
   # The redirect inlined: the redirect pass does not reach inside an enum
   # spec's fields, so it would leave this named spec unredirected.
   ret _isConcreteTypeArgs(arguments)
-      ? with named(name = _createUniqueName(named.name, arguments), typeParameters = List())
+      ? with named(name = specialisedName(named.name, arguments), typeParameters = List())
       : with named(typeParameters = arguments)
 
 
@@ -276,7 +285,7 @@ fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
   let parameters = stmtGens(statement)
   if isEmpty(parameters) || isEmpty(arguments)
     ret statement
-  let name = _createUniqueName(stmtName(statement), arguments)
+  let name = specialisedName(stmtName(statement), arguments)
   ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
     (function: FunctionStatement) => with function(name = name, typeParameters = List())
     (variable: LetStatement) => with variable(name = name, typeParameters = List())
@@ -319,14 +328,14 @@ fun _specializedClass(declaration: ClassStatement, name: String, arguments: List
       allSlots = slots)
 
 # Every variant statement's name (all nesting depths) suffixed with the
-# specialisation signature, exactly as _createUniqueName mangles the leaf
+# specialisation signature, exactly as specialisedName mangles the leaf
 # names inside redirected enum specs.
 fun _renameVariantTree(statement: EnumStatement, arguments: List<TypeSpec>): EnumStatement
   ret with statement(variants = map(statement.variants, (variant) => _renamedVariant(variant, arguments)))
 
 fun _renamedVariant(variant: Statement, arguments: List<TypeSpec>): Statement
   ret match(variant)
-    (nested: EnumStatement) => _renameVariantTree(with nested(name = _createUniqueName(nested.name, arguments)),
+    (nested: EnumStatement) => _renameVariantTree(with nested(name = specialisedName(nested.name, arguments)),
         arguments)
     () => variant
 
@@ -367,7 +376,7 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
 
   let formals = fold(statements, Dict<String, List<String>>(), formal)
   # Sorted by name, the arguments' uids, then their deep spellings.
-  fun before(a: _Request, b: _Request): Bool
+  fun before(a: Instantiation, b: Instantiation): Bool
     if a.name != b.name
       ret a.name < b.name
     let aUids = map(a.arguments, uid)
@@ -380,11 +389,11 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
 
   # Each generic's requests, found by its name, in the sorted order.
   let requests = sortBy(values(_mergeRefs(found.data, found.types)), before)
-      |> (sorted) => groupBy(sorted, (request: _Request) => request.name)
+      |> (sorted) => groupBy(sorted, (request: Instantiation) => request.name)
 
   fun specialised(done: (keys: Set<String>, made: List<Statement>), statement: Statement,
-      request: _Request): (keys: Set<String>, made: List<Statement>)
-    let key = $"{_createUniqueName(request.name, request.arguments)}\t{_kind(statement)}"
+      request: Instantiation): (keys: Set<String>, made: List<Statement>)
+    let key = $"{specialisedName(request.name, request.arguments)}\t{_kind(statement)}"
     if contains(done.keys, key)
       ret done
     let made = match(_createSpecializedVersion(statement, request.arguments, formals))
@@ -401,7 +410,7 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
       statement: Statement): (keys: Set<String>, made: List<Statement>)
     ret isEmpty(stmtGens(statement)) ? done
         : match(get(requests, stmtName(statement)))
-          (named: List<_Request>) => fold(named, done, (inner, request) => specialised(inner, statement, request))
+          (named: List<Instantiation>) => fold(named, done, (inner, request) => specialised(inner, statement, request))
           () => done
 
   let existing = fold(statements, Set<String>(),
@@ -425,35 +434,29 @@ fun [tail] _stringsBefore(a: List<String>, b: List<String>): Bool
 # leaf names. The walk is bottom-up, so a reference's arguments already carry
 # this round's inner renames when it is looked up.
 fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List<Statement>
-  fun requested(refs: Dict<String, _Request>, name: String, arguments: List<TypeSpec>): Bool
+  fun requested(refs: Dict<String, Instantiation>, name: String, arguments: List<TypeSpec>): Bool
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments) && contains(refs, _instanceKey(name, arguments))
 
   fun expression(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
-    let redirected = match(node)
-      (name: NamedExpression) if requested(found.data, name.name, name.typeParameters) =>
-          with name(name = _createUniqueName(name.name, name.typeParameters), typeParameters = List())
-      # The specialised enum's variant tree carries mangled names, so the
-      # constructor's leaf must match.
-      (created: NewEnumExpression) if requested(found.data, created.rootName, created.typeParameters) =>
-          with created(rootName = _createUniqueName(created.rootName, created.typeParameters),
-              leafName = _createUniqueName(created.leafName, created.typeParameters), typeParameters = List())
+    let redirected = match(node.instantiation())
+      (request: Instantiation) if requested(found.data, request.name, request.arguments) => node.specialised()
       () => None
     ret (state = state, replacement = redirected)
 
   fun spec(state: Bool, _scope: Resolver, node: TypeSpec): (state: Bool, replacement: TypeSpec|None)
     fun leaves(names: List<String>, arguments: List<TypeSpec>): List<String>
-      ret map(names, (leaf) => _createUniqueName(leaf, arguments))
+      ret map(names, (leaf) => specialisedName(leaf, arguments))
 
     let redirected = match(node)
       (declared: ClassSpec) if requested(found.types, declared.name, declared.typeParameters) =>
-          with declared(name = _createUniqueName(declared.name, declared.typeParameters), typeParameters = List())
+          with declared(name = specialisedName(declared.name, declared.typeParameters), typeParameters = List())
       (enumeration: EnumSpec) if requested(found.data, enumeration.rootName, enumeration.typeParameters) =>
-          with enumeration(rootName = _createUniqueName(enumeration.rootName, enumeration.typeParameters),
+          with enumeration(rootName = specialisedName(enumeration.rootName, enumeration.typeParameters),
               validLeafNames = leaves(enumeration.validLeafNames, enumeration.typeParameters),
               allLeafNames = leaves(enumeration.allLeafNames, enumeration.typeParameters), typeParameters = List(),
               path = leaves(enumeration.path, enumeration.typeParameters))
       (named: NamedSpec) if requested(found.data, named.name, named.typeParameters) =>
-          with named(name = _createUniqueName(named.name, named.typeParameters), typeParameters = List())
+          with named(name = specialisedName(named.name, named.typeParameters), typeParameters = List())
       () => None
     ret (state = state, replacement = redirected)
 
@@ -559,8 +562,8 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
 
   fun expression(state: Dict<String, ClassSpec>, _scope: Resolver,
       node: Expression): (state: Dict<String, ClassSpec>, replacement: Expression|None)
-    ret match(node)
-      (name: NamedExpression(resolvedTraitScope = scope: ClassSpec)) => (state = constraint(state, scope),
+    ret match(node.asName())
+      (:NamedExpression(resolvedTraitScope = scope: ClassSpec)) => (state = constraint(state, scope),
           replacement = None)
       () => (state = state, replacement = None)
 
@@ -575,7 +578,7 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
 # specialisation's request. A mangled ENUM inner type
 # (`Sized<List$generic$bigint>` against `Sized<List<T>>`) has its root,
 # arguments and leaves restored: a merge compares views.
-fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, _Request>): TypeSpec
+fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, Instantiation>): TypeSpec
   fun inflated(arguments: List<TypeSpec>): List<TypeSpec>
     ret map(arguments, (argument) => _specFromMangled(argument, monoMap))
 
@@ -587,12 +590,12 @@ fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, _Request>): TypeSpec
     (declared: ClassSpec) if !isEmpty(declared.typeParameters) =>
         with declared(typeParameters = inflated(declared.typeParameters))
     (declared: ClassSpec) => match(get(monoMap, declared.name))
-      (request: _Request) => with declared(name = request.name, typeParameters = inflated(request.arguments))
+      (request: Instantiation) => with declared(name = request.name, typeParameters = inflated(request.arguments))
       () => declared
     (enumeration: EnumSpec) if !isEmpty(enumeration.typeParameters) =>
         with enumeration(typeParameters = inflated(enumeration.typeParameters))
     (enumeration: EnumSpec) => match(get(monoMap, enumeration.rootName))
-      (request: _Request) => with enumeration(rootName = request.name,
+      (request: Instantiation) => with enumeration(rootName = request.name,
           validLeafNames = map(enumeration.validLeafNames, leaf), allLeafNames = map(enumeration.allLeafNames, leaf),
           typeParameters = inflated(request.arguments), path = map(enumeration.path, leaf))
       () => enumeration
@@ -603,7 +606,7 @@ fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, _Request>): TypeSpec
 # _isConcreteTypeArgs accepts and the witness's monomorphised class has.
 fun _mangledFromSpec(spec: TypeSpec): TypeSpec
   ret match(spec)
-    (declared: ClassSpec) if !isEmpty(declared.typeParameters) => with declared(name = _createUniqueName(declared.name,
+    (declared: ClassSpec) if !isEmpty(declared.typeParameters) => with declared(name = specialisedName(declared.name,
         map(declared.typeParameters, _mangledFromSpec)), typeParameters = List())
     () => spec
 
@@ -634,7 +637,7 @@ fun _concreteInstanceInterfaces(statements: List<Statement>, resolver: Resolver)
 # instantiation. The MONO-TIME where-discharge; its call-site counterpart is
 # solveTraitConstraint (docs/compiler-internals.md §3).
 fun [tail] _bindWhereParams(witness: LetStatement, wheres: List<TypeSpec>, mapping: List<Binding>,
-    interfaces: List<ClassSpec>, monoMap: Dict<String, _Request>): List<Binding>
+    interfaces: List<ClassSpec>, monoMap: Dict<String, Instantiation>): List<Binding>
   let targets = _unbound(witness.typeParameters, mapping)
   if isEmpty(targets)
     ret mapping
@@ -669,23 +672,23 @@ fun _unbound(parameters: List<GenericParameter>, mapping: List<Binding>): List<S
 # constraint a later round discharges, so nested wrappers resolve by
 # recursion.
 fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, ClassSpec>,
-    monoRefs: Dict<String, _Request>, interfaces: List<ClassSpec>): Dict<String, _Request>
+    monoRefs: Dict<String, Instantiation>, interfaces: List<ClassSpec>): Dict<String, Instantiation>
   # After the redirect an instantiation's identity IS its unique name alone,
   # and one name serves class and enum reference forms alike.
-  fun mono(acc: Dict<String, _Request>, key: String): Dict<String, _Request>
+  fun mono(acc: Dict<String, Instantiation>, key: String): Dict<String, Instantiation>
     ret match(get(monoRefs, key))
-      (request: _Request) if !isEmpty(request.arguments) => put(acc, _createUniqueName(request.name, request.arguments),
+      (request: Instantiation) if !isEmpty(request.arguments) => put(acc, specialisedName(request.name, request.arguments),
           request)
       () => acc
 
-  let monoMap = fold(sort(keys(monoRefs)), Dict<String, _Request>(), mono)
+  let monoMap = fold(sort(keys(monoRefs)), Dict<String, Instantiation>(), mono)
 
   fun argument(acc: List<TypeSpec>, parameter: GenericParameter, mapping: List<Binding>): List<TypeSpec>
     ret match(bindingOf(mapping, parameter.name))
       (one: TypeSpec) => append(acc, _mangledFromSpec(one))
       () => acc
 
-  fun bound(acc: Dict<String, _Request>, provider: _Provider, found: List<Binding>): Dict<String, _Request>
+  fun bound(acc: Dict<String, Instantiation>, provider: _Provider, found: List<Binding>): Dict<String, Instantiation>
     let parameters = provider.witness.typeParameters
     let unbound = _unbound(parameters, found)
     # Interface unification can leave a parameter undetermined when it only
@@ -700,9 +703,9 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
     if !isEmpty(_unbound(parameters, mapping))
       ret acc
     let arguments = fold(parameters, List<TypeSpec>(), (args, parameter) => argument(args, parameter, mapping))
-    ret _isConcreteTypeArgs(arguments) ? _requested(acc, _Request(provider.witness.name, arguments)) : acc
+    ret _isConcreteTypeArgs(arguments) ? _requested(acc, Instantiation(provider.witness.name, arguments)) : acc
 
-  fun discharged(acc: Dict<String, _Request>, provider: _Provider, key: String): Dict<String, _Request>
+  fun discharged(acc: Dict<String, Instantiation>, provider: _Provider, key: String): Dict<String, Instantiation>
     ret match(get(constraints, key))
       (constraint: ClassSpec) if provider.pattern.name == constraint.name => match(_specFromMangled(constraint,
           monoMap))
@@ -714,7 +717,7 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
       () => acc
 
   let demanded = sort(keys(constraints))
-  ret fold(providers, Dict<String, _Request>(),
+  ret fold(providers, Dict<String, Instantiation>(),
       (acc, provider) => fold(demanded, acc, (inner, key) => discharged(inner, provider, key)))
 
 
@@ -740,7 +743,7 @@ fun _convertGenericsIterative(files: List<SourceFile>): (files: List<SourceFile>
 # redirects its own references.
 fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set<String>,
     seenConstraints: Dict<String, ClassSpec>,
-    seenMonoRefs: Dict<String, _Request>): (files: List<SourceFile>, errors: Set<Diagnostic>)
+    seenMonoRefs: Dict<String, Instantiation>): (files: List<SourceFile>, errors: Set<Diagnostic>)
   if round >= _maxMonoRounds
     ret (files = files, errors = _runawayErrors(programStatements(files), seenMonoRefs))
   # Step 1: every concrete instantiation.
@@ -792,14 +795,14 @@ fun _withExtraRefs(requested: _Found, made: List<List<Statement>>, statements: L
   let extra = _joinedRefs(powerMap(made, _findConcreteInstantiations))
   let existing = Set(map(statements, stmtName))
 
-  fun madeAlready(refs: Dict<String, _Request>): Dict<String, _Request>
-    fun kept(acc: Dict<String, _Request>, key: String): Dict<String, _Request>
+  fun madeAlready(refs: Dict<String, Instantiation>): Dict<String, Instantiation>
+    fun kept(acc: Dict<String, Instantiation>, key: String): Dict<String, Instantiation>
       ret match(get(refs, key))
-        (request: _Request) if contains(existing, _createUniqueName(request.name, request.arguments)) => put(acc, key,
+        (request: Instantiation) if contains(existing, specialisedName(request.name, request.arguments)) => put(acc, key,
             request)
         () => acc
 
-    ret fold(keys(refs), Dict<String, _Request>(), kept)
+    ret fold(keys(refs), Dict<String, Instantiation>(), kept)
 
   ret _Found(_mergeRefs(requested.data, madeAlready(extra.data)), _mergeRefs(requested.types, madeAlready(extra.types)))
 
@@ -808,10 +811,10 @@ fun _withExtraRefs(requested: _Found, made: List<List<Statement>>, statements: L
 # (`depth<T>` calling `depth<Wrap<T>>` needs a fresh instantiation per round,
 # so its count is about the round cap; legitimate generics sit far below).
 # The generics with runaway counts are blamed, at their declarations.
-fun _runawayErrors(statements: List<Statement>, seenMonoRefs: Dict<String, _Request>): Set<Diagnostic>
+fun _runawayErrors(statements: List<Statement>, seenMonoRefs: Dict<String, Instantiation>): Set<Diagnostic>
   fun counted(acc: Dict<String, Int>, key: String): Dict<String, Int>
     ret match(get(seenMonoRefs, key))
-      (request: _Request) => put(acc, request.name, (get(acc, request.name) ?? 0) + 1)
+      (request: Instantiation) => put(acc, request.name, (get(acc, request.name) ?? 0) + 1)
       () => acc
 
   let counts = fold(keys(seenMonoRefs), Dict<String, Int>(), counted)
@@ -914,7 +917,7 @@ fun reportUndischargedTraits(files: List<SourceFile>): Set<Diagnostic>
         (traitSpec: ClassSpec) => reported(found, name, traitSpec)
         () => found
 
-    ret match(node)
+    ret match(node.asName())
       (name: NamedExpression) => (state = checked(name), replacement = None)
       () => (state = found, replacement = None)
 
@@ -949,7 +952,7 @@ fun _resolveTraitReferences(files: List<SourceFile>): List<SourceFile>
       () => None
 
   fun expression(state: Bool, scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
-    ret match(node)
+    ret match(node.asName())
       (name: NamedExpression) => (state = state, replacement = redirected(name, scope))
       () => (state = state, replacement = None)
 
@@ -1038,7 +1041,7 @@ fun reportUnresolvedGenericCalls(files: List<SourceFile>): Set<Diagnostic>
     fun message(shown: String): String
       ret $"cannot infer the type arguments of generic function `{shown}` here — write them explicitly: {shown}<...>(...)"
 
-    ret match(node)
+    ret match(node.asName())
       (name: NamedExpression) if unresolved(name, scope) => (state = add(errors,
           Diagnostic(name.lineRef, message(bareOfUnique(name.name)))), replacement = None)
       () => (state = errors, replacement = None)

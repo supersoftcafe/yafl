@@ -40,6 +40,7 @@ import Bootstrap::Lsp::Positions
 import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
 import Bootstrap::Lsp::Workspace
+import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -91,17 +92,8 @@ fun placed(places: Dict<String, Place>, name: String, at: LineRef,
 # A match's arms each declare their names, at every depth.
 fun _armsDeclared(places: Dict<String, Place>, expression: Expression,
     pathOf: (:String): String): Dict<String, Place>
-  ret match(expression)
-    (matched: MatchExpression) => fold(flatMap(matched.arms, _armBinders), places,
-        (found: Dict<String, Place>, pattern: MatchPattern) => placed(found, pattern.name, pattern.nameAt, pathOf))
-    (other) => places
-
-# Every pattern of an arm, at every depth: each is where its name is declared.
-fun _armBinders(arm: MatchArm): List<MatchPattern>
-  ret _patternBinders(arm.pattern)
-
-fun _patternBinders(pattern: MatchPattern): List<MatchPattern>
-  ret prepend(pattern, flatMap(pattern.fields, (field) => _patternBinders(field.pattern)))
+  ret fold(expression.binders(), places,
+      (found: Dict<String, Place>, pattern: MatchPattern) => placed(found, pattern.name, pattern.nameAt, pathOf))
 
 # Every use in the converged `statements`, and every declaration as a use of
 # itself; with the type names in `parsed`, resolved over `root`.
@@ -114,12 +106,15 @@ fun uses(statements: List<Statement>, parsed: List<Statement>, root: Resolver): 
       |> (everything) => _usesIndexed(everything)
 
 fun _usedIn(found: List<Use>, expression: Expression): List<Use>
-  ret match(expression)
-    (named: NamedExpression) => _notedUse(found, named.name, named.lineRef)
-    (dotted: DotExpression) => _notedUse(found, dotted.member, dotted.lineRef)
-    (matched: MatchExpression) => fold(flatMap(matched.arms, _armBinders), found,
+  ret match(expression.usedName())
+    (name: String) => _notedUse(found, name, expression.position())
+    () => fold(expression.binders(), found,
         (inArms: List<Use>, pattern: MatchPattern) => _notedUse(inArms, pattern.name, pattern.nameAt))
-    (other) => found
+
+interface NameUse
+  # The name it uses, as a reference or as a member it reads.
+  fun usedName(): String|None
+    ret None
 
 # Every type named in a parsed statement, in that statement's scope: its
 # namespace and imports.

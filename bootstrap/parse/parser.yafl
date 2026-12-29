@@ -26,6 +26,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
 import Bootstrap::Parse::Literals
 import Bootstrap::Parse::Tokenizer
@@ -545,7 +546,7 @@ fun _parseTernaryTail(condition: Expression, lineRef: LineRef,
 fun _parseTernaryElse(condition: Expression, whenTrue: Expression, lineRef: LineRef,
     state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
   ret _hardened(_parseExpression(state), "missing ternary false branch")
-      ?> (whenFalse: Expression, rest: ParserState) => (TernaryExpression(condition.lineRef, condition, whenTrue,
+      ?> (whenFalse: Expression, rest: ParserState) => (TernaryExpression(condition.position(), condition, whenTrue,
           whenFalse), rest)
 
 # `a || b` => a ? true : b ; `a && b` => a ? b : false — short-circuit sugar,
@@ -562,7 +563,7 @@ fun [tail] _orLoop(lhs: Expression, state: ParserState): (v: Expression|ParseFai
   let right = _parseAnd(_bump(state))
   ret match(right.v)
     (failure: ParseFailure) => failure.hard ? (failure, right.rest) : (lhs, state)
-    (rhs: Expression) => _orLoop(TernaryExpression(lhs.lineRef, lhs, BoolExpression(lhs.lineRef, true), rhs),
+    (rhs: Expression) => _orLoop(TernaryExpression(lhs.position(), lhs, BoolExpression(lhs.position(), true), rhs),
         right.rest)
 
 fun _parseAnd(state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
@@ -577,7 +578,7 @@ fun [tail] _andLoop(lhs: Expression, state: ParserState): (v: Expression|ParseFa
   let right = _parseCoalesce(_bump(state))
   ret match(right.v)
     (failure: ParseFailure) => failure.hard ? (failure, right.rest) : (lhs, state)
-    (rhs: Expression) => _andLoop(TernaryExpression(lhs.lineRef, lhs, rhs, BoolExpression(lhs.lineRef, false)),
+    (rhs: Expression) => _andLoop(TernaryExpression(lhs.position(), lhs, rhs, BoolExpression(lhs.position(), false)),
         right.rest)
 
 # `??` ends an option with a default. LOOSER than `?>`/`|>` so that
@@ -593,7 +594,7 @@ fun [tail] _coalesceLoop(lhs: Expression, state: ParserState): (v: Expression|Pa
   let right = _parseBind(_bump(state))
   ret match(right.v)
     (failure: ParseFailure) => failure.hard ? (failure, right.rest) : (lhs, state)
-    (rhs: Expression) => _coalesceLoop(CoalesceExpression(lhs.lineRef, lhs, rhs), right.rest)
+    (rhs: Expression) => _coalesceLoop(CoalesceExpression(lhs.position(), lhs, rhs), right.rest)
 
 # `|>` and `?>` share ONE level so mixed chains fold strictly left-to-right.
 # The pipe lives here — LOOSER than the arithmetic/comparison operators (like
@@ -619,8 +620,8 @@ fun [tail] _bindPipeLoop(lhs: Expression, lineRef: LineRef,
     (failure: ParseFailure) => failure.hard ? (failure, right.rest) : (lhs, state)
     # A stage has ONE hole for the piped value to fill (__pipe_stage).
     (rhs: Expression) => operator == "|>" && placeholderCount(rhs) > 1
-        ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.lineRef), right.rest)
-        : _bindPipeLoop(operator == "|>" ? PipeExpression(rhs.lineRef, lhs, rhs)
+        ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.position()), right.rest)
+        : _bindPipeLoop(operator == "|>" ? PipeExpression(rhs.position(), lhs, rhs)
             : foldBinary("?>", _lineAt(state), lhs, rhs, lineRef), lineRef, right.rest)
 
 # `L is R` / `L !is R` => match(L) (_: R) => Bool ; () => Bool — no Is node.
@@ -641,9 +642,9 @@ fun _parseWith(lineRef: LineRef, state: ParserState): (v: Expression|ParseFailur
     (expression: Expression) => (_withReinterpret(expression, lineRef), parsed.rest)
 
 fun _withReinterpret(expression: Expression, lineRef: LineRef)
-  ret match(expression)
+  ret match(expression.asCall())
     (call: CallExpression) => WithExpression(lineRef, call.function, call.parameter)
-    (other: Expression) => WithExpression(lineRef, expression, TupleExpression(lineRef, List()))
+    () => WithExpression(lineRef, expression, TupleExpression(lineRef, List()))
 
 fun _parseIsTail(lhs: Expression, state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
   let negative = _atSymbol(state, "!")
@@ -658,7 +659,7 @@ fun _parseIsTail(lhs: Expression, state: ParserState): (v: Expression|ParseFailu
       ?> (type: TypeSpec, rest: ParserState) => (_isDesugar(lhs, negative, type), rest)
 
 fun _isDesugar(lhs: Expression, negative: Bool, type: TypeSpec|None)
-  let lineRef = lhs.lineRef
+  let lineRef = lhs.position()
   # Two arms: the typed one, then the catch-all — match order is semantics.
   let arms = listOf(MatchArm(typedPattern("", type, lineRef), BoolExpression(lineRef, !negative), None, lineRef,
       List()), MatchArm(wildcard(lineRef), BoolExpression(lineRef, negative), None, lineRef, List()))
@@ -730,10 +731,10 @@ fun _parseUnary(state: ParserState): (v: Expression|ParseFailure, rest: ParserSt
 
 fun _unaryBuild(operator: String, operand: Expression, lineRef: LineRef): Expression
   if operator == "-"
-    ret match(operand)
-      (integer: IntegerExpression) => with integer(value = 0 - integer.value, text = $"-{integer.text}")
-      (float: FloatExpression) => with float(value = $"-{float.value}", text = $"-{float.text}")
-      (other) => callNamed("`-`", oneEntryTuple(operand, lineRef), lineRef)
+    ret match(operand.asInteger(), operand.asFloat())
+      (integer: IntegerExpression, _) => with integer(value = 0 - integer.value, text = $"-{integer.text}")
+      (_, float: FloatExpression) => with float(value = $"-{float.value}", text = $"-{float.text}")
+      () => callNamed("`-`", oneEntryTuple(operand, lineRef), lineRef)
   ret callNamed($"`{operator}`", oneEntryTuple(operand, lineRef), lineRef)
 
 # postfix = terminal (call | .name | [index])*
@@ -1077,12 +1078,12 @@ fun _parenTerm(state: ParserState): (v: Expression|ParseFailure, rest: ParserSta
     (tuple: Expression) => (_collapseParen(tuple), parsed.rest)
 
 fun _collapseParen(expression: Expression)
-  ret match(expression)
+  ret match(expression.asTuple())
     (tuple: TupleExpression) => match(head(tuple.expressions))
       (only: TupleEntryExpression) =>
           isEmpty(dropOne(tuple.expressions)) && only.name == "" && !only.spread ? only.value : expression
       () => expression
-    (other) => expression
+    () => expression
 
 fun _parseLambdaBody(parameters: List<Statement>, lineRef: LineRef, inner: LineRef,
     state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
@@ -1207,14 +1208,14 @@ fun _isBuiltinTypeName(name: String)
 
 fun _builtinFromTuple(type: TypeSpec, arguments: Expression, lineRef: LineRef,
     state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
-  ret match(arguments)
+  ret match(arguments.asTuple())
     (tuple: TupleExpression) => match(head(tuple.expressions))
-      (first: TupleEntryExpression) => match(first.value)
-        (:StringExpression) => (BuiltinOpExpression(lineRef, type, first.value,
+      (first: TupleEntryExpression) => match(first.value.asString())
+        (name: StringExpression) => (BuiltinOpExpression(lineRef, type, name,
             with tuple(expressions = dropOne(tuple.expressions))), state)
-        () => (_failAt("__builtin_op__ first parameter must be a string", first.value.lineRef), state)
+        () => (_failAt("__builtin_op__ first parameter must be a string", first.value.position()), state)
       () => (_failAt("__builtin_op__ first parameter must be a string", tuple.lineRef), state)
-    (other) => (_hardFail("invalid use of __builtin_op__", state), state)
+    () => (_hardFail("invalid use of __builtin_op__", state), state)
 
 # __builtin_pin_set__(obj, obj.field, value): three positional entries, the
 # node at the tuple's line. What they must be is the checker's (parser.py
@@ -1226,11 +1227,11 @@ fun _parsePinSet(state: ParserState): (v: Expression|ParseFailure, rest: ParserS
     (tuple: Expression) => (_pinSetFromTuple(tuple, state), arguments.rest)
 
 fun _pinSetFromTuple(arguments: Expression, state: ParserState): Expression|ParseFailure
-  ret match(arguments)
+  ret match(arguments.asTuple())
     (tuple: TupleExpression) => exactly(tuple.expressions, 3)
         && !any(tuple.expressions, (entry) => entry.name != "" || entry.spread) ? _pinSetFromEntries(tuple)
             : _pinSetArity(tuple)
-    (other) => _hardFail("invalid use of __builtin_pin_set__", state)
+    () => _hardFail("invalid use of __builtin_pin_set__", state)
 
 fun _pinSetFromEntries(tuple: TupleExpression): Expression|ParseFailure
   ret match(head(tuple.expressions))
@@ -1616,7 +1617,7 @@ fun isRemnant(statement: Statement): Bool
 # one in it. Among declarations it says that one may be missing.
 fun isGap(statement: Statement): Bool
   ret match(statement)
-    (:ActionStatement(action = :NothingExpression)) => true
+    (performed: ActionStatement) => performed.action.isNothing()
     (branch: ElseIfStatement) => any(branch.body, isGap)
     (branch: ElseStatement) => any(branch.body, isGap)
     () => false
@@ -1820,9 +1821,9 @@ fun [tail] _statementsIn(state: ParserState): List<Statement>
 fun _withLines(declaration: Statement, lines: List<Statement>): Statement
   # The statements of a function's body, its `ret` among them.
   fun inBody(body: Expression|None): List<Statement>
-    ret match(body)
-      (block: BlockExpression(value = :NothingExpression)) => block.statements
-      (block: BlockExpression) => append(block.statements, ReturnStatement(block.lineRef, block.value))
+    ret match(body ?> (value: Expression) => value.asBlock())
+      (block: BlockExpression) => block.value.isNothing() ? block.statements
+          : append(block.statements, ReturnStatement(block.lineRef, block.value))
       () => List()
 
   ret match(declaration)
@@ -1880,7 +1881,7 @@ fun _statementExpressionStart(state: ParserState, expression: Expression)
   let token = _peek(state)
   ret match(token.kind)
     (:SymbolKind) if token.text == "-" || token.text == "!" || token.text == "~" => _lineAt(state)
-    () => expressionStart(expression)
+    () => expression.start()
 
 fun _parseAction(lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseExpression(state)

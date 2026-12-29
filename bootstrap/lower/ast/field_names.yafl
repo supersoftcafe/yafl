@@ -47,14 +47,13 @@ fun eraseFieldNames(files: List<SourceFile>): List<SourceFile>
 
   # 1 and 2: names become positions, while the names can still be read.
   fun byPosition(state: Bool, resolver: Resolver, expression: Expression): (state: Bool, replacement: Expression|None)
-    let rewritten: Expression|None = match(expression)
-      (dot: DotExpression(index = :None)) => match(exprType(dot.base, resolver))
+    let rewritten: Expression|None = match(expression.asDot(), expression.convertedFrom())
+      (dot: DotExpression(index = :None), _) => match(dot.base.getType(resolver))
         (tuple: TupleSpec) => with dot(index = positionOf(dot, tuple.entries))
         () => None
-      (convert: ConvertExpression) => match(exprType(convert.inner, resolver))
-        (source: TypeSpec) => match(_boundByPosition(convert.inner, source, convert.target, resolver, ""))
-          (rebuilt: Expression) => with convert(inner = rebuilt)
-          () => None
+      (_, inner: Expression) => match(inner.getType(resolver), expression.getType(resolver))
+        (source: TypeSpec, target: TypeSpec) => _boundByPosition(inner, source, target, resolver, "")
+            ?> (rebuilt: Expression) => ConvertExpression(expression.position(), rebuilt, target)
         () => None
       () => None
     ret (state = state, replacement = rewritten)
@@ -67,7 +66,7 @@ fun eraseFieldNames(files: List<SourceFile>): List<SourceFile>
       () => None
 
   fun unnamedValue(expression: Expression): Expression|None
-    ret match(expression)
+    ret match(expression.asTuple())
       (tuple: TupleExpression) if any(tuple.expressions, (entry) => entry.name != "") =>
           with tuple(expressions = map(tuple.expressions, (entry) => with entry(name = "")))
       () => None
@@ -127,7 +126,7 @@ fun _boundByPosition(expression: Expression, source: TypeSpec, target: TypeSpec,
 
   # Any other value is held once and read field by field.
   fun held(fields: List<TupleEntrySpec>, binding: List<Int>): Expression|None
-    let line = expression.lineRef
+    let line = expression.position()
     let name = $"$fn{path}"
 
     fun nameAt(bound: Int): String
@@ -159,7 +158,7 @@ fun _boundByPosition(expression: Expression, source: TypeSpec, target: TypeSpec,
     ret BlockExpression(line, listOf<Statement>(hold), TupleExpression(line, out.entries), "")
 
   fun rebuilt(bound: TupleSpec, binding: List<Int>): Expression|None
-    ret match(expression)
+    ret match(expression.asTuple())
       (literal: TupleExpression) if !any(literal.expressions, (entry) => entry.spread) => moved(literal, bound.entries,
           binding)
       () => held(bound.entries, binding)

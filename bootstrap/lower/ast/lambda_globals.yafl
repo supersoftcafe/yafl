@@ -9,6 +9,7 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Expression
 
 fun lowerLambdaGlobals(statements: List<Statement>): List<Statement>
   # A lambda is fully typed by now, so its return type is the whole
@@ -20,9 +21,14 @@ fun lowerLambdaGlobals(statements: List<Statement>): List<Statement>
 
   fun converted(statement: Statement): Statement
     ret match(statement)
-      (binding: LetStatement(defaultValue = value: LambdaExpression)) => FunctionStatement(binding.lineRef,
-          binding.name, binding.imports, binding.attributes, binding.typeParameters, binding.traitParameters,
-          value.parameters, value.expression, resultOf(value), inventedAt(binding.lineRef), false, false)
+      (binding: LetStatement(defaultValue = value: Expression)) => match(value.asLambda())
+        (lambda: LambdaExpression) => function(binding, lambda)
+        () => statement
       () => statement
+
+  fun function(binding: LetStatement, lambda: LambdaExpression): Statement
+    ret FunctionStatement(binding.lineRef, binding.name, binding.imports, binding.attributes, binding.typeParameters,
+        binding.traitParameters, lambda.parameters, lambda.expression, resultOf(lambda), inventedAt(binding.lineRef),
+        false, false)
 
   ret powerMap(statements, converted)

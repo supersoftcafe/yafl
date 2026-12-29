@@ -1,0 +1,59 @@
+# bootstrap/nodes/expression/string.yafl — StringExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/literal.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Param
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A string literal, and how it was written, "" when the compiler made it.
+class StringExpression(lineRef: LineRef, value: String, text: String = "") : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Str"
+
+  fun own(): List<String>
+    ret listOf(value)
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret BuiltinSpec(lineRef, "str")
+
+  # A literal's only conversion is boxing into a union slot.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    ret noGlobals(converted(this, expected, resolver))
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs()
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret bundleValue(StringConstant(value))
+
+  fun asString(): StringExpression|None
+    ret this
+
+  fun label(): String
+    ret $"{pyRepr(value)}:{pyRepr(text)}"
+
+  fun layout(): Doc
+    ret Bootstrap::Format::Layout::text(text == "" ? quoted(value) : text)
+
+  fun isLiteral(): Bool
+    ret true
+
+  fun literalAt(line: LineRef): Expression|None
+    ret with this(lineRef = line)
+
+  fun isCheap(): Bool
+    ret true

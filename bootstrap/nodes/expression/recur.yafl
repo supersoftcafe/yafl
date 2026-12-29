@@ -1,0 +1,91 @@
+# bootstrap/nodes/expression/recur.yafl — RecurExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/loop.py).
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::GenFrame
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# A loop's back-edge: bind its parameters to the arguments again and jump to its head.
+# Its type is bottom. `index` is its number within the function, given when it is made.
+class RecurExpression(lineRef: LineRef, arguments: List<Expression>, index: Int) : Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Recur"
+
+  fun own(): List<String>
+    ret listOf(String(index))
+
+  fun children(): List<Child>
+    ret expressionChildren(arguments)
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(arguments = expressionsOf(replacements))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret None
+
+  fun compile(_resolver: Resolver, _expected: TypeSpec|None): ExprOut
+    ret noGlobals(this)
+
+  fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret fold(arguments, noErrs(), (errors, argument) => union(errors, argument.check(resolver, None)))
+
+  fun generate(resolver: Resolver): OperationBundle
+    fun [tail] loopFrame(scope: Resolver): FrLoop|None
+      ret match(scope)
+        (rg: RGen) => match(rg.rgFrame)
+          (fl: FrLoop) => fl
+          (:FrBlock) => loopFrame(rg.rlParent)
+        (:RRoot) => None
+        (l: RLayer) => loopFrame(l.rlParent)
+
+    fun jumpBack(fl: FrLoop): OperationBundle
+      # Read the frame's lists ONCE here (a FrLoop lives in the GenFrame union;
+      # re-reading its List fields per argument re-narrows through the union each
+      # time, which mis-reads the packed slot).
+      let ctypes = fl.flParamCTypes
+      let specs = fl.flParamSpecs
+      let tag = fl.flTag
+      let k = index
+      fun argument(st: (i: Int, bundle: OperationBundle, phiIns: List<RValue>),
+          arg: Expression): (i: Int, bundle: OperationBundle, phiIns: List<RValue>)
+        let value = arg.generateTo(resolver, forceNth<TypeSpec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
+        let phiin = StackVariable(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
+        let move = arrayOf<Operation>(MoveOperation(Dict(), phiin, mustResult(value), false))
+        ret (i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),
+            phiIns = append(st.phiIns, phiin))
+
+      # The phi inputs are POSITIONAL — one per recur argument, in argument order.
+      let arguments = fold(this.arguments, (i = 0, bundle = emptyBundle(), phiIns = List<RValue>()), argument)
+      let exitLabel = $"recurexit{k}${tag}"
+      let leave = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), $"loophead${tag}"))
+      # Python's return omits exit_sources (OperationBundle default: empty), even
+      # though generating an argument could carry one forward; ported exactly.
+      ret with arguments.bundle(operations = pushAll<Operation>(arguments.bundle.operations, leave),
+          resultVariable = None,
+          recurSources = append(arguments.bundle.recurSources, RecurSource(exitLabel, arguments.phiIns)),
+          exitSources = List())
+
+    ret match(loopFrame(resolver))
+      (fl: FrLoop) => jumpBack(fl)
+      () => emptyBundle() # unreachable: RecurExpression only ever appears inside its LoopExpression
+
+  fun label(): String
+    ret String(index)
+
+  fun layout(): Doc
+    ret nothing()

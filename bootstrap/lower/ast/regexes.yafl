@@ -24,6 +24,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Expression
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
@@ -44,7 +45,7 @@ fun _rxLayer(layer: List<SourceFile>, library: String|None): (layer: List<Source
   # The first literal of each pattern: its line is where an invalid pattern is
   # reported (Python's found.setdefault).
   fun withLiteral(found: Dict<String, LineRef>, expression: Expression): Dict<String, LineRef>
-    ret match(expression)
+    ret match(expression.asRegex())
       (literal: RegexExpression) if !contains(found, literal.pattern) => put(found, literal.pattern, literal.lineRef)
       () => found
 
@@ -82,7 +83,7 @@ fun _rxLayer(layer: List<SourceFile>, library: String|None): (layer: List<Source
         NamedSpec(line, "System::Regex", List()), false, "", inventedAt(line))
 
   fun replaced(expression: Expression): Expression|None
-    ret match(expression)
+    ret match(expression.asRegex())
       (literal: RegexExpression) => (get(indices, literal.pattern) ?? 0)
           |> (index) => NamedExpression(lineOf(index), named(index), List(), None)
       () => None
@@ -94,6 +95,11 @@ fun _rxLayer(layer: List<SourceFile>, library: String|None): (layer: List<Source
       (acc, pattern) => (globals = append(acc.globals, created(pattern, acc.index)), index = acc.index + 1)).globals
   let rewritten = eachFile(layer, (statements) => rewriteStatements(statements, onExpressions(replaced)))
   ret (layer = prepend(SourceFile(_regexFile, globals), rewritten), errors = Set<Diagnostic>())
+
+interface RegexLiteral
+  # The expression itself when it is a regex literal, else None.
+  fun asRegex(): RegexExpression|None
+    ret None
 
 # The globals' own file, ahead of the layer's: no source file holds them.
 let _regexFile = "$regexes"

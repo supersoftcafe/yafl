@@ -47,13 +47,13 @@ fun funInlineMode(function: FunctionStatement): InlineMode|None
   fun word(entry: TupleEntryExpression): InlineMode|None
     if entry.name != "" || entry.spread
       ret None
-    ret match(entry.value)
+    ret match(entry.value.asName())
       (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "always" => InlineAlways()
       (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "never" => InlineNever()
       () => None
 
   fun argument(value: Expression): InlineMode|None
-    ret match(value)
+    ret match(value.asTuple())
       (tuple: TupleExpression) if isEmpty(dropOne(tuple.expressions)) => match(head(tuple.expressions))
         (only: TupleEntryExpression) => word(only)
         () => None
@@ -75,7 +75,7 @@ fun testAttrParts(value: Expression|None): TestAttr|None
   fun withStdout(description: String, rest: List<TupleEntryExpression>): TestAttr|None
     ret match(head(rest))
       (entry: TupleEntryExpression) => !isEmpty(dropOne(rest)) || entry.name != "stdout" || entry.spread ? None
-          : match(entry.value)
+          : match(entry.value.asString())
             (expected: StringExpression) => TestAttr(description, expected.value)
             () => None
       () => TestAttr(description, None)
@@ -83,14 +83,13 @@ fun testAttrParts(value: Expression|None): TestAttr|None
   fun entries(units: List<TupleEntryExpression>): TestAttr|None
     ret match(head(units))
       (first: TupleEntryExpression) => first.name != "" ? withStdout("", units)
-          : match(first.value)
+          : match(first.value.asString())
             (description: StringExpression) => withStdout(description.value, dropOne(units))
             () => None
       () => TestAttr("", None)
 
   ret match(value)
-    (tuple: TupleExpression) => entries(tuple.expressions)
-    (:Expression) => None
+    (argument: Expression) => argument.asTuple() ?> (tuple: TupleExpression) => entries(tuple.expressions)
     () => TestAttr("", None)
 
 
@@ -117,7 +116,7 @@ fun writtenField(dot: DotExpression, what: String, resolver: Resolver): ClassSta
       (:Found(statement = :FunctionStatement)) => $"'{dot.member}' is a method, not a field"
       () => declared
 
-  ret match(exprType(dot.base, resolver))
+  ret match(dot.base.getType(resolver))
     (cls: ClassSpec) => match(soleItem(findType(resolver, cls.name)))
       (:Found(statement = declared: ClassStatement)) => named(declared,
           classFindData(declared, resolver, dot.member).items)

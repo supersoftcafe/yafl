@@ -1,63 +1,97 @@
-# bootstrap/nodes/expression/conversion.yafl — ConvertExpression: every question the
-# compiler asks of this node kind, in one place (Python's pyast/expression/conversion.py).
-namespace Bootstrap::Nodes::Expression::Conversion
+# bootstrap/nodes/expression/convert.yafl — ConvertExpression: everything the compiler
+# asks of this kind of expression, in one place (Python's pyast/expression/conversion.py).
+namespace Bootstrap::Nodes::Expression
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
-import Bootstrap::Nodes::Expression
+import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Conversions
 import Bootstrap::Types::Generate
 
-# A Convert node RE-COMPILES its inner every pass (Python conversion.py:56):
-# the inner compiles with NO expected type — this node is the adapter to the
-# receiver, and feeding the receiver's type back down would make the inner
-# wrap itself again. The wrap is inserted over ground TYPES, but a NAME inside
-# may still be waiting on its unique spelling — freezing the subtree here
-# would strand it bare forever (the whole-program corpus caught exactly that:
-# `Err("bad", st.pos)` in a union slot kept `pos` unresolved). The receiver's
-# view wins: a ground expected that differs from our target means the receiver
-# WIDENED since this wrap was inserted — retarget to it. The wrap dissolves
-# when no conversion remains.
-fun compileConvert(cv: ConvertExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
-  let inner = compileExpr(cv.inner, resolver, None)
-  let spec = compileSpec(cv.target, resolver)
-  let target = match(expected)
-    (e2: TypeSpec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(spec.soSpec) => e2
-    () => spec.soSpec
+# `inner`'s value represented as `target`. That this node is in the tree is the decision
+# to convert: codegen never converts, so compile puts one exactly where
+# needsConversion says a representation changes. The parser never builds one.
+class ConvertExpression(lineRef: LineRef, inner: Expression, target: TypeSpec) : Expression
+  fun position(): LineRef
+    ret lineRef
 
-  # The hint the wrapped load leaves: it still expects the receiver's type.
-  fun loadHint(x: Expression): Dict<String, List<Hint>>
-    ret match(x)
-      (nm: NamedExpression) => match(soleItem(findData(resolver, nm.name)))
+  fun kind(): String
+    ret "Convert"
+
+  fun children(): List<Child>
+    ret listOf<Child>(ExpressionChild(false, inner), TypeChild(false, target))
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(inner = expressionOf(replacements), target = typeOf(replacements))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret target
+
+  # A Convert node RE-COMPILES its inner every pass (Python conversion.py:56):
+  # the inner compiles with NO expected type — this node is the adapter to the
+  # receiver, and feeding the receiver's type back down would make the inner
+  # wrap itself again. The wrap is inserted over ground TYPES, but a NAME inside
+  # may still be waiting on its unique spelling — freezing the subtree here
+  # would strand it bare forever (the whole-program corpus caught exactly that:
+  # `Err("bad", st.pos)` in a union slot kept `pos` unresolved). The receiver's
+  # view wins: a ground expected that differs from our target means the receiver
+  # WIDENED since this wrap was inserted — retarget to it. The wrap dissolves
+  # when no conversion remains.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    let inner = this.inner.compile(resolver, None)
+    let spec = compileSpec(this.target, resolver)
+    let target = match(expected)
+      (e2: TypeSpec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(spec.soSpec) => e2
+      () => spec.soSpec
+
+    # The hint the wrapped load leaves: it still expects the receiver's type.
+    fun loadHint(x: Expression): Dict<String, List<Hint>>
+      ret match(x.asName() ?> (name: NamedExpression) => soleItem(findData(resolver, name.name)))
         (f: Found) => nameHint(f, f.uniqueName, target)
         () => noHints()
-      (o: Expression) => noHints()
 
-  let globals = concat(inner.globals, spec.soGlobals)
-  let hints = mergeHints(inner.hints, loadHint(inner.expression))
-  ret needsConversion(resolver, exprType(inner.expression, resolver), target)
-      ? ExprOut(with cv(inner = inner.expression, target = target), globals, hints)
-      : with inner(globals = globals, hints = hints)
+    let globals = concat(inner.globals, spec.soGlobals)
+    let hints = mergeHints(inner.hints, loadHint(inner.expression))
+    ret needsConversion(resolver, inner.expression.getType(resolver), target)
+        ? ExprOut(with this(inner = inner.expression, target = target), globals, hints)
+        : with inner(globals = globals, hints = hints)
 
+  fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret inner.check(resolver, None)
 
-# ── generate ────────────────────────────────────────────────────────────────
+  fun generate(resolver: Resolver): OperationBundle
+    let bundle = inner.generate(resolver)
+    ret bundleJoin(bundle, emitConversion(bundle.resultVariable, inner.getType(resolver), target, resolver))
 
-fun genConvert(cv: ConvertExpression, resolver: Resolver): OperationBundle
-  let bundle = genExpr(cv.inner, resolver)
-  ret bundleJoin(bundle, emitConversion(bundle.resultVariable, exprType(cv.inner, resolver), cv.target, resolver))
+  fun convertedFrom(): Expression|None
+    ret inner
+
+  fun label(): String
+    ret typeLabel(target)
+
+  fun layout(): Doc
+    ret expressionDoc(inner)
+
+  fun opened(): Opened|None
+    ret match(inner.asBlock())
+      (block: BlockExpression) => Opened(block.statements, with this(inner = block.value))
+      () => None
 
 # The representation change over an already-generated `value` of type `source`,
 # producing it as `target`. Generate never converts of its own accord: this is
@@ -123,8 +157,8 @@ fun _convertTuple(value: RValue, source: TypeSpec, target: TypeSpec, resolver: R
   # so generating it here is pure and order-free.
   fun defaulted(entry: TupleEntrySpec): OperationBundle
     ret match(entry.default)
-      (def: Expression) => genExpr(def, resolver)
-          |> (db) => bundleJoin(db, emitConversion(db.resultVariable, exprType(def, resolver), entry.type, resolver))
+      (def: Expression) => def.generate(resolver)
+          |> (db) => bundleJoin(db, emitConversion(db.resultVariable, def.getType(resolver), entry.type, resolver))
       () => bundleValue(NullPointer()) # unreachable: only a field with a default is left unbound
 
   fun field(entry: TupleEntrySpec, from: Int): OperationBundle
