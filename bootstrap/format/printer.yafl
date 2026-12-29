@@ -27,6 +27,7 @@ namespace Bootstrap::Format::Printer
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Comments
@@ -184,7 +185,7 @@ fun _printFun(f: FunctionStatement): Doc
   let sig = cat(text("fun "), _attrsDoc(f.attributes), text(bareOf(f.name)), _gensDoc(f.typeParameters),
       parametersDoc(f.parameters, f.returnType))
   let signature = _whereDoc(sig, f.traitParameters)
-  ret match(f.body ?> (body: Expression) => body.asBlock())
+  ret match(bodyBlock(f))
     (block: BlockExpression) => _funBodyDoc(signature, f.returnType, block)
     () => signature
 
@@ -222,7 +223,9 @@ fun _unionOf(ws: List<TypeSpec>): TypeSpec
 fun letsThenDoc(lets: List<Statement>, value: Expression): Doc
   ret isEmpty(lets) ? expressionDoc(value)
       : group(nest(4,
-          cat(cat(flatMap(lets, (statement) => listOf(_printStmt(statement), text(";"), line()))), expressionDoc(value))))
+          cat(cat(flatMap(lets, (statement) => listOf(_printStmt(statement), text(";"), line()))),
+              expressionDoc(value))))
+
 
 # The block's statements and, unless it ends in nothing, its value as `ret`.
 fun _withRet(bk: BlockExpression): List<Statement>
@@ -478,8 +481,9 @@ fun _twoArgShape(op: String, a: Expression, b: Expression): Shape|None
     ret ShIndex(a, b)
   if op == "&~"
     ret ShBinary("&", a,
-        CallExpression(b.position(), NamedExpression(b.position(), "`~`", List()), oneEntryTuple(b, b.position()), None),
-        precedenceBitAnd)
+        CallExpression(b.position(), NamedExpression(b.position(), "`~`", List()), oneEntryTuple(b, b.position()),
+            None), precedenceBitAnd)
+
   if op == "?>"
     ret None
   let p = _binaryPrec(op)
@@ -510,7 +514,8 @@ fun _binaryPrec(op: String): Int
 # named or spread (those print as a call).
 fun positionalArguments(x: Expression): List<Expression>
   ret match(x.asTuple())
-    (t2: TupleExpression) if all(t2.expressions, (e) => e.name == "" && !e.spread) => map(t2.expressions, (e) => e.value)
+    (t2: TupleExpression) if all(t2.expressions, (e) => e.name == "" && !e.spread) => map(t2.expressions,
+        (e) => e.value)
     () => List()
 
 
@@ -660,11 +665,13 @@ fun _ternaryDoc(t: ShTernary, ownNest: Bool): Doc
   let lines = _ternaryLines(t)
   let cond = operandDoc(t.tCond, precedenceOr, true)
   let result = operandDoc(t.tThen, precedenceOr, true)
-  let links = map(lines.rest, (l) => cat(anchorBreak((l.condition ?? l.result).start()), line(), text(": "), _ternaryLineDoc(l)))
+
+  let links = map(lines.rest,
+      (l) => cat(anchorBreak((l.condition ?? l.result).start()), line(), text(": "), _ternaryLineDoc(l)))
+
   ret match(head(links))
     (only: Doc) if isEmpty(dropOne(links)) && !hasHard(cond) && !hasHard(result) => cat(cond,
-        group(_nestIf(ownNest,
-            cat(group(cat(anchorBreak(t.tThen.start()), line(), text("? "), result)), only))))
+        group(_nestIf(ownNest, cat(group(cat(anchorBreak(t.tThen.start()), line(), text("? "), result)), only))))
     () => group(_nestIf(ownNest, cat(_ternaryLineDoc(lines.first), cat(links))))
 
 fun _nestIf(yes: Bool, d: Doc): Doc

@@ -11,6 +11,7 @@ import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -27,7 +28,7 @@ import Bootstrap::Types::Conversions
 # which is why it is a node and not sugar: that arm's type can't be written at parse
 # time, and the `()` arm binds at the subject's type, so the obvious sugar gives
 # `T|None` where `T` is wanted.
-class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expression) : Expression
+class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -47,9 +48,8 @@ class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expres
   # non-None part: the fixpoint asks again next pass.
   fun getType(resolver: Resolver): TypeSpec|None
     ret match(subject.getType(resolver))
-      (st: TypeSpec) => match(withoutNone(st))
-        (narrowed: TypeSpec) => listOf<TypeSpec|None>(narrowed, fallback.getType(resolver))
-            |> (arms) => branchType(arms, resolver)
+      (subjectType: TypeSpec) => match(withoutNone(subjectType))
+        (narrowed: TypeSpec) => branchType(twoTypes(narrowed, fallback.getType(resolver)), resolver)
         () => None
       () => fallback.getType(resolver)
 
@@ -59,14 +59,16 @@ class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expres
     # narrowing. This compile is also how the subject's type becomes known,
     # which is what decides whether the node can dissolve yet.
     let subject = this.subject.compile(resolver, None)
+
     # A placeholder from outside this scope is a hole, not a type: a partly
     # bound generic call reads `V|None` until V is bound.
-    fun settled(ty: TypeSpec|None): Bool
-      ret isSettled(ty, resolver)
+    fun settled(spec: TypeSpec|None): Bool
+      ret isSettled(spec, resolver)
 
     # Not ground yet: keep the node, with both children advanced one pass.
     fun stay(): ExprOut
       let fallback = this.fallback.compile(resolver, expected)
+
       ret ExprOut(with this(subject = subject.expression, fallback = fallback.expression),
           concat(subject.globals, fallback.globals), mergeHints(subject.hints, fallback.hints))
 
@@ -79,14 +81,16 @@ class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expres
       let at = this.fallback.position()
       # Keyed on the FALLBACK's position: `a ?? b ?? c` folds to the left and
       # every node in the fold carries the left operand's line.
-      let uniq = hash6(at.filename, at.line, at.offset)
-      let binder = $"$qq{uniq}"
+      let tag = hash6(at.filename, at.line, at.offset)
+      let binder = $"$qq{tag}"
+
       # The arms MUST be given a target: they converge on the receiver's type,
       # which makes each wrap itself when they differ (`a ?? b ?? c`: hit arm
       # `T`, fallback `T|None`).
       let target = match(expected)
-        (e: TypeSpec) => e
+        (wanted: TypeSpec) => wanted
         () => join(narrowed, this.fallback.getType(resolver))
+
       # The binder has no type on the pass the node dissolves (an arm's body
       # compiles before its pattern binds), so the target handed down that pass
       # converts nothing; and when this match is itself a subject, no later pass
@@ -94,14 +98,18 @@ class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expres
       # pass, whoever the receiver is. Declared `@`-suffixed and read bare, as
       # the with-expression's lets are.
       fun held(value: Expression, want: TypeSpec): Expression
-        let binding = LetStatement(line, $"$qqv{uniq}@{uniq}", None, List(), List(), List(), value, want, false, "",
+        let binding = LetStatement(line, $"$qqv{tag}@{tag}", None, List(), List(), List(), value, want, false, "",
             inventedAt(line))
-        ret BlockExpression(line, listOf<Statement>(binding), NamedExpression(line, $"$qqv{uniq}", List()), "")
+
+        ret BlockExpression(line, listOf<Statement>(binding), NamedExpression(line, $"$qqv{tag}", List()), "")
+
       fun hitValue(): Expression
         let value = NamedExpression(line, binder, List())
+
         ret match(target)
           (want: TypeSpec) if needsConversion(resolver, narrowed, want) => held(value, want)
           () => value
+
       let hit = MatchArm(typedPattern(binder, narrowed, line), hitValue(), None, line, List())
       let miss = MatchArm(wildcard(line), this.fallback, None, line, List())
       let matched = MatchExpression(line, this.subject, listOf(hit, miss))
@@ -110,10 +118,11 @@ class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expres
     # The fallback's type must be settled too: the arms are converted into the
     # join of both at the desugar, and only then.
     ret match(subject.expression.getType(resolver))
-      (st: TypeSpec) if settled(st) && settled(this.fallback.getType(resolver)) => match(withoutNone(st))
-        (narrowed: TypeSpec) => desugar(narrowed)
-        () => stay()
-      (o) => stay()
+      (subjectType: TypeSpec) if settled(subjectType) && settled(this.fallback.getType(resolver)) =>
+          match(withoutNone(subjectType))
+            (narrowed: TypeSpec) => desugar(narrowed)
+            () => stay()
+      (other) => stay()
 
   fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
     ret union(subject.check(resolver, None), fallback.check(resolver, expected))

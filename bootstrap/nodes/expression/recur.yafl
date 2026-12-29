@@ -19,7 +19,7 @@ import Bootstrap::Types::CheckTypes
 
 # A loop's back-edge: bind its parameters to the arguments again and jump to its head.
 # Its type is bottom. `index` is its number within the function, given when it is made.
-class RecurExpression(lineRef: LineRef, arguments: List<Expression>, index: Int) : Expression
+class RecurExpression(lineRef: LineRef, arguments: List<Expression>, index: Int): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -47,41 +47,47 @@ class RecurExpression(lineRef: LineRef, arguments: List<Expression>, index: Int)
   fun generate(resolver: Resolver): OperationBundle
     fun [tail] loopFrame(scope: Resolver): FrLoop|None
       ret match(scope)
-        (rg: RGen) => match(rg.rgFrame)
-          (fl: FrLoop) => fl
-          (:FrBlock) => loopFrame(rg.rlParent)
+        (generated: RGen) => match(generated.rgFrame)
+          (loop: FrLoop) => loop
+          (:FrBlock) => loopFrame(generated.rlParent)
         (:RRoot) => None
-        (l: RLayer) => loopFrame(l.rlParent)
+        (layer: RLayer) => loopFrame(layer.rlParent)
 
-    fun jumpBack(fl: FrLoop): OperationBundle
+    fun jumpBack(loop: FrLoop): OperationBundle
       # Read the frame's lists ONCE here (a FrLoop lives in the GenFrame union;
       # re-reading its List fields per argument re-narrows through the union each
       # time, which mis-reads the packed slot).
-      let ctypes = fl.flParamCTypes
-      let specs = fl.flParamSpecs
-      let tag = fl.flTag
-      let k = index
-      fun argument(st: (i: Int, bundle: OperationBundle, phiIns: List<RValue>),
-          arg: Expression): (i: Int, bundle: OperationBundle, phiIns: List<RValue>)
-        let value = arg.generateTo(resolver, forceNth<TypeSpec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
-        let phiin = StackVariable(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
-        let move = arrayOf<Operation>(MoveOperation(Dict(), phiin, mustResult(value), false))
-        ret (i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),
-            phiIns = append(st.phiIns, phiin))
+      let representations = loop.flParamCTypes
+      let specs = loop.flParamSpecs
+      let tag = loop.flTag
+      let number = index
+
+      fun argument(sofar: (position: Int, bundle: OperationBundle, inputs: List<RValue>),
+          value: Expression): (position: Int, bundle: OperationBundle, inputs: List<RValue>)
+        let generated = value.generateTo(resolver, forceNth<TypeSpec>(specs, sofar.position))
+            |> (bundle) => withPrefix(bundle, $"recur{sofar.position}")
+
+        let input = StackVariable(forceNth(representations, sofar.position), $"phiin${tag}${number}${sofar.position}")
+        let move = arrayOf<Operation>(MoveOperation(Dict(), input, mustResult(generated), false))
+
+        ret (position = sofar.position + 1,
+            bundle = bundleJoin(sofar.bundle, bundleJoin(generated, bundleFull(listOf(input), move, None))),
+            inputs = append(sofar.inputs, input))
 
       # The phi inputs are POSITIONAL — one per recur argument, in argument order.
-      let arguments = fold(this.arguments, (i = 0, bundle = emptyBundle(), phiIns = List<RValue>()), argument)
-      let exitLabel = $"recurexit{k}${tag}"
+      let arguments = fold(this.arguments, (position = 0, bundle = emptyBundle(), inputs = List<RValue>()), argument)
+      let exitLabel = $"recurexit{number}${tag}"
       let leave = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), $"loophead${tag}"))
+
       # Python's return omits exit_sources (OperationBundle default: empty), even
       # though generating an argument could carry one forward; ported exactly.
       ret with arguments.bundle(operations = pushAll<Operation>(arguments.bundle.operations, leave),
           resultVariable = None,
-          recurSources = append(arguments.bundle.recurSources, RecurSource(exitLabel, arguments.phiIns)),
+          recurSources = append(arguments.bundle.recurSources, RecurSource(exitLabel, arguments.inputs)),
           exitSources = List())
 
     ret match(loopFrame(resolver))
-      (fl: FrLoop) => jumpBack(fl)
+      (loop: FrLoop) => jumpBack(loop)
       () => emptyBundle() # unreachable: RecurExpression only ever appears inside its LoopExpression
 
   fun label(): String

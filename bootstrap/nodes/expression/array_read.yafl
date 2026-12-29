@@ -25,7 +25,7 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
 # An element of a class's array field: the object, and the element's index.
-class ArrayReadExpression(lineRef: LineRef, object: Expression, index: Expression) : Expression
+class ArrayReadExpression(lineRef: LineRef, object: Expression, index: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -43,68 +43,77 @@ class ArrayReadExpression(lineRef: LineRef, object: Expression, index: Expressio
   # object's type is the array CLASS, so the element is taken off that class's
   # trailing array field, with the object's own type arguments in it.
   fun getType(resolver: Resolver): None|TypeSpec
-    fun firstElement(fs: List<Statement>): TypeSpec|None
-      ret foldWhile<Statement, TypeSpec|None>(fs, None, (found, st) => arrayElemOf(st), (found) => found is None)
-    fun ofClass(c: ClassSpec): TypeSpec|None
-      ret match(soleItem(findType(resolver, c.name)))
-        (f: Found) => match(f.statement)
-          (cls: ClassStatement) => substituteClassTypeParams(resolver, c, cls, firstElement(classFields(cls)))
-          (o: Statement) => None
+    fun firstElement(fields: List<Statement>): TypeSpec|None
+      ret foldWhile<Statement, TypeSpec|None>(fields, None, (found, field) => arrayElemOf(field),
+          (found) => found is None)
+
+    fun ofClass(classSpec: ClassSpec): TypeSpec|None
+      ret match(soleItem(findType(resolver, classSpec.name)))
+        (found: Found) => match(found.statement)
+          (declaration: ClassStatement) => substituteClassTypeParams(resolver, classSpec, declaration,
+              firstElement(classFields(declaration)))
+          (other: Statement) => None
         () => None
+
     ret match(object.getType(resolver))
       # Already the field itself — kept for callers that hold one directly.
-      (af: ArrayFieldSpec) => af.element
-      (c: ClassSpec) => ofClass(c)
-      (o) => None
+      (arrayField: ArrayFieldSpec) => arrayField.element
+      (classSpec: ClassSpec) => ofClass(classSpec)
+      (other) => None
 
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
-    let object2 = object.compile(resolver, None)
+    let array = object.compile(resolver, None)
     let index = this.index.compile(resolver, BuiltinSpec(lineRef, "int32"))
-    let out = with this(object = object2.expression, index = index.expression)
-    ret ExprOut(converted(out, expected, resolver), concat(object2.globals, index.globals),
-        mergeHints(object2.hints, index.hints))
+    let out = with this(object = array.expression, index = index.expression)
+
+    ret ExprOut(converted(out, expected, resolver), concat(array.globals, index.globals),
+        mergeHints(array.hints, index.hints))
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
     ret union(object.check(resolver, None), index.check(resolver, None))
 
   fun generate(resolver: Resolver): OperationBundle
-    fun read(cname: String, elem: TypeSpec, lenName: String): OperationBundle
-      let object2 = object.generate(resolver) |> (b) => withPrefix(b, "arr")
-      let index = this.index.generate(resolver) |> (b) => withPrefix(b, "idx")
-      let objVar = StackVariable(DataPointerType(false), "aobj")
-      let idxVar = StackVariable(IntType(32), "aidx")
-      let element = ArrayElement(specGenerate(elem, resolver), objVar, cname, "array", lenName, idxVar, true)
-      let moves = arrayOf<Operation>(MoveOperation(Dict(), objVar, mustResult(object2), false),
-          MoveOperation(Dict(), idxVar, mustResult(index), false))
-      ret bundleJoin(object2, index)
-          |> (operands) => bundleJoin(operands, bundleFull(listOf(objVar, idxVar), moves, element))
+    fun read(className: String, elementType: TypeSpec, lengthName: String): OperationBundle
+      let array = object.generate(resolver) |> (bundle) => withPrefix(bundle, "arr")
+      let index = this.index.generate(resolver) |> (bundle) => withPrefix(bundle, "idx")
+      let arrayVariable = StackVariable(DataPointerType(false), "aobj")
+      let indexVariable = StackVariable(IntType(32), "aidx")
 
-    fun sized(c: ClassSpec, cs: ClassStatement, afSpec: ArrayFieldSpec): OperationBundle
-      ret match(fieldNameMatching(classFields(cs), afSpec.lengthField))
-        (lenName: String) => read(c.name, afSpec.element, lenName)
+      let element = ArrayElement(specGenerate(elementType, resolver), arrayVariable, className, "array", lengthName,
+          indexVariable, true)
+
+      let moves = arrayOf<Operation>(MoveOperation(Dict(), arrayVariable, mustResult(array), false),
+          MoveOperation(Dict(), indexVariable, mustResult(index), false))
+
+      ret bundleJoin(array, index)
+          |> (operands) => bundleJoin(operands, bundleFull(listOf(arrayVariable, indexVariable), moves, element))
+
+    fun sized(classSpec: ClassSpec, declaration: ClassStatement, arrayField: ArrayFieldSpec): OperationBundle
+      ret match(fieldNameMatching(classFields(declaration), arrayField.lengthField))
+        (lengthName: String) => read(classSpec.name, arrayField.element, lengthName)
         () => emptyBundle() # unreachable: check()
 
-    fun arrayed(c: ClassSpec, cs: ClassStatement, af: LetStatement): OperationBundle
-      ret match(asArrayFieldVariant(af.declaredType))
-        (afSpec: ArrayFieldSpec) => sized(c, cs, afSpec)
+    fun arrayed(classSpec: ClassSpec, declaration: ClassStatement, binding: LetStatement): OperationBundle
+      ret match(asArrayFieldVariant(binding.declaredType))
+        (arrayField: ArrayFieldSpec) => sized(classSpec, declaration, arrayField)
         () => emptyBundle() # unreachable: check()
 
-    fun declared(c: ClassSpec, cs: ClassStatement): OperationBundle
-      ret match(asPsLetVariant(classArrayField(cs)))
-        (af: LetStatement) => arrayed(c, cs, af)
+    fun declared(classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
+      ret match(asPsLetVariant(classArrayField(declaration)))
+        (binding: LetStatement) => arrayed(classSpec, declaration, binding)
         () => emptyBundle() # unreachable: check()
 
-    fun ofClass(c: ClassSpec): OperationBundle
-      ret match(soleItem(findType(resolver, c.name)))
+    fun ofClass(classSpec: ClassSpec): OperationBundle
+      ret match(soleItem(findType(resolver, classSpec.name)))
         (found: Found) => match(found.statement)
-          (cs: ClassStatement) => declared(c, cs)
-          (o: Statement) => emptyBundle() # unreachable: check()
+          (declaration: ClassStatement) => declared(classSpec, declaration)
+          (other: Statement) => emptyBundle() # unreachable: check()
         () => emptyBundle() # unreachable: check()
 
     # check() guarantees an array-class object.
     ret match(object.getType(resolver))
-      (c: ClassSpec) => ofClass(c)
-      (o) => emptyBundle() # unreachable: check()
+      (classSpec: ClassSpec) => ofClass(classSpec)
+      (other) => emptyBundle() # unreachable: check()
 
   fun asArrayRead(): ArrayReadExpression|None
     ret this

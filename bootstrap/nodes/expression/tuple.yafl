@@ -21,7 +21,7 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Conversions
 
 # A tuple, or a call's arguments.
-class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>) : Expression
+class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -39,16 +39,18 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
   # A spread contributes its value's fields, unnamed; until that value is known
   # to be a tuple the whole type is unknown (TupleExpression.get_type).
   fun getType(resolver: Resolver): TypeSpec|None
-    fun extended(entries: List<TupleEntrySpec>, e: TupleEntryExpression): List<TupleEntrySpec>|None
-      if !e.spread
-        ret append(entries, TupleEntrySpec(e.name, e.value.getType(resolver), None))
-      ret match(e.value.getType(resolver))
-        (st: TupleSpec) => concat(entries, map(st.entries, (en) => with en(name = "", default = None)))
+    fun extended(entries: List<TupleEntrySpec>, entry: TupleEntryExpression): List<TupleEntrySpec>|None
+      if !entry.spread
+        ret append(entries, TupleEntrySpec(entry.name, entry.value.getType(resolver), None))
+
+      ret match(entry.value.getType(resolver))
+        (spread: TupleSpec) => concat(entries,
+            map(spread.entries, (unnamed) => with unnamed(name = "", default = None)))
         () => None
 
-    fun step(got: List<TupleEntrySpec>|None, e: TupleEntryExpression): List<TupleEntrySpec>|None
+    fun step(got: List<TupleEntrySpec>|None, entry: TupleEntryExpression): List<TupleEntrySpec>|None
       ret match(got)
-        (entries: List<TupleEntrySpec>) => extended(entries, e)
+        (entries: List<TupleEntrySpec>) => extended(entries, entry)
         () => None
 
     ret match(foldWhile<TupleEntryExpression, List<TupleEntrySpec>|None>(expressions, List<TupleEntrySpec>(), step,
@@ -66,7 +68,7 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
     # value fits.
     fun slots(): List<TupleEntrySpec>
       fun variant(want: TypeSpec): TypeSpec|None
-        ret match(this.getType(resolver))
+        ret match(getType(resolver))
           (actual: TypeSpec) if isConcrete(actual) => matchingTupleVariant(resolver, actual, want)
           () => None
 
@@ -90,62 +92,75 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
       let target = match(expected)
         (want: TypeSpec) => isUnion(want) ? variant(want) : want
         () => None
+
       ret match(target)
         (wanted: TupleSpec) => bound(wanted)
         () => List()
 
     if any(expressions, (unit) => unit.spread)
       ret _expandSpreads(this, resolver, expected)
+
     let compiled = _compileEntries(expressions, resolver, slots())
+
     ret ExprOut(converted(with this(expressions = compiled.entries), expected, resolver), compiled.globals,
         compiled.hints)
 
   fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-    let values = fold(expressions, noErrs(), (errors, en) => union(errors, en.value.check(resolver, None)))
+    let values = fold(expressions, noErrs(), (errors, entry) => union(errors, entry.value.check(resolver, None)))
 
     # A spread surviving to check never resolved to a tuple: compile expands `*x`
     # only once x's tuple arity is known.
-    fun badSpread(en: TupleEntryExpression): Bool
-      ret en.spread && !isTupleSpec(en.value.getType(resolver))
+    fun badSpread(entry: TupleEntryExpression): Bool
+      ret entry.spread && !isTupleSpec(entry.value.getType(resolver))
+
     let spreads = filter(expressions, badSpread)
-        |> (bad) => map(bad, (en) => Diagnostic(lineRef, "can only spread a tuple value: `*x` needs x to be a tuple"))
+        |> (bad) => map(bad,
+            (entry) => Diagnostic(lineRef, "can only spread a tuple value: `*x` needs x to be a tuple"))
         |> (errors) => Set(errors)
 
     # A WRITTEN entry name is a binding request against THIS receiver: a name that
     # matches none of its fields is a mistake, not a coincidence.
-    fun unknownNames(st: TupleSpec): Set<Diagnostic>
-      fun unknown(en: TupleEntryExpression): Bool
-        ret en.name != "" && !any(st.entries, (se) => se.name != "" && bareOfUnique(se.name) == en.name)
+    fun unknownNames(wanted: TupleSpec): Set<Diagnostic>
+      fun unknown(entry: TupleEntryExpression): Bool
+        ret entry.name != ""
+            && !any(wanted.entries, (field) => field.name != "" && bareOfUnique(field.name) == entry.name)
+
       ret filter(expressions, unknown)
-          |> (bad) => map(bad, (en) => Diagnostic(lineRef, $"the target tuple has no field named '{en.name}'"))
+          |> (bad) => map(bad, (entry) => Diagnostic(lineRef, $"the target tuple has no field named '{entry.name}'"))
           |> (errors) => Set(errors)
 
     let names = match(expected)
-      (st: TupleSpec) => unknownNames(st)
+      (wanted: TupleSpec) => unknownNames(wanted)
       () => noErrs()
+
     ret union(values, union(spreads, names))
 
   fun generate(resolver: Resolver): OperationBundle
-    fun [tail] optLevel(scope: Resolver): Int
+    fun [tail] optimisationLevel(scope: Resolver): Int
       ret match(scope)
         (root: RRoot) => root.rrOptLevel
-        (l: RLayer) => optLevel(l.rlParent)
+        (layer: RLayer) => optimisationLevel(layer.rlParent)
 
     # The count rides the walk: the shuffle's index sequence needs it as data.
-    let entries = fold(expressions, (n = 0, bundles = List<OperationBundle>()),
-        (st, en) => en.value.generate(resolver)
-            |> (b) => withPrefix(b, $"e{st.n}")
-            |> (b) => (n = st.n + 1, bundles = append(st.bundles, b)))
+    let entries = fold(expressions, (count = 0, bundles = List<OperationBundle>()),
+        (sofar, entry) => entry.value.generate(resolver)
+            |> (bundle) => withPrefix(bundle, $"e{sofar.count}")
+            |> (bundle) => (count = sofar.count + 1, bundles = append(sofar.bundles, bundle)))
+
     # NewStruct field-name → result mapping is pinned to DECLARED positions, so
     # the tuple value is unaffected by any reordering of evaluation below.
-    let named = fold(entries.bundles, (i = 0, values = List<NamedValue>()),
-        (st, b) => (i = st.i + 1, values = append(st.values, NamedValue($"_{st.i}", mustResult(b))))).values
+    let named = fold(entries.bundles, (index = 0, values = List<NamedValue>()),
+        (sofar, bundle) => (index = sofar.index + 1,
+            values = append(sofar.values, NamedValue($"_{sofar.index}", mustResult(bundle))))).values
+
     # At -O0, randomise the order in which children's side-effects fire so that
     # code accidentally relying on left-to-right tuple evaluation surfaces.
     let line = lineRef
-    let ordered = optLevel(resolver) == 0 && sizeAtLeast(entries.bundles, 2)
-        ? _locationShuffle(entries.bundles, entries.n, $"{line.filename}:{line.line}:{line.offset}")
+
+    let ordered = optimisationLevel(resolver) == 0 && sizeAtLeast(entries.bundles, 2)
+        ? _locationShuffle(entries.bundles, entries.count, $"{line.filename}:{line.line}:{line.offset}")
         : entries.bundles
+
     ret bundleJoin(bundleJoinAll(ordered), bundleValue(NewStruct(named)))
 
   fun asTuple(): TupleExpression|None
@@ -166,13 +181,13 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
 # the name `x`. An entry the compiler makes up marks nothing, and is made with
 # `madeEntry`.
 class TupleEntryExpression(name: String, spread: Bool, value: Expression, lineRef: LineRef)
-
 class _Entries(entries: List<TupleEntryExpression>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 # Each entry compiled toward its slot's type.
 fun _compileEntries(units: List<TupleEntryExpression>, resolver: Resolver, slots: List<TupleEntrySpec>): _Entries
   fun step(acc: (next: Int, out: _Entries), unit: TupleEntryExpression): (next: Int, out: _Entries)
     let value = unit.value.compile(resolver, entryAt(slots, acc.next))
+
     ret (next = acc.next + 1,
         out = _Entries(append(acc.out.entries, with unit(value = value.expression)),
             concat(acc.out.globals, value.globals), mergeHints(acc.out.hints, value.hints)))
@@ -192,68 +207,85 @@ fun _expandSpreads(tuple: TupleExpression, resolver: Resolver, expected: TypeSpe
   # `$spread<idx>$f<i>@<hash6 of the value's line>`, one per field.
   fun names(value: Expression, index: Int): List<String>
     let lineRef = value.position()
+
     # Every spread value is a tuple by now.
     let arity = match(value.getType(resolver))
-      (ty: TupleSpec) => fold(ty.entries, 0, (count, unit) => count + 1)
+      (tuple: TupleSpec) => fold(tuple.entries, 0, (count, unit) => count + 1)
       () => 0
+
     ret fieldNames($"$spread{index}$f", $"@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}", 0, arity, List())
 
-  fun spread(value: Expression, index: Int): (binder: Statement, refs: List<TupleEntryExpression>)
+  fun spread(value: Expression, index: Int): (binder: Statement, references: List<TupleEntryExpression>)
     let lineRef = value.position()
     let bound = names(value, index)
+
     let targets = map<String, Statement>(bound,
         (name) => LetStatement(lineRef, name, None, List(), List(), List(), None, None, false, "", inventedAt(lineRef)))
+
     ret (binder = DestructureStatement(lineRef, "_", None, List(), List(), List(), value, None, false, targets),
-        refs = map<String, TupleEntryExpression>(bound,
+        references = map<String, TupleEntryExpression>(bound,
             (name) => madeEntry("", false, NamedExpression(lineRef, name, List(), None))))
 
   fun part(acc: (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>),
       unit: TupleEntryExpression): (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>)
     if !unit.spread
       ret (next = acc.next + 1, binders = acc.binders, entries = append(acc.entries, unit))
+
     let parts = spread(unit.value, acc.next)
-    ret (next = acc.next + 1, binders = append(acc.binders, parts.binder), entries = concat(acc.entries, parts.refs))
+
+    ret (next = acc.next + 1, binders = append(acc.binders, parts.binder),
+        entries = concat(acc.entries, parts.references))
 
   let compiled = _compileEntries(tuple.expressions, resolver, List())
+
   if any(compiled.entries, (unit) => unit.spread && !isTupleSpec(unit.value.getType(resolver)))
     ret ExprOut(with tuple(expressions = compiled.entries), compiled.globals, compiled.hints)
+
   let parts = fold(compiled.entries, (next = 0, binders = List<Statement>(), entries = List<TupleEntryExpression>()),
       part)
-  let out = BlockExpression(tuple.lineRef, parts.binders, with tuple(expressions = parts.entries), "").compile(
-      resolver, expected)
+
+  let out = BlockExpression(tuple.lineRef, parts.binders, with tuple(expressions = parts.entries), "").compile(resolver,
+      expected)
+
   ret with out(globals = concat(compiled.globals, out.globals))
 
-fun isTupleSpec(sp: TypeSpec|None): Bool
-  ret sp is TupleSpec
+fun isTupleSpec(spec: TypeSpec|None): Bool
+  ret spec is TupleSpec
 
-fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int, names: List<String>): List<String>
-  ret i >= n ? names : fieldNames(prefix, suffix, i + 1, n, append(names, prefix + String(i) + suffix))
+fun [tail] fieldNames(prefix: String, suffix: String, index: Int, count: Int, names: List<String>): List<String>
+  ret index >= count ? names
+      : fieldNames(prefix, suffix, index + 1, count, append(names, prefix + String(index) + suffix))
+
 
 # ── generate ────────────────────────────────────────────────────────────────
 
 # Seeded from the source location by FNV-1a, then a xorshift32 Fisher–Yates —
 # Python's _location_shuffle runs the identical arithmetic.
-fun _locationShuffle(items: List<OperationBundle>, n: Int, key: String): List<OperationBundle>
+fun _locationShuffle(items: List<OperationBundle>, count: Int, key: String): List<OperationBundle>
   let seed = _fnv1a(key, 0, 2166136261)
-  ret _fisherYates(items, n - 1, seed == 0 ? 1 : seed)
+  ret _fisherYates(items, count - 1, seed == 0 ? 1 : seed)
 
-fun [tail] _fnv1a(key: String, at: Int, h: Int): Int
-  ret at >= length(key) ? h : _fnv1a(key, at + 1, (h ^ Int(byteAt(key, at))) * 16777619 & mask32)
+fun [tail] _fnv1a(key: String, at: Int, hash: Int): Int
+  ret at >= length(key) ? hash : _fnv1a(key, at + 1, (hash ^ Int(byteAt(key, at))) * 16777619 & mask32)
 
 # One Fisher–Yates step per i from n-1 down to 1: advance the xorshift32
 # state, pick j = state % (i + 1), swap positions i and j.
-fun [tail] _fisherYates(xs: List<OperationBundle>, i: Int, h: Int): List<OperationBundle>
-  if i < 1
-    ret xs
-  let h1 = h ^ h << 13 & mask32
-  let h2 = h1 ^ h1 >> 17
-  let h3 = h2 ^ h2 << 5 & mask32
-  ret _fisherYates(_swapped(xs, i, h3 % (i + 1)), i - 1, h3)
+fun [tail] _fisherYates(items: List<OperationBundle>, index: Int, state: Int): List<OperationBundle>
+  if index < 1
+    ret items
 
-fun _swapped(xs: List<OperationBundle>, i: Int, j: Int): List<OperationBundle>
-  if i == j
-    ret xs
-  let atI = forceNth(xs, i)
-  let atJ = forceNth(xs, j)
-  ret fold(xs, (at = 0, out = List<OperationBundle>()),
-      (st, x) => (at = st.at + 1, out = append(st.out, st.at == i ? atJ : st.at == j ? atI : x))).out
+  let first = state ^ state << 13 & mask32
+  let second = first ^ first >> 17
+  let third = second ^ second << 5 & mask32
+  ret _fisherYates(_swapped(items, index, third % (index + 1)), index - 1, third)
+
+fun _swapped(items: List<OperationBundle>, first: Int, second: Int): List<OperationBundle>
+  if first == second
+    ret items
+
+  let atFirst = forceNth(items, first)
+  let atSecond = forceNth(items, second)
+
+  ret fold(items, (at = 0, out = List<OperationBundle>()),
+      (sofar, item) => (at = sofar.at + 1,
+          out = append(sofar.out, sofar.at == first ? atSecond : sofar.at == second ? atFirst : item))).out

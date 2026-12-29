@@ -30,7 +30,7 @@ import Bootstrap::Types::Generate
 # for the program as written, and lower/ast/field_names.yafl turns every one into
 # the position it meant, once, before monomorphisation. From there on the index is
 # the field and `member` only what the author wrote.
-class DotExpression(lineRef: LineRef, base: Expression, member: String, index: Int|None = None) : Expression
+class DotExpression(lineRef: LineRef, base: Expression, member: String, index: Int|None = None): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -55,17 +55,19 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
   # and by entry NAME before, through a class or enum by looking the member up on
   # the DECLARATION.
   fun getType(resolver: Resolver): TypeSpec|None
-    fun entryAt(es: List<TupleEntrySpec>, i: Int): TypeSpec|None
-      ret match(listAt(es, i))
-        (e: TupleEntrySpec) => e.type
+    fun entryAt(entries: List<TupleEntrySpec>, position: Int): TypeSpec|None
+      ret match(listAt(entries, position))
+        (entry: TupleEntrySpec) => entry.type
         () => None
-    fun entry(es: List<TupleEntrySpec>): TypeSpec|None
-      ret match(dotTupleEntry(this, es))
-        (i: Int) => entryAt(es, i)
+
+    fun entry(entries: List<TupleEntrySpec>): TypeSpec|None
+      ret match(dotTupleEntry(this, entries))
+        (position: Int) => entryAt(entries, position)
         () => None
+
     ret match(base.getType(resolver))
-      (t: TupleSpec) => entry(t.entries)
-      (bt: TypeSpec) => memberType(bt, member, resolver)
+      (tuple: TupleSpec) => entry(tuple.entries)
+      (baseType: TypeSpec) => memberType(baseType, member, resolver)
       () => None
 
   # A field read: the base compiles with NO expectation (it is not the value the
@@ -101,11 +103,12 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
     fun memberName(): String|None
       ret match(base.expression.getType(resolver))
         (enumeration: EnumSpec) => contains(this.member, "@") ? this.member : ofEnum(enumeration)
-        (cls: ClassSpec) => ofClass(cls.name)
+        (classSpec: ClassSpec) => ofClass(classSpec.name)
         () => this.member
 
     let member = memberName()
     let read = with this(base = base.expression, member = member ?? this.member)
+
     ret with base(expression = converted(read, expected, resolver),
         hints = member is None ? mergeHints(base.hints, unsettled()) : base.hints)
 
@@ -130,45 +133,47 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
     # lower/ast/field_names.yafl.
     fun ofTuple(): OperationBundle
       ret match(index)
-        (i: Int) => read(StructField(mustResult(base), $"_{i}"))
+        (position: Int) => read(StructField(mustResult(base), $"_{position}"))
         () => broken("it reached code generation with no position")
 
-    fun method(cs: ClassStatement, fn: FunctionStatement): OperationBundle
-      let direct = hasAttr(cs.attributes, "final") || !occupiesSlot(cs, this.member)
+    fun method(declaration: ClassStatement, function: FunctionStatement): OperationBundle
+      let direct = hasAttr(declaration.attributes, "final") || !occupiesSlot(declaration, this.member)
+
       ret direct
-          ? read(GlobalFunction(this.member, mustResult(base), false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+          ? read(GlobalFunction(this.member, mustResult(base), false, foreignSymbol(function), isImpureFn(function),
+              isSyncFn(function)))
           : read(VirtualFunction(this.member, mustResult(base), false, false))
 
-    fun field(cs: ClassStatement, l: LetStatement): OperationBundle
-      ret read(ObjectField(specGenerateOpt(l.declaredType, resolver), mustResult(base), cs.name, this.member, None, false,
-          false))
+    fun field(declaration: ClassStatement, binding: LetStatement): OperationBundle
+      ret read(ObjectField(specGenerateOpt(binding.declaredType, resolver), mustResult(base), declaration.name,
+          this.member, None, false, false))
 
-    fun member(cs: ClassStatement, data: Statement): OperationBundle
+    fun member(declaration: ClassStatement, data: Statement): OperationBundle
       ret match(data)
-        (fn: FunctionStatement) => method(cs, fn)
-        (l: LetStatement) => field(cs, l)
-        (o: Statement) => broken($"the member of class {cs.name} is neither a function nor a field")
+        (function: FunctionStatement) => method(declaration, function)
+        (binding: LetStatement) => field(declaration, binding)
+        (other: Statement) => broken($"the member of class {declaration.name} is neither a function nor a field")
 
     fun declared(declaration: ClassStatement): OperationBundle
       ret match(head(classFindData(declaration, resolver, this.member).items))
         (found: Found) => member(declaration, found.statement)
         () => broken($"class {declaration.name} has no member of that name")
 
-    fun ofClass(c: ClassSpec): OperationBundle
-      ret match(soleItem(findType(resolver, c.name)))
+    fun ofClass(classSpec: ClassSpec): OperationBundle
+      ret match(soleItem(findType(resolver, classSpec.name)))
         (found: Found) => match(found.statement)
-          (cs: ClassStatement) => declared(cs)
-          (o: Statement) => broken($"its base's type {c.name} is not a class")
-        () => broken($"its base's class {c.name} does not resolve to one declaration")
+          (declaration: ClassStatement) => declared(declaration)
+          (other: Statement) => broken($"its base's type {classSpec.name} is not a class")
+        () => broken($"its base's class {classSpec.name} does not resolve to one declaration")
 
-    fun ofEnum(e: EnumSpec): OperationBundle
-      ret read(reprReadField(classifyRepr(e, resolver), mustResult(base), this.member, resolver))
+    fun ofEnum(enumeration: EnumSpec): OperationBundle
+      ret read(reprReadField(classifyRepr(enumeration, resolver), mustResult(base), this.member, resolver))
 
     ret match(this.base.getType(resolver))
       (:TupleSpec) => ofTuple()
-      (c: ClassSpec) => ofClass(c)
-      (e: EnumSpec) => ofEnum(e)
-      (o: TypeSpec) => broken("its base is not a tuple, a class or an enum")
+      (classSpec: ClassSpec) => ofClass(classSpec)
+      (enumeration: EnumSpec) => ofEnum(enumeration)
+      (other: TypeSpec) => broken("its base is not a tuple, a class or an enum")
       () => broken("its base has no type")
 
   fun asDot(): DotExpression|None
@@ -194,7 +199,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
 
 # The position of the tuple entry a read names: by position once names are
 # erased, by name before; None when there is none.
-fun dotTupleEntry(d: DotExpression, es: List<TupleEntrySpec>): Int|None
-  ret match(d.index)
-    (i: Int) => i >= 0 && sizeAtLeast(es, i + 1) ? i : None
-    () => findIndex(es, (e) => e.name == d.member)
+fun dotTupleEntry(dot: DotExpression, entries: List<TupleEntrySpec>): Int|None
+  ret match(dot.index)
+    (position: Int) => position >= 0 && sizeAtLeast(entries, position + 1) ? position : None
+    () => findIndex(entries, (entry) => entry.name == dot.member)

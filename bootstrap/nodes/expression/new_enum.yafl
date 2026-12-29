@@ -20,7 +20,7 @@ import Bootstrap::Types::CheckTypes
 
 # The construction of one variant of an enum: what its constructor's body holds.
 class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fieldArguments: List<FieldArgument>,
-    typeParameters: List<TypeSpec>) : Expression
+    typeParameters: List<TypeSpec>): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -53,19 +53,22 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
     fun fieldsOfLeaf(root: EnumStatement): List<Statement>
       ret match(asEnumVariant(root.enumSpec))
-        (sp: EnumSpec) if contains(sp.allLeafNames, leafName) => forceNth(collectLeafFieldSets(root, List()),
-            indexOfString(sp.allLeafNames, leafName))
+        (spec: EnumSpec) if contains(spec.allLeafNames, leafName) => forceNth(collectLeafFieldSets(root, List()),
+            indexOfString(spec.allLeafNames, leafName))
         () => List()
+
     let leafFields = match(soleItem(findType(resolver, rootName)))
-      (f: Found) => match(f.statement)
+      (found: Found) => match(found.statement)
         (root: EnumStatement) => fieldsOfLeaf(root)
-        (o: Statement) => List<Statement>()
+        (other: Statement) => List<Statement>()
       () => List<Statement>()
-    let out = fold(fieldArguments, (args = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
-        (st, fa) => fa.value.compile(resolver, letTypeOf(letNamed(leafFields, fa.name)))
-            |> (o) => (args = append(st.args, with fa(value = o.expression)), globals = concat(st.globals, o.globals),
-                hints = mergeHints(st.hints, o.hints)))
-    ret ExprOut(converted(with this(fieldArguments = out.args), expected, resolver), out.globals, out.hints)
+
+    let out = fold(fieldArguments, (arguments = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
+        (sofar, argument) => argument.value.compile(resolver, letTypeOf(letNamed(leafFields, argument.name)))
+            |> (other) => (arguments = append(sofar.arguments, with argument(value = other.expression)),
+                globals = concat(sofar.globals, other.globals), hints = mergeHints(sofar.hints, other.hints)))
+
+    ret ExprOut(converted(with this(fieldArguments = out.arguments), expected, resolver), out.globals, out.hints)
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
     ret fold(fieldArguments, noErrs(), (errors, argument) => union(errors, argument.value.check(resolver, None)))
@@ -90,6 +93,10 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   fun renamed(names: Dict<String, String>): Expression|None
     fun other(name: String): String
       ret get(names, name) ?? name
+
+    if !any(own(), (name) => contains(names, name))
+      ret None
+
     ret with this(rootName = other(rootName), leafName = other(leafName),
         fieldArguments = map(fieldArguments, (argument) => with argument(name = other(argument.name))))
 
@@ -107,12 +114,14 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
 # NewEnumExpression.field_args dict entry).
 class FieldArgument(name: String, value: Expression)
 
-fun _genNewEnum(ne: NewEnumExpression, resolver: Resolver, pinned: Bool): OperationBundle
+fun _genNewEnum(created: NewEnumExpression, resolver: Resolver, pinned: Bool): OperationBundle
   fun construct(rootSpec: TypeSpec): OperationBundle
-    let arguments = ne.fieldArguments
+    let arguments = created.fieldArguments
+
     ret classifyRepr(rootSpec, resolver)
-        |> (repr) => reprConstructEnumValue(repr, ne.leafName, arguments, resolver, pinned)
-  ret match(findEnum(resolver, ne.rootName))
+        |> (repr) => reprConstructEnumValue(repr, created.leafName, arguments, resolver, pinned)
+
+  ret match(findEnum(resolver, created.rootName))
     (root: EnumStatement) => match(root.enumSpec)
       (rootSpec: TypeSpec) => construct(rootSpec)
       () => emptyBundle() # unreachable: compile always fills enumSpec before generate

@@ -24,7 +24,7 @@ import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Generate
 
 # `__builtin_op__<type>("op", …)`: a primitive operation, by its name.
-class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression, parameters: Expression) : Expression
+class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression, parameters: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -48,64 +48,70 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
   # of Int's ==/</>) collapses to a Bool literal. The language has no true/false
   # token, so this fold is what lets a constant Bool become a literal and inline.
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
-    let params = parameters.compile(resolver, None)
+    let compiled = parameters.compile(resolver, None)
     # The declared type may be a full spec (new_pinned's T): compiled so its
     # name resolves like any declared type.
-    let ty = compileSpec(type, resolver)
-    let out = with this(type = ty.soSpec, parameters = params.expression)
+    let declared = compileSpec(type, resolver)
+    let out = with this(type = declared.soSpec, parameters = compiled.expression)
 
-    fun compared(name: String, a: Int, b: Int): Expression
-      ret BoolExpression(out.lineRef, name == "integer_test_eq" ? a == b : name == "integer_test_lt" ? a < b : a > b)
+    fun compared(name: String, left: Int, right: Int): Expression
+      ret BoolExpression(out.lineRef,
+          name == "integer_test_eq" ? left == right : name == "integer_test_lt" ? left < right : left > right)
 
     # Both operands must be UNSUFFIXED integer literals: a sized literal is a
     # different type and does not fold here.
-    fun bigint(en: TupleEntryExpression|None): Int|None
-      ret match(en ?> (entry: TupleEntryExpression) => entry.value.asInteger())
+    fun bigint(given: TupleEntryExpression|None): Int|None
+      ret match(given ?> (entry: TupleEntryExpression) => entry.value.asInteger())
         (literal: IntegerExpression) if literal.precision == 0 => literal.value
         () => None
 
     fun foldable(name: String): Bool
       ret name == "integer_test_eq" || name == "integer_test_lt" || name == "integer_test_gt"
 
-    fun operands(name: String, es: List<TupleEntryExpression>): Expression|None
-      ret match(bigint(head(es)), es |> dropOne |> head |> bigint)
-        (a: Int, b: Int) => compared(name, a, b)
-        (a, b) => None
+    fun operands(name: String, entries: List<TupleEntryExpression>): Expression|None
+      ret match(bigint(head(entries)), entries |> dropOne |> head |> bigint)
+        (left: Int, right: Int) => compared(name, left, right)
+        (left, right) => None
 
     fun folded(): Expression|None
       let name = out.op.value
-      ret match(out.type, out.parameters.asTuple())
-        (t: BuiltinSpec, tp: TupleExpression) if t.typeName == "bool" && foldable(name) && exactly(tp.expressions, 2) =>
-            operands(name, tp.expressions)
-        (t, p) => None
 
-    let globals = concat(params.globals, ty.soGlobals)
+      ret match(out.type, out.parameters.asTuple())
+        (builtin: BuiltinSpec, tuple: TupleExpression) if builtin.typeName == "bool"
+            && foldable(name)
+            && exactly(tuple.expressions, 2) => operands(name, tuple.expressions)
+        (builtin, other) => None
+
+    let globals = concat(compiled.globals, declared.soGlobals)
+
     ret match(folded())
-      (b: Expression) => with params(expression = b, globals = globals)
-      () => with params(expression = converted(out, expected, resolver), globals = globals)
+      (literal: Expression) => with compiled(expression = literal, globals = globals)
+      () => with compiled(expression = converted(out, expected, resolver), globals = globals)
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
     # str_concat_n joins Strings: every operand after the count must be one. An
     # interpolated string lowers straight to it, so this is what type-checks each
     # slot's `show`; a lowered call speaks through its origin.
-    fun message(x: Expression, got: TypeSpec): String
+    fun message(argument: Expression, got: TypeSpec): String
       let plain = $"str_concat_n joins Strings, not {typeStr(got)}"
-      ret match(x.asCall() ?> (call: CallExpression) => call.origin)
-        (o: CallOrigin) => originReword(o, $"`show` returns {typeStr(got)}, not String")
+
+      ret match(argument.asCall() ?> (call: CallExpression) => call.origin)
+        (origin: CallOrigin) => originReword(origin, $"`show` returns {typeStr(got)}, not String")
         () => plain
 
-    fun operand(errors: Set<Diagnostic>, en: TupleEntryExpression): Set<Diagnostic>
-      ret match(en.value.getType(resolver))
+    fun operand(errors: Set<Diagnostic>, entry: TupleEntryExpression): Set<Diagnostic>
+      ret match(entry.value.getType(resolver))
         (got: TypeSpec) if triFalse(assignableEq(resolver, BuiltinSpec(lineRef, "str"), got)) => add(errors,
-            Diagnostic(en.value.position(), message(en.value, got)))
+            Diagnostic(entry.value.position(), message(entry.value, got)))
         (got) => errors
 
-    fun concatErrs(): Set<Diagnostic>
+    fun concatErrors(): Set<Diagnostic>
       ret match(parameters.asTuple())
-        (operands: TupleExpression) if op.value == "str_concat_n" => fold(dropOne(operands.expressions), noErrs(), operand)
+        (operands: TupleExpression) if op.value == "str_concat_n" => fold(dropOne(operands.expressions), noErrs(),
+            operand)
         () => noErrs()
 
-    ret union(parameters.check(resolver, None), concatErrs())
+    ret union(parameters.check(resolver, None), concatErrors())
 
   fun generate(resolver: Resolver): OperationBundle
     let name = op.value
@@ -120,17 +126,17 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     # object born PINNED. The argument may arrive wrapped in an inlined block.
     fun newPinned(): OperationBundle
       ret match(head(arguments))
-        (e: TupleEntryExpression) => e.value.generatePinned(resolver)
+        (entry: TupleEntryExpression) => entry.value.generatePinned(resolver)
         () => emptyBundle() # unreachable: stdlib-only op
 
-    fun isBoxedEnum(en: TupleEntryExpression): Bool
-      ret match(en.value.getType(resolver))
-        (e: EnumSpec) => isComplexRoot(resolver, e.rootName)
+    fun isBoxedEnum(entry: TupleEntryExpression): Bool
+      ret match(entry.value.getType(resolver))
+        (enumeration: EnumSpec) => isComplexRoot(resolver, enumeration.rootName)
         () => false
 
     fun subjectBoxed(): Bool
       ret match(head(arguments))
-        (en: TupleEntryExpression) => isBoxedEnum(en)
+        (entry: TupleEntryExpression) => isBoxedEnum(entry)
         () => false
 
     fun normalise(hash: OperationBundle): OperationBundle
@@ -142,7 +148,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     # skipping it drops no effects.
     fun store(): OperationBundle
       ret match(head(dropOne(arguments)))
-        (en: TupleEntryExpression) => en.value.generate(resolver) |> (hash) => normalise(hash)
+        (entry: TupleEntryExpression) => entry.value.generate(resolver) |> (hash) => normalise(hash)
         () => emptyBundle() # unreachable: store always has two arguments
 
     # The hash and identity internals are representation-aware: on a boxed enum
@@ -151,10 +157,12 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     # lets derived code contain the shortcut unconditionally while the boxing
     # decision stays the compiler's.
     let reprAware = name == "yafl_hash_peek" || name == "yafl_hash_store" || name == "yafl_ref_eq"
+
     if reprAware && !subjectBoxed()
       ret name == "yafl_hash_peek" ? bundleValue(IntegerConstant(0, 32))
           : name == "yafl_ref_eq" ? bundleValue(IntegerConstant(0, 8))
           : store()
+
     ret name == "new_pinned" ? newPinned() : generic()
 
   fun label(): String
@@ -168,6 +176,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     let entries = match(parameters.asTuple())
       (tuple: TupleExpression) => tuple.expressions
       () => listOf(madeEntry("", false, parameters))
+
     ret cat(text($"__builtin_op__<{builtinTypeText(type)}>"),
         argumentsDoc(TupleExpression(lineRef, prepend(madeEntry("", false, op), entries))))
 

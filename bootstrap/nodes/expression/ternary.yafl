@@ -25,7 +25,7 @@ import Bootstrap::Types::Generate
 
 # `condition ? trueResult : falseResult`; the parser makes `&&` and `||` of it too.
 class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Expression,
-    falseResult: Expression) : Expression
+    falseResult: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -40,6 +40,7 @@ class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Exp
 
   fun withChildren(replacements: List<Child>): Expression
     let expressions = expressionsOf(replacements)
+
     ret with this(condition = forceNth(expressions, 0), trueResult = forceNth(expressions, 1),
         falseResult = forceNth(expressions, 2))
 
@@ -53,67 +54,82 @@ class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Exp
   # generate sizes from that type would otherwise meet an unconverted arm.
   # Conversion only: its own, still-settling type is no evidence about the arms.
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
-    let cond = condition.compile(resolver, BuiltinSpec(lineRef, "bool"))
+    let first = condition.compile(resolver, BuiltinSpec(lineRef, "bool"))
+
     let own = match(expected)
-      (e2: TypeSpec) => None
-      () => this.getType(resolver)
-    let t2 = convertedOut(trueResult.compile(resolver, expected), own, resolver)
-    let f = convertedOut(falseResult.compile(resolver, expected), own, resolver)
-    ret ExprOut(with this(condition = cond.expression, trueResult = t2.expression, falseResult = f.expression),
-        concat(cond.globals, concat(t2.globals, f.globals)),
-        mergeHints(cond.hints, mergeHints(t2.hints, f.hints)))
+      (wanted: TypeSpec) => None
+      () => getType(resolver)
+
+    let whenTrue = convertedOut(trueResult.compile(resolver, expected), own, resolver)
+    let whenFalse = convertedOut(falseResult.compile(resolver, expected), own, resolver)
+
+    ret ExprOut(with this(condition = first.expression, trueResult = whenTrue.expression,
+        falseResult = whenFalse.expression), concat(first.globals, concat(whenTrue.globals, whenFalse.globals)),
+        mergeHints(first.hints, mergeHints(whenTrue.hints, whenFalse.hints)))
 
   fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-    let condErr = condition.check(resolver, BuiltinSpec(syntheticLine("none", 0, 0), "bool"))
-    let trueErr = trueResult.check(resolver, expected)
-    let falseErr = falseResult.check(resolver, expected)
-    let selfErr = match(this.getType(resolver))
-      (t2: TypeSpec) => noErrs()
+    let conditionErrors = condition.check(resolver, BuiltinSpec(syntheticLine("none", 0, 0), "bool"))
+    let trueErrors = trueResult.check(resolver, expected)
+    let falseErrors = falseResult.check(resolver, expected)
+
+    let ownErrors = match(getType(resolver))
+      (own: TypeSpec) => noErrs()
       () => oneErr(lineRef, "Failed to resolve type of ternery expression")
-    ret union(condErr, union(trueErr, union(falseErr, selfErr)))
+
+    ret union(conditionErrors, union(trueErrors, union(falseErrors, ownErrors)))
 
   fun generate(resolver: Resolver): OperationBundle
     ret generateTo(resolver, None)
 
   fun generateTo(resolver: Resolver, expected: None|TypeSpec): OperationBundle
     let slotType = match(expected)
-      (e2: TypeSpec) => expected
-      () => this.getType(resolver)
-    fun part(b: OperationBundle, prefix: String): OperationBundle
-      ret withPrefix(b, prefix)
-    let condBundle = condition.generate(resolver) |> (b) => part(b, "cond")
-    let falseBundle = falseResult.generateTo(resolver, slotType) |> (b) => part(b, "F")
-    let trueBundle = trueResult.generateTo(resolver, slotType) |> (b) => part(b, "T")
-    let fBottom = bundleBottom(falseBundle)
-    let branch = bundleOps(arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condBundle), false),
+      (wanted: TypeSpec) => expected
+      () => getType(resolver)
+
+    fun part(bundle: OperationBundle, prefix: String): OperationBundle
+      ret withPrefix(bundle, prefix)
+
+    let first = condition.generate(resolver) |> (bundle) => part(bundle, "cond")
+    let whenFalse = falseResult.generateTo(resolver, slotType) |> (bundle) => part(bundle, "F")
+    let whenTrue = trueResult.generateTo(resolver, slotType) |> (bundle) => part(bundle, "T")
+    let falseLeaves = bundleBottom(whenFalse)
+
+    let branch = bundleOps(arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(first), false),
         LabelOperation(Dict(), "F_branch")))
-    let falseArm = bundleJoin(condBundle, branch) |> (b) => bundleJoin(b, falseBundle)
+
+    let falseArm = bundleJoin(first, branch) |> (bundle) => bundleJoin(bundle, whenFalse)
 
     # One arm never falls through: the other's value is the result, with no Phi.
     fun oneArm(): OperationBundle
       let enter = bundleOp1(LabelOperation(Dict(), "T_branch"))
-      if fBottom
-        ret falseArm |> (b) => bundleJoin(b, enter) |> (b) => bundleJoin(b, trueBundle)
+
+      if falseLeaves
+        ret falseArm |> (bundle) => bundleJoin(bundle, enter) |> (bundle) => bundleJoin(bundle, whenTrue)
+
       ret falseArm
-          |> (b) => bundleJoin(b,
+          |> (bundle) => bundleJoin(bundle,
               bundleOps(arrayOf<Operation>(JumpOperation(Dict(), "join"), LabelOperation(Dict(), "T_branch"))))
-          |> (b) => bundleJoin(b, trueBundle)
-          |> (b) => bundleJoin(b,
-              bundleFull(List(), arrayOf<Operation>(LabelOperation(Dict(), "join")), falseBundle.resultVariable))
+          |> (bundle) => bundleJoin(bundle, whenTrue)
+          |> (bundle) => bundleJoin(bundle,
+              bundleFull(List(), arrayOf<Operation>(LabelOperation(Dict(), "join")), whenFalse.resultVariable))
 
     fun bothArms(): OperationBundle
-      let resultVar = StackVariable(specGenerateOpt(slotType, resolver), "result")
-      let phi = PhiOperation(Dict(), resultVar,
-          listOf(PhiSource("F_exit", mustResult(falseBundle)), PhiSource("T_exit", mustResult(trueBundle))))
+      let result = StackVariable(specGenerateOpt(slotType, resolver), "result")
+
+      let phi = PhiOperation(Dict(), result,
+          listOf(PhiSource("F_exit", mustResult(whenFalse)), PhiSource("T_exit", mustResult(whenTrue))))
+
       let between = arrayOf<Operation>(LabelOperation(Dict(), "F_exit"), JumpOperation(Dict(), "join"),
           LabelOperation(Dict(), "T_branch"))
-      let join2 = arrayOf<Operation>(LabelOperation(Dict(), "T_exit"), LabelOperation(Dict(), "join"), phi)
-      ret falseArm
-          |> (b) => bundleJoin(b, bundleOps(between))
-          |> (b) => bundleJoin(b, trueBundle)
-          |> (b) => bundleJoin(b, bundleFull(listOf(resultVar), join2, resultVar))
 
-    ret fBottom || bundleBottom(trueBundle) ? oneArm() : bothArms()
+      let together = arrayOf<Operation>(LabelOperation(Dict(), "T_exit"), LabelOperation(Dict(), "join"), phi)
+
+      ret falseArm
+          |> (bundle) => bundleJoin(bundle, bundleOps(between))
+          |> (bundle) => bundleJoin(bundle, whenTrue)
+          |> (bundle) => bundleJoin(bundle, bundleFull(listOf(result), together, result))
+
+    ret falseLeaves || bundleBottom(whenTrue) ? oneArm() : bothArms()
 
   # `a || b` and `a && b` are ternaries over a literal the parser made.
   fun shape(): Shape|None
@@ -125,7 +141,8 @@ class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Exp
     ret shapeDoc(shapeOf(this))
 
   fun withoutParts(conditional: Bool): Expression|None
-    ret conditional ? with this(trueResult = NothingExpression(lineRef), falseResult = NothingExpression(lineRef)) : None
+    ret conditional ? with this(trueResult = NothingExpression(lineRef), falseResult = NothingExpression(lineRef))
+        : None
 
   # The condition, then the two results as alternative paths.
   fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
@@ -135,14 +152,15 @@ class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Exp
     let merged = mergedUses(whenTrue.counts, whenFalse.counts, lineRef, whenFalse.errors)
     ret with merged(counts = addedCounts(first.counts, merged.counts))
 
-  # The condition consumed it, or one branch only: a drop goes in the other.
-  # Using it again in a branch is the checker's error.
+  # A drop goes in the result that does not consume it when the other does. The
+  # condition runs either way, so a result using it again is the checker's error.
   fun withBranchDrops(variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
     let whenTrue = mentions(trueResult, variable.name)
     let whenFalse = mentions(falseResult, variable.name)
 
     if mentions(condition, variable.name)
       ret (state = whenTrue || whenFalse ? misfit : state, replacement = None)
+
     if whenTrue == whenFalse
       ret (state = state, replacement = None)
 
@@ -153,5 +171,6 @@ class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Exp
   fun withJumps(name: String, count: Int): (expression: Expression, count: Int)|None
     let whenTrue = withTailJumps(trueResult, name, count)
     let whenFalse = withTailJumps(falseResult, name, whenTrue.count)
+
     ret (expression = with this(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
         count = whenFalse.count)

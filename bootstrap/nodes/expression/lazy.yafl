@@ -25,7 +25,7 @@ import Bootstrap::Types::Generate
 # is inside a lifted lambda; `stubOnly` asks for the stub itself, as a lambda's
 # capture does, and not the forced value.
 class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, capturedClass: String|None,
-    stubOnly: Bool) : Expression
+    stubOnly: Bool): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -34,6 +34,7 @@ class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, c
 
   fun own(): List<String>
     let names = listOf(stubName, stubOnly ? "stub" : "value")
+
     ret match(capturedClass)
       (holder: String) => append(names, holder)
       () => names
@@ -54,26 +55,25 @@ class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, c
     ret noErrs()
 
   fun generate(resolver: Resolver): OperationBundle
-    let irT = specGenerate(targetType, resolver)
+    let representation = specGenerate(targetType, resolver)
     let pointer = DataPointerType(false)
 
     fun isGlobal(found: Findings): Bool
       ret exactly(found.items, 1) && match(head(found.items))
             (:Found(scope = :ScGlobal)) => true
-            (o) => false
+            (other) => false
 
     fun named(): RValue
-      ret isGlobal(findData(resolver, stubName)) ? GlobalVariable(pointer, stubName)
-          : StackVariable(pointer, stubName)
+      ret isGlobal(findData(resolver, stubName)) ? GlobalVariable(pointer, stubName) : StackVariable(pointer, stubName)
 
     fun stub(): RValue
       ret match(capturedClass)
-        (cls: String) => ObjectField(pointer, StackVariable(pointer, "this"), cls, stubName, None, false, false)
+        (holder: String) => ObjectField(pointer, StackVariable(pointer, "this"), holder, stubName, None, false, false)
         () => named()
 
     fun force(from: RValue): OperationBundle
-      let result = StackVariable(irT, "$force_result")
-      let fetch = GlobalFunction(fetchFunctionName(irT), from, false, None, false, false)
+      let result = StackVariable(representation, "$force_result")
+      let fetch = GlobalFunction(fetchFunctionName(representation), from, false, None, false, false)
       let call = CallOperation(Dict(), fetch, NewStruct(List()), result, false, false, None)
       ret bundleFull(listOf(result), arrayOf<Operation>(call), result)
 
@@ -86,23 +86,25 @@ class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, c
     let holder = match(capturedClass)
       (named: String) => $"!cap={named}"
       () => ""
+
     ret $"{stubName}:{typeLabel(targetType)}{holder}{stubOnly ? "!stub" : ""}"
 
   fun layout(): Doc
     ret nothing()
 
-fun irMangle(t: CType): String
+fun irMangle(representation: CType): String
   fun signature(fields: List<StructMember>): String
-    ret join(map(fields, (f) => $"{f.name}:{irMangle(f.type)}"), "|")
-  ret match(t)
+    ret join(map(fields, (member) => $"{member.name}:{irMangle(member.type)}"), "|")
+
+  ret match(representation)
     (:DataPointerType) => "ptr"
-    (i: IntType) => $"i{i.precision}"
-    (f: FloatType) => $"f{f.precision}"
+    (integer: IntType) => $"i{integer.precision}"
+    (member: FloatType) => $"f{member.precision}"
     (:FunctionPointerType) => "fun"
     (:StringType) => "str"
     # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]).
-    (s: StructType) => $"s_{slice(sha1Hex(signature(s.fields)), 0, 16)}"
-    (o: CType) => "unsupported"
+    (struct: StructType) => $"s_{slice(sha1Hex(signature(struct.fields)), 0, 16)}"
+    (other: CType) => "unsupported"
 
-fun fetchFunctionName(t: CType): String
-  ret $"lazy_fetch${irMangle(t)}"
+fun fetchFunctionName(representation: CType): String
+  ret $"lazy_fetch${irMangle(representation)}"

@@ -70,7 +70,7 @@ enum Owed
   enum _LinearFunction()
 
 # Counts of uses per obligation, and the errors found so far.
-class [final] Uses(counts: Dict<String, Int>, errors: Set<Diagnostic>)
+class Uses(counts: Dict<String, Int>, errors: Set<Diagnostic>)
 
 
 # ══ linearity of types ══════════════════════════════════════════════════════
@@ -307,13 +307,11 @@ fun countUses(expression: Expression, env: Dict<String, Owed>, scope: Resolver, 
 interface LinearlyUsed
   # What evaluating it consumes of what is `owed`; None when that is what its
   # children consume, one after another.
-  fun countedUses(_owed: Dict<String, Owed>, _scope: Resolver, _resolver: Resolver,
-      _errors: Set<Diagnostic>): Uses|None
+  fun countedUses(_owed: Dict<String, Owed>, _scope: Resolver, _resolver: Resolver, _errors: Set<Diagnostic>): Uses|None
     ret None
 
 # `first`'s counts plus those of `expression`, counted after it.
-fun usesAfter(first: Uses, expression: Expression, env: Dict<String, Owed>, scope: Resolver,
-    resolver: Resolver): Uses
+fun usesAfter(first: Uses, expression: Expression, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver): Uses
   let next = countUses(expression, env, scope, resolver, first.errors)
   ret with next(counts = addedCounts(first.counts, next.counts))
 
@@ -373,8 +371,7 @@ fun _linearParameterPositions(function: Expression, resolver: Resolver): Set<Int
 # An arm's body sees every name its pattern binds; each bound at a linear
 # type owes that type's obligations, discharged within the arm and then
 # dropped, so they do not leak into the merge.
-fun countArm(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
-    errors: Set<Diagnostic>): Uses
+fun countArm(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
   let bound = _linearBindings(arm.pattern, resolver, errors)
 
   fun discharged(acc: Uses, binding: _Bound): Uses
@@ -415,14 +412,14 @@ fun _countGuardedBody(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, r
 class [final] _Local(name: String, spec: TypeSpec, line: LineRef)
 # A statement list's counts, and the linear bindings it declared before any
 # split.
-class [final] _Suffix(counted: Uses, locals: List<_Local>)
+class _Suffix(counted: Uses, locals: List<_Local>)
 
 # Counts a list of statements forming a scope: a block (with a trailing
 # value) or an `if` branch (without). The lets declared here are local to the
 # scope, discharged before returning, and dropped so they do not leak into
 # the enclosing merge.
-fun countStatementList(statements: List<Statement>, trailing: Expression|None, env: Dict<String, Owed>,
-    scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+fun countStatementList(statements: List<Statement>, trailing: Expression|None, env: Dict<String, Owed>, scope: Resolver,
+    resolver: Resolver, errors: Set<Diagnostic>): Uses
   fun discharged(acc: Uses, local: _Local): Uses
     let leaves = _leaves(local.spec, resolver, Set())
     ret Uses(_without(acc.counts, local.name, leaves),
@@ -498,14 +495,13 @@ fun _countStatement(statement: Statement, rest: List<Statement>, env: Dict<Strin
     # The subject and the stored value are each evaluated once; storing a
     # linear value into a field moves it, exactly as passing it on. An element
     # target (an ArrayReadExpression) counts whole: its subject and its index.
-    (assigned: FieldAssignStatement) => after(usesAfter(countUses(_assignedSubject(assigned), env, scope, resolver, errors),
-        assigned.value, env, scope, resolver), env, locals)
+    (assigned: FieldAssignStatement) => after(usesAfter(countUses(_assignedSubject(assigned), env, scope, resolver,
+        errors), assigned.value, env, scope, resolver), env, locals)
     (branch: IfStatement) => _Suffix(_countIf(branch, rest, env, scope, resolver, trailing, errors), locals)
     # A nested type declaration is checked as its own scope.
     (declaration: ClassStatement) => after(Uses(Dict(), _visitToplevel(declaration, resolver, errors)), env, locals)
     (enumeration: EnumStatement) => after(Uses(Dict(), _visitToplevel(enumeration, resolver, errors)), env, locals)
-    (declared: TraitInstanceStatement) => after(Uses(Dict(), _visitToplevel(declared, resolver, errors)), env,
-        locals)
+    (declared: TraitInstanceStatement) => after(Uses(Dict(), _visitToplevel(declared, resolver, errors)), env, locals)
     # No linear-consuming expression: declarations, and the `else` forms the
     # parser folds into IfStatement.
     (:TypeAliasStatement) => after(Uses(Dict(), errors), env, locals)
@@ -564,8 +560,10 @@ fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, Owed>
   let whenFalse = countStatementList(branch.falseBlock, None, headEnv, blockScope(branch.falseBlock, headScope),
       resolver, whenTrue.errors)
   let owned = Set(map(lets.locals, (local) => local.name))
-  let own = mergedUses(_owned(addedCounts(head, whenTrue.counts), owned), _owned(addedCounts(head, whenFalse.counts), owned),
-      branch.lineRef, whenFalse.errors)
+
+  let own = mergedUses(_owned(addedCounts(head, whenTrue.counts), owned),
+      _owned(addedCounts(head, whenFalse.counts), owned), branch.lineRef, whenFalse.errors)
+
   let ownChecked = fold(lets.locals, own.errors,
       (errors, local) => _discharge(local.name, _leaves(local.spec, resolver, Set()), own.counts, local.line, false,
           errors))

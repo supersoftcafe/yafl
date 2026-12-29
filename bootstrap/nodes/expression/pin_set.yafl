@@ -27,7 +27,7 @@ import Bootstrap::Types::Generate
 # `__builtin_pin_set__(subject, subject.field, value)`: pin, fill the field only if it is
 # empty, release. Its value is the field's old one, None when it stored. For library
 # use.
-class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression, value: Expression) : Expression
+class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression, value: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -39,6 +39,7 @@ class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression
 
   fun withChildren(replacements: List<Child>): Expression
     let expressions = expressionsOf(replacements)
+
     ret with this(subject = forceNth(expressions, 0), target = forceNth(expressions, 1),
         value = forceNth(expressions, 2))
 
@@ -52,81 +53,88 @@ class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression
     let target = this.target.compile(resolver, None)
     let value = this.value.compile(resolver, target.expression.getType(resolver))
     let out = with this(subject = subject.expression, target = target.expression, value = value.expression)
+
     ret ExprOut(converted(out, expected, resolver), concat(subject.globals, concat(target.globals, value.globals)),
         mergeHints(subject.hints, mergeHints(target.hints, value.hints)))
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
-    fun alwaysHeapClass(m: TypeSpec): Bool
-      ret match(m)
-        (c: ClassSpec) => match(soleItem(findType(resolver, c.name)))
-          (f: Found) => match(f.statement)
-            (cs: ClassStatement) => classNeverFlattens(cs)
-            (o: Statement) => false
+    fun alwaysHeapClass(member: TypeSpec): Bool
+      ret match(member)
+        (classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
+          (found: Found) => match(found.statement)
+            (declaration: ClassStatement) => classNeverFlattens(declaration)
+            (other: Statement) => false
           () => false
-        (o: TypeSpec) => false
+        (other: TypeSpec) => false
 
-    fun pair(ms: List<TypeSpec>): Bool
-      ret match(head(ms), head(dropOne(ms)))
-        (a: TypeSpec, b: TypeSpec) => isUnitType(a) ? alwaysHeapClass(b) : isUnitType(b) && alwaysHeapClass(a)
-        (a, b) => false
+    fun pair(members: List<TypeSpec>): Bool
+      ret match(head(members), head(dropOne(members)))
+        (first: TypeSpec, second: TypeSpec) =>
+            isUnitType(first) ? alwaysHeapClass(second) : isUnitType(second) && alwaysHeapClass(first)
+        (first, second) => false
 
     # `C|None`, C a class that stays a heap object whatever the rest of the
     # program does: its None is NULL.
-    fun heapOrNone(ft: TypeSpec): Bool
-      ret match(ft)
-        (u: CombinationSpec) => exactly(reprMembers(u), 2) && pair(reprMembers(u))
-        (o: TypeSpec) => false
+    fun heapOrNone(fieldType: TypeSpec): Bool
+      ret match(fieldType)
+        (combination: CombinationSpec) => exactly(reprMembers(combination), 2) && pair(reprMembers(combination))
+        (other: TypeSpec) => false
 
-    fun heapErrs(d: DotExpression): Set<Diagnostic>
+    fun heapErrors(dot: DotExpression): Set<Diagnostic>
       ret match(target.getType(resolver))
-        (ft: TypeSpec) if !heapOrNone(ft) => oneErr(lineRef,
-            $"{_pinSetWhat} fills a field holding a heap object or None: '{d.member}' must be 'C|None', C a class always kept "
+        (fieldType: TypeSpec) if !heapOrNone(fieldType) => oneErr(lineRef,
+            $"{_pinSetWhat} fills a field holding a heap object or None: '{dot.member}' must be 'C|None', C a class always kept "
                 + $"on the heap (an interface, or a class that is [pinnable], [mutable] or [foreign], implements an interface, "
                 + $"or has more than {maxFlatStructFields} fields)")
-        (ft) => noErrs()
+        (fieldType) => noErrs()
 
-    fun valueErrs(): Set<Diagnostic>
+    fun valueErrors(): Set<Diagnostic>
       ret match(target.getType(resolver), value.getType(resolver))
-        (ft: TypeSpec, vt: TypeSpec) if triFalse(assignableInScope(resolver, ft, vt)) => oneErr(lineRef,
-            "Incorrect type assigned to the field")
-        (ft, vt) => noErrs()
+        (fieldType: TypeSpec, valueType: TypeSpec) if triFalse(assignableInScope(resolver, fieldType, valueType)) =>
+            oneErr(lineRef, "Incorrect type assigned to the field")
+        (fieldType, valueType) => noErrs()
 
-    fun written(d: DotExpression): Set<Diagnostic>
-      ret match(writtenField(d, _pinSetWhat, resolver))
-        (cs: ClassStatement) => union(lateWriteErrors(lineRef, cs, _pinSetWhat), union(heapErrs(d), valueErrs()))
-        (msg: String) => oneErr(lineRef, msg)
+    fun written(dot: DotExpression): Set<Diagnostic>
+      ret match(writtenField(dot, _pinSetWhat, resolver))
+        (declaration: ClassStatement) => union(lateWriteErrors(lineRef, declaration, _pinSetWhat),
+            union(heapErrors(dot), valueErrors()))
+        (message: String) => oneErr(lineRef, message)
 
-    fun fieldErrs(): Set<Diagnostic>
+    fun fieldErrors(): Set<Diagnostic>
       ret match(_pinSetField(this))
-        (d: DotExpression) => written(d)
+        (dot: DotExpression) => written(dot)
         () => oneErr(lineRef, $"{_pinSetWhat} takes (obj, obj.field, value): a name, then a field of it")
 
     let operands = union(subject.check(resolver, None),
         union(target.check(resolver, None), value.check(resolver, None)))
-    ret union(operands, fieldErrs())
+
+    ret union(operands, fieldErrors())
 
   # `__builtin_pin_set__(obj, obj.field, value)`: one runtime call, kept when the
   # answer goes unread — the call is the store. The field is found by its offset
   # in whichever copy the pin takes.
   fun generate(resolver: Resolver): OperationBundle
-    fun write(d: DotExpression, cs: ClassStatement): OperationBundle
+    fun write(dot: DotExpression, declaration: ClassStatement): OperationBundle
       let fieldType = target.getType(resolver)
-      let object2 = subject.generate(resolver) |> (b) => withPrefix(b, "psobj")
-      let value = this.value.generateTo(resolver, fieldType) |> (b) => withPrefix(b, "psval")
+      let holder = subject.generate(resolver) |> (bundle) => withPrefix(bundle, "psobj")
+      let value = this.value.generateTo(resolver, fieldType) |> (bundle) => withPrefix(bundle, "psval")
       let old = StackVariable(specGenerateOpt(fieldType, resolver), "psold")
-      let arguments = NewStruct(listOf(NamedValue("o", mustResult(object2)),
-          NamedValue("offset", FieldOffset(cs.name, d.member)), NamedValue("v", mustResult(value))))
+
+      let arguments = NewStruct(listOf(NamedValue("o", mustResult(holder)),
+          NamedValue("offset", FieldOffset(declaration.name, dot.member)), NamedValue("v", mustResult(value))))
+
       let call = MoveOperation(Dict(), old, RuntimeInvoke("object_pin_set", arguments, DataPointerType(false)), true)
-      ret bundleJoin(object2, value)
+
+      ret bundleJoin(holder, value)
           |> (operands) => bundleJoin(operands, bundleFull(listOf(old), arrayOf<Operation>(call), old))
 
-    fun field(d: DotExpression): OperationBundle
-      ret match(writtenField(d, _pinSetWhat, resolver))
-        (cs: ClassStatement) => write(d, cs)
-        (msg: String) => emptyBundle() # unreachable: check()
+    fun field(dot: DotExpression): OperationBundle
+      ret match(writtenField(dot, _pinSetWhat, resolver))
+        (declaration: ClassStatement) => write(dot, declaration)
+        (message: String) => emptyBundle() # unreachable: check()
 
     ret match(_pinSetField(this))
-      (d: DotExpression) => field(d)
+      (dot: DotExpression) => field(dot)
       () => emptyBundle() # unreachable: check()
 
   fun layout(): Doc
@@ -136,11 +144,12 @@ class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression
 let _pinSetWhat: String = "'__builtin_pin_set__'"
 
 # The field, when the subject is a name and the target a field of that name.
-fun _pinSetField(ps: PinSetExpression): DotExpression|None
-  fun ofName(name: String, d: DotExpression): DotExpression|None
-    ret match(d.base.asName())
-      (base: NamedExpression) if base.name == name => d
+fun _pinSetField(set: PinSetExpression): DotExpression|None
+  fun ofName(name: String, dot: DotExpression): DotExpression|None
+    ret match(dot.base.asName())
+      (base: NamedExpression) if base.name == name => dot
       () => None
-  ret match(ps.subject.asName(), ps.target.asDot())
-    (n: NamedExpression, d: DotExpression) => ofName(n.name, d)
-    (n, d) => None
+
+  ret match(set.subject.asName(), set.target.asDot())
+    (name: NamedExpression, dot: DotExpression) => ofName(name.name, dot)
+    (name, dot) => None

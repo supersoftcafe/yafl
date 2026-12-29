@@ -173,8 +173,8 @@ fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>)
       || hasAttr(function.attributes, "future")
       || !isEmpty(function.typeParameters)
     ret false
-  ret match(function.body)
-    (body: Expression) if body.asBlock() is BlockExpression => match(funInlineMode(function))
+  ret match(bodyBlock(function))
+    (body: BlockExpression) => match(funInlineMode(function))
       (:InlineNever) => false
       # Bare `[inline]`: a structural hint, taken at every level.
       (:InlineEarly) => true
@@ -276,7 +276,7 @@ fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: L
       (renamed: BlockExpression) => _Expansion(fresh.counter, concat(prologue, renamed.statements), renamed.value)
       () => None
 
-  ret match(target.body ?> (body: Expression) => body.asBlock(), call.parameter.asTuple())
+  ret match(bodyBlock(target), call.parameter.asTuple())
     (body: BlockExpression, arguments: TupleExpression) if sameLen(arguments.expressions, parameters) => expanded(body,
         arguments.expressions)
     () => None
@@ -316,7 +316,8 @@ fun _tryInlineCallAtStmt(statement: Statement, catalog: Dict<String, FunctionSta
   let call = value ?> (present: Expression) => present.asCall()
   let target = value
       ?> (present: Expression) => calledName(present)
-      ?> (name: NamedExpression) => (name.name == currentlyInlining ? None : get(catalog, name.name))
+      ?> (name: NamedExpression) => name.name == currentlyInlining ? None : get(catalog, name.name)
+
   ret match(call, target)
     (found: CallExpression, function: FunctionStatement) => inlined(found, function)
     () => None
@@ -391,7 +392,9 @@ fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, cou
       (:CallableSpec) => true
       () => false
 
-  if !sameLen(parameters, arguments) || any(parameters, higherOrder) || !all(arguments, (argument) => argument.isCheap())
+  if !sameLen(parameters, arguments)
+      || any(parameters, higherOrder)
+      || !all(arguments, (argument) => argument.isCheap())
     ret None
   let result = match(lambda.returnType)
     (callable: CallableSpec) => callable.result
@@ -401,7 +404,7 @@ fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, cou
 # `target` inlined at expression position (see _inlineLetBound).
 fun _exprInlineFunction(target: FunctionStatement, arguments: List<Expression>, resolver: Resolver|None,
     counter: Int): _Bound|None
-  ret match(target.body ?> (body: Expression) => body.asBlock())
+  ret match(bodyBlock(target))
     (body: BlockExpression) => _inlineLetBound(body, flattenParams(target.parameters), arguments, target.returnType,
         resolver, counter)
     () => None
@@ -490,7 +493,8 @@ fun _betaReduceExpressions(statements: List<Statement>, catalog: Dict<String, Fu
   # pipeline makes one block per stage (#119).
   fun reduced(counter: Int, scope: Resolver, node: Expression): (state: Int, replacement: Expression|None)
     ret match(node.asBlock(), node.asCall())
-      (block: BlockExpression, _) if any(block.statements, (statement) => _boundLambda(statement) is LambdaExpression) =>
+      (block: BlockExpression, _) if any(block.statements,
+          (statement) => _boundLambda(statement) is LambdaExpression) =>
           _betaReduceExpressions(_blockAsStatements(block), catalog, resolver, counter)
               |> (out) => (state = out.counter, replacement = _blockFromStatements(block, out.statements))
       (_, call: CallExpression) => reducedCall(counter, scope, call)
@@ -574,6 +578,6 @@ fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, Function
       (block: BlockExpression) => _Rewritten(with function(body = block, inlineSuffixes = second.counter), true)
       () => _Rewritten(function, false)
 
-  ret match(function.body ?> (body: Expression) => body.asBlock())
+  ret match(bodyBlock(function))
     (body: BlockExpression) => rewritten(body)
     () => _Rewritten(function, false)

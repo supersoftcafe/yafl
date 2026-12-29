@@ -27,7 +27,7 @@ import Bootstrap::Types::Generate
 # `inner`'s value represented as `target`. That this node is in the tree is the decision
 # to convert: codegen never converts, so compile puts one exactly where
 # needsConversion says a representation changes. The parser never builds one.
-class ConvertExpression(lineRef: LineRef, inner: Expression, target: TypeSpec) : Expression
+class ConvertExpression(lineRef: LineRef, inner: Expression, target: TypeSpec): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -56,18 +56,20 @@ class ConvertExpression(lineRef: LineRef, inner: Expression, target: TypeSpec) :
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
     let inner = this.inner.compile(resolver, None)
     let spec = compileSpec(this.target, resolver)
+
     let target = match(expected)
-      (e2: TypeSpec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(spec.soSpec) => e2
+      (wanted: TypeSpec) if isConcrete(wanted) && uid(wanted) != "" && uid(wanted) != uid(spec.soSpec) => wanted
       () => spec.soSpec
 
     # The hint the wrapped load leaves: it still expects the receiver's type.
-    fun loadHint(x: Expression): Dict<String, List<Hint>>
-      ret match(x.asName() ?> (name: NamedExpression) => soleItem(findData(resolver, name.name)))
-        (f: Found) => nameHint(f, f.uniqueName, target)
+    fun loadHint(value: Expression): Dict<String, List<Hint>>
+      ret match(value.asName() ?> (name: NamedExpression) => soleItem(findData(resolver, name.name)))
+        (found: Found) => nameHint(found, found.uniqueName, target)
         () => noHints()
 
     let globals = concat(inner.globals, spec.soGlobals)
     let hints = mergeHints(inner.hints, loadHint(inner.expression))
+
     ret needsConversion(resolver, inner.expression.getType(resolver), target)
         ? ExprOut(with this(inner = inner.expression, target = target), globals, hints)
         : with inner(globals = globals, hints = hints)
@@ -95,7 +97,7 @@ class ConvertExpression(lineRef: LineRef, inner: Expression, target: TypeSpec) :
 
 # The representation change over an already-generated `value` of type `source`,
 # producing it as `target`. Generate never converts of its own accord: this is
-# reached only from genConvert (a ConvertExpression that compile inserted) and,
+# reached only from a ConvertExpression (which compile inserted) and,
 # recursively, from the union-widening and tuple-rebuild paths here.
 fun emitConversion(value: RValue|None, source: TypeSpec|None, target: TypeSpec|None,
     resolver: Resolver): OperationBundle

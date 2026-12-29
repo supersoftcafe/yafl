@@ -41,7 +41,7 @@ fun hoistNestedFunctions(statements: List<Statement>): List<Statement>
   fun hoisted(statement: Statement): (result: Statement, extra: List<Statement>)
     ret match(statement)
       # A free function has no receiver, so nothing is class-hoisted out of it.
-      (function: FunctionStatement) if _bodyBlock(function) is BlockExpression => _hoistFunction(function, None)
+      (function: FunctionStatement) if bodyBlock(function) is BlockExpression => _hoistFunction(function, None)
           |> (out) => (result = out.function, extra = out.hoisted)
       (declaration: ClassStatement) => _hoistInClass(declaration)
           |> (out) => (result = out.declaration, extra = out.hoisted)
@@ -53,12 +53,6 @@ fun hoistNestedFunctions(statements: List<Statement>): List<Statement>
   let result = map(parts, (part) => part.result)
   let extra = flatMap(parts, (part) => part.extra)
   ret isEmpty(extra) ? result : concat(result, hoistNestedFunctions(extra))
-
-
-# A function's body when it is a block: a global lambda's may be a plain value, which
-# has no nested functions.
-fun _bodyBlock(function: FunctionStatement): BlockExpression|None
-  ret function.body ?> (body: Expression) => body.asBlock()
 
 
 # ══ shared with lambda_lift ═════════════════════════════════════════════════
@@ -84,7 +78,7 @@ fun freeReferences(function: FunctionStatement, alsoExclude: Set<String>): Set<S
     ret walkExpression(body, emptyResolver, Set<String>(),
         Walk<Set<String>>(referenced, unchangedStatement<Set<String>>, unchangedSpec<Set<String>>)).state
 
-  ret match(_bodyBlock(function))
+  ret match(bodyBlock(function))
     (body: BlockExpression) => free(body)
     () => Set()
 
@@ -104,7 +98,7 @@ fun classDeclaresNestedFunctions(declaration: ClassStatement): Bool
 
   fun declaresNested(member: Statement): Bool
     ret match(member)
-      (function: FunctionStatement) => match(_bodyBlock(function))
+      (function: FunctionStatement) => match(bodyBlock(function))
         (body: BlockExpression) => declares(body.statements)
         () => false
       () => false
@@ -131,7 +125,7 @@ fun [tail] _classRounds(pending: List<Statement>, receiver: TypeSpec, members: L
     hoisted: List<Statement>): (members: List<Statement>, hoisted: List<Statement>)
   fun hoistedMember(round: _ClassRound, member: Statement): _ClassRound
     ret match(member)
-      (function: FunctionStatement) if _bodyBlock(function) is BlockExpression => _hoistFunction(function, receiver)
+      (function: FunctionStatement) if bodyBlock(function) is BlockExpression => _hoistFunction(function, receiver)
           |> (out) => _ClassRound(append(round.members, out.function), concat(round.hoisted, out.hoisted),
               concat(round.added, out.classHoisted))
       () => with round(members = append(round.members, member))
@@ -189,7 +183,7 @@ fun _hoistFunction(host: FunctionStatement,
   # took.
   fun hoistBody(state: _Hoisted, function: FunctionStatement,
       visible: Dict<String, TypeSpec|None>): (state: _Hoisted, function: FunctionStatement)
-    ret match(_bodyBlock(function))
+    ret match(bodyBlock(function))
       (body: BlockExpression) => hoistBlock(state, function, body, visible)
       () => (state = state, function = function)
 
@@ -388,7 +382,7 @@ fun _hoistFunction(host: FunctionStatement,
 fun _nestedFunctions(statements: List<Statement>): List<FunctionStatement>
   fun nested(found: List<FunctionStatement>, statement: Statement): List<FunctionStatement>
     ret match(statement)
-      (function: FunctionStatement) if _bodyBlock(function) is BlockExpression => append(found, function)
+      (function: FunctionStatement) if bodyBlock(function) is BlockExpression => append(found, function)
       () => found
 
   ret fold(statements, List<FunctionStatement>(), nested)

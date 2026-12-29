@@ -23,7 +23,7 @@ import Bootstrap::Types::CheckTypes
 
 # `with subject(name = value, …)`: a copy with fields replaced. Compile expands it once
 # its subject's type resolves, so nothing after convergence sees one.
-class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expression) : Expression
+class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -42,36 +42,44 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
 
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
     let subject = this.subject.compile(resolver, None)
-    let repls = replacements.compile(resolver, None)
-    let node = with this(subject = subject.expression, replacements = repls.expression)
+    let replaced = replacements.compile(resolver, None)
+    let node = with this(subject = subject.expression, replacements = replaced.expression)
     let expansion = _withShapeError(node) == "" ? _withExpand(node, resolver) : None
+
     fun result(): Expression
       ret match(expansion)
-        (x: Expression) => converted(x, expected, resolver)
+        (expanded: Expression) => converted(expanded, expected, resolver)
         () => node
-    ret ExprOut(result(), concat(subject.globals, repls.globals), mergeHints(subject.hints, repls.hints))
+
+    ret ExprOut(result(), concat(subject.globals, replaced.globals), mergeHints(subject.hints, replaced.hints))
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
-    let subjectErrs = subject.check(resolver, None)
-    if !isEmpty(subjectErrs)
-      ret subjectErrs
-    let replErrs = replacements.check(resolver, None)
-    if !isEmpty(replErrs)
-      ret replErrs
+    let subjectErrors = subject.check(resolver, None)
+
+    if !isEmpty(subjectErrors)
+      ret subjectErrors
+
+    let replacementErrors = replacements.check(resolver, None)
+
+    if !isEmpty(replacementErrors)
+      ret replacementErrors
+
     let shape = _withShapeError(this)
+
     if shape != ""
       ret oneErr(lineRef, shape)
 
     fun unknownNames(): Set<Diagnostic>
       let visible = _withVisibleFields(this, resolver)
-      ret match(firstWhere(_withEntryList(this), (e) => !contains(visible, e.name)))
-        (e: TupleEntryExpression) => oneErr(lineRef,
-            $"`{e.name}` is not a field visible on the subject's type — `with` can only replace fields the static type guarantees")
+
+      ret match(firstWhere(_withEntryList(this), (entry) => !contains(visible, entry.name)))
+        (entry: TupleEntryExpression) => oneErr(lineRef,
+            $"`{entry.name}` is not a field visible on the subject's type — `with` can only replace fields the static type guarantees")
         () => noErrs()
 
     ret match(subject.getType(resolver))
       (:ClassSpec|EnumSpec) => unknownNames()
-      (o: TypeSpec) => oneErr(lineRef, "the subject of `with` must be a class- or enum-typed expression")
+      (other: TypeSpec) => oneErr(lineRef, "the subject of `with` must be a class- or enum-typed expression")
       () => oneErr(lineRef, "the subject type of `with` did not resolve")
 
   fun generate(_resolver: Resolver): OperationBundle
@@ -83,48 +91,57 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
   fun precedence(): Int
     ret precedenceUnary
 
-fun _withShapeError(wx: WithExpression): String
+fun _withShapeError(copy: WithExpression): String
   let none = "a `with` expression needs at least one replacement — `with x()` copies nothing and means nothing"
-  fun step(st: (err: String, seen: List<String>), e: TupleEntryExpression): (err: String, seen: List<String>)
-    ret e.spread ? (err = "a `with` replacement cannot be a spread", seen = st.seen)
-        : e.name == "" ? (err = "`with` replacements must be named — `with x(field = value)`", seen = st.seen)
-        : contains(st.seen, e.name) ? (err = "a `with` expression replaces each field at most once", seen = st.seen)
-        : (err = "", seen = prepend(e.name, st.seen))
-  ret match(wx.replacements.asTuple())
-    (tp: TupleExpression) if !isEmpty(tp.expressions) => foldWhile(tp.expressions, (err = "", seen = List<String>()),
-        step, (st) => st.err == "").err
+
+  fun step(sofar: (problem: String, seen: List<String>),
+      entry: TupleEntryExpression): (problem: String, seen: List<String>)
+    ret entry.spread ? (problem = "a `with` replacement cannot be a spread", seen = sofar.seen)
+        : entry.name == "" ? (problem = "`with` replacements must be named — `with x(field = value)`",
+            seen = sofar.seen)
+        : contains(sofar.seen, entry.name) ? (problem = "a `with` expression replaces each field at most once",
+            seen = sofar.seen)
+        : (problem = "", seen = prepend(entry.name, sofar.seen))
+
+  ret match(copy.replacements.asTuple())
+    (tuple: TupleExpression) if !isEmpty(tuple.expressions) => foldWhile(tuple.expressions,
+        (problem = "", seen = List<String>()), step, (sofar) => sofar.problem == "").problem
     () => none
 
-fun _withEntryList(wx: WithExpression): List<TupleEntryExpression>
-  ret match(wx.replacements.asTuple())
-    (tp: TupleExpression) => tp.expressions
+fun _withEntryList(copy: WithExpression): List<TupleEntryExpression>
+  ret match(copy.replacements.asTuple())
+    (tuple: TupleExpression) => tuple.expressions
     () => List()
 
 # The bare names of the fields the subject's static type guarantees.
-fun _withVisibleFields(wx: WithExpression, resolver: Resolver): List<String>
+fun _withVisibleFields(copy: WithExpression, resolver: Resolver): List<String>
   fun declaration(name: String): Statement|None
     ret match(soleItem(findType(resolver, name)))
-      (f: Found) => f.statement
+      (found: Found) => found.statement
       () => None
-  fun ofClass(c: ClassSpec): List<String>
-    ret match(declaration(c.name))
-      (cls: ClassStatement) => _withClassFields(cls)
-      (o) => List()
-  fun ofEnum(e: EnumSpec): List<String>
-    ret match(declaration(e.rootName))
-      (en: EnumStatement) => map(visibleFields(en, e.path), (fd) => bareName(fd.name))
-      (o) => List()
-  ret match(wx.subject.getType(resolver))
-    (c: ClassSpec) => ofClass(c)
-    (e: EnumSpec) => ofEnum(e)
+
+  fun ofClass(classSpec: ClassSpec): List<String>
+    ret match(declaration(classSpec.name))
+      (declared: ClassStatement) => _withClassFields(declared)
+      (other) => List()
+
+  fun ofEnum(enumeration: EnumSpec): List<String>
+    ret match(declaration(enumeration.rootName))
+      (declared: EnumStatement) => map(visibleFields(declared, enumeration.path), (field) => bareName(field.name))
+      (other) => List()
+
+  ret match(copy.subject.getType(resolver))
+    (classSpec: ClassSpec) => ofClass(classSpec)
+    (enumeration: EnumSpec) => ofEnum(enumeration)
     () => List()
 
-fun _withClassFields(cls: ClassStatement): List<String>
-  fun add(names: List<String>, p: Statement): List<String>
-    ret match(p)
-      (l: LetStatement) => append(names, bareName(l.name))
-      (o: Statement) => names
-  ret fold(flattenParams(cls.parameters), List<String>(), add)
+fun _withClassFields(declaration: ClassStatement): List<String>
+  fun add(names: List<String>, parameter: Statement): List<String>
+    ret match(parameter)
+      (binding: LetStatement) => append(names, bareName(binding.name))
+      (other: Statement) => names
+
+  ret fold(flattenParams(declaration.parameters), List<String>(), add)
 
 # The `with` as ordinary expressions, once the subject's type says what it is
 # and every replaced name is one of its fields.
@@ -144,22 +161,28 @@ fun _withExpand(wx: WithExpression, resolver: Resolver): Expression|None
       ret match(p)
         (l: LetStatement) => l.name
         (o: Statement) => ""
+
     let fields = flattenParams(cls.parameters)
+
     ret _withConstruct(wx, cls.name, fields, "$ws")
         |> (copy) => _withAssemble(wx, copy, map(fields, fieldName), resolver)
 
   fun ofEnum(en: EnumStatement, subject: EnumSpec): Expression|None
     let leaves = _withLeaves(en, List(), (List(), List()))
     let valid = filter(leaves.names, (n) => contains(subject.validLeafNames, n))
+
     if isEmpty(valid)
       ret None
+
     fun assembled(copy: Expression): Expression
       ret _withAssemble(wx, copy, map(visibleFields(en, subject.path), (fd) => fd.name), resolver)
+
     # The subject's own level is the sole valid leaf.
     fun isThatLeaf(): Bool
       ret match(head(takeLastOne(subject.path)))
         (level: String) => exactly(valid, 1) && eqStrs(listOf(level), valid)
         () => false
+
     # Then its fields are its members: no dispatch, they read through the
     # binder-free subject.
     fun singleLeaf(): Expression
@@ -170,6 +193,7 @@ fun _withExpand(wx: WithExpression, resolver: Resolver): Expression|None
     fun arm(st: (i: Int, arms: List<MatchArm>), leaf: String, fields: List<Statement>): (i: Int, arms: List<MatchArm>)
       if !contains(subject.validLeafNames, leaf)
         ret (i = st.i + 1, arms = st.arms)
+
       let binder = $"$wx{st.i}@{tag}"
       let pattern = typedPattern(binder, NamedSpec(line, leaf, List()), line)
       let copy = _withConstruct(wx, leaf, fields, $"$wx{st.i}")
@@ -255,9 +279,11 @@ fun _withAssemble(wx: WithExpression, copy: Expression, uniques: List<String>, r
 fun _withLeaves(enumeration: EnumStatement, inherited: List<Statement>,
     leaves: (names: List<String>, sets: List<List<Statement>>)): (names: List<String>, sets: List<List<Statement>>)
   let own = concat(inherited, flattenParams(enumeration.parameters))
+
   if isEmpty(enumeration.variants)
     ret enumeration.hasParameterList ? (names = append(leaves.names, enumeration.name), sets = append(leaves.sets, own))
         : leaves
+
   ret fold(enumeration.variants, leaves, (acc, statement) => match(statement)
     (variant: EnumStatement) => _withLeaves(variant, own, acc)
     () => acc)

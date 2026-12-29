@@ -25,7 +25,7 @@ import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Generate
 
 # The construction of a class: what its constructor's body holds.
-class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression) : Expression
+class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -43,23 +43,27 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression) : E
 
   # A construction compiles its ARGUMENT, against the tuple the class takes.
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
-    fun paramsTuple(sp: TypeSpec): None|TupleSpec
-      ret match(sp)
-        (t: TupleSpec) => t
-        (o: TypeSpec) => None
-    let ty = compileSpec(type, resolver)
-    let arg = parameter.compile(resolver, paramsTuple(ty.soSpec))
-    ret with arg(expression = converted(with this(type = ty.soSpec, parameter = arg.expression), expected, resolver),
-        globals = concat(ty.soGlobals, arg.globals))
+    fun tupleOf(spec: TypeSpec): None|TupleSpec
+      ret match(spec)
+        (tuple: TupleSpec) => tuple
+        (other: TypeSpec) => None
+
+    let declared = compileSpec(type, resolver)
+    let argument = parameter.compile(resolver, tupleOf(declared.soSpec))
+
+    ret with argument(expression = converted(with this(type = declared.soSpec, parameter = argument.expression),
+        expected, resolver), globals = concat(declared.soGlobals, argument.globals))
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
-    let sub = union(checkSpec(type, resolver), parameter.check(resolver, None))
-    if !isEmpty(sub)
-      ret sub
+    let errors = union(checkSpec(type, resolver), parameter.check(resolver, None))
+
+    if !isEmpty(errors)
+      ret errors
+
     ret match(parameter.getType(resolver), type)
       (:TupleSpec, :ClassSpec) => noErrs()
-      (:TupleSpec, o) => oneErr(lineRef, "type must be ClassSpec")
-      (o, t) => oneErr(lineRef, "parameter expression must be of TupleType")
+      (:TupleSpec, other) => oneErr(lineRef, "type must be ClassSpec")
+      (other, declared) => oneErr(lineRef, "parameter expression must be of TupleType")
 
   fun generate(resolver: Resolver): OperationBundle
     ret _genNew(this, resolver, false)
@@ -77,34 +81,39 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression) : E
     ret argumentsDoc(parameter)
 
 # pinned: the object is born pinned (`new_pinned`).
-fun _genNew(nw: NewExpression, resolver: Resolver, pinned: Bool): OperationBundle
-  fun construct(xtype: TypeSpec, ctype: ClassSpec, cs: ClassStatement): OperationBundle
-    let paramsBundle = nw.parameter.generate(resolver) |> (b) => withPrefix(b, "args")
-    let paramsVar = StackVariable(specGenerate(xtype, resolver), "params")
-    let resultVar = StackVariable(specGenerate(ctype, resolver), "result")
+fun _genNew(created: NewExpression, resolver: Resolver, pinned: Bool): OperationBundle
+  fun construct(argumentType: TypeSpec, classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
+    let arguments = created.parameter.generate(resolver) |> (bundle) => withPrefix(bundle, "args")
+    let held = StackVariable(specGenerate(argumentType, resolver), "params")
+    let result = StackVariable(specGenerate(classSpec, resolver), "result")
+
     fun fieldMove(field: Statement, index: Int): Operation
-      ret _fieldMoveOp(field, ctype.name, resultVar, paramsVar, index, resolver)
+      ret _fieldMoveOp(field, classSpec.name, result, held, index, resolver)
 
     fun plain(): OperationBundle
-      let start = arrayOf<Operation>(MoveOperation(Dict(), paramsVar, mustResult(paramsBundle), false),
-          NewObjectOperation(Dict(), ctype.name, resultVar, None, pinned))
-      let ops = fold(classFields(cs), (ops = start, index = 0),
-          (st, field) => (ops = push<Operation>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
-      ret bundleJoin(paramsBundle, bundleFull(listOf(paramsVar, resultVar), ops, resultVar))
+      let start = arrayOf<Operation>(MoveOperation(Dict(), held, mustResult(arguments), false),
+          NewObjectOperation(Dict(), classSpec.name, result, None, pinned))
+
+      let operations = fold(classFields(declaration), (operations = start, index = 0),
+          (sofar, field) => (operations = push<Operation>(sofar.operations, fieldMove(field, sofar.index)),
+              index = sofar.index + 1)).operations
+
+      ret bundleJoin(arguments, bundleFull(listOf(held, result), operations, result))
 
     # An array class pins itself for its fill (Python rejects new_pinned on one).
-    ret match(asPsLetVariant(classArrayField(cs)))
-      (af: LetStatement) => _genNewArray(cs, af, ctype.name, paramsVar, mustResult(paramsBundle), resultVar, resolver)
-          |> (filled) => bundleJoin(paramsBundle, filled)
+    ret match(asPsLetVariant(classArrayField(declaration)))
+      (arrayField: LetStatement) => _genNewArray(declaration, arrayField, classSpec.name, held, mustResult(arguments),
+          result, resolver)
+          |> (filled) => bundleJoin(arguments, filled)
       () => plain()
 
-  ret match(nw.parameter.getType(resolver), nw.type)
-    (xtype: TypeSpec, ctype: ClassSpec) => match(soleItem(findType(resolver, ctype.name)))
+  ret match(created.parameter.getType(resolver), created.type)
+    (argumentType: TypeSpec, classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
       (found: Found) => match(found.statement)
-        (cs: ClassStatement) => construct(xtype, ctype, cs)
-        (o: Statement) => emptyBundle() # unreachable
+        (declaration: ClassStatement) => construct(argumentType, classSpec, declaration)
+        (other: Statement) => emptyBundle() # unreachable
       () => emptyBundle() # unreachable
-    (x, t) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
+    (other, spec) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
 
 fun _fieldMoveOp(field: Statement, cname: String, resultVar: RValue, paramsVar: RValue, index: Int,
     resolver: Resolver): Operation

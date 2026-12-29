@@ -31,8 +31,7 @@ import Bootstrap::Types::Generate
 # interpolation slot's `show`), so that its errors speak of what they did write. It
 # has no default: every place that builds or rebuilds a call says what becomes of
 # it. Not identity: a lowered call is the same call whatever it was lowered from.
-class CallExpression(lineRef: LineRef, function: Expression, parameter: Expression,
-    origin: CallOrigin|None) : Expression
+class CallExpression(lineRef: LineRef, function: Expression, parameter: Expression, origin: CallOrigin|None): Expression
   fun position(): LineRef
     ret lineRef
 
@@ -57,100 +56,113 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
   # not resolved to a callable yet simply has no result yet.
   fun getType(resolver: Resolver): None|TypeSpec
     ret match(_calleeType(function, parameter, resolver))
-      (cl: CallableSpec) => callResultType(this, cl.result, resolver)
+      (callable: CallableSpec) => callResultType(this, callable.result, resolver)
       () => None
 
   fun compile(resolver: Resolver, expected: None|TypeSpec): ExprOut
     let before = _paramShapeOf(_calleeType(function, parameter, resolver))
-    let arg = parameter.compile(resolver, before)
+    let argument = parameter.compile(resolver, before)
 
-    fun shaped(tp: TupleSpec): ExprOut
-      let callee = function.compile(resolver, CallableSpec(lineRef, tp, expected))
+    fun shaped(tuple: TupleSpec): ExprOut
+      let callee = function.compile(resolver, CallableSpec(lineRef, tuple, expected))
+
       # The callee pinned just now: give the open arguments its parameter types.
       fun again(first: ExprOut, second: ExprOut): ExprOut
         ret with second(globals = concat(first.globals, second.globals))
-      fun retried(): ExprOut
-        ret match(_paramShapeOf(_calleeType(callee.expression, arg.expression, resolver)))
-          (pinned: TypeSpec) if before is None && !isConcrete(tp) => again(arg, arg.expression.compile(resolver, pinned))
-          (pinned) => arg
-      let args = retried()
-      ret ExprOut(converted(with this(function = callee.expression, parameter = args.expression), expected, resolver),
-          concat(callee.globals, args.globals), mergeHints(callee.hints, args.hints))
 
-    ret match(arg.expression.getType(resolver))
-      (tp: TupleSpec) => shaped(tp)
-      () => with arg(expression = with this(parameter = arg.expression))
+      fun retried(): ExprOut
+        ret match(_paramShapeOf(_calleeType(callee.expression, argument.expression, resolver)))
+          (pinned: TypeSpec) if before is None && !isConcrete(tuple) => again(argument,
+              argument.expression.compile(resolver, pinned))
+          (pinned) => argument
+
+      let arguments = retried()
+
+      ret ExprOut(converted(with this(function = callee.expression, parameter = arguments.expression), expected,
+          resolver), concat(callee.globals, arguments.globals), mergeHints(callee.hints, arguments.hints))
+
+    ret match(argument.expression.getType(resolver))
+      (tuple: TupleSpec) => shaped(tuple)
+      () => with argument(expression = with this(parameter = argument.expression))
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
     # What this call tells its callee: a function of the argument tuple (nothing
     # while the arguments have no type to say).
     fun shape(): TypeSpec|None
       ret match(parameter.getType(resolver))
-        (tp: TupleSpec) => CallableSpec(lineRef, tp, None)
+        (tuple: TupleSpec) => CallableSpec(lineRef, tuple, None)
         () => None
 
-    fun notCallable(ptype: TypeSpec, ft: String): Diagnostic
+    fun notCallable(given: TypeSpec, calleeType: String): Diagnostic
       ret match(function.asName())
-        (nm: NamedExpression) => _namedCallError(this, nm, ptype, resolver)
-        () => Diagnostic(lineRef, $"the value being called is not a function (its type is {ft})")
+        (name: NamedExpression) => _namedCallError(this, name, given, resolver)
+        () => Diagnostic(lineRef, $"the value being called is not a function (its type is {calleeType})")
 
     # The callee resolved to one function, and its parameters do not take these
     # arguments: name the function, what it was given and what it takes.
-    fun rejected(ptype: TypeSpec, cl: CallableSpec): Set<Diagnostic>
+    fun rejected(given: TypeSpec, callable: CallableSpec): Set<Diagnostic>
       let callee = match(function.asName())
-        (nm: NamedExpression) => _backTicked(bareOfUnique(nm.name))
+        (name: NamedExpression) => _backTicked(bareOfUnique(name.name))
         () => "the function called"
-      ret oneErr(lineRef, $"{callee} does not accept arguments {typeStr(ptype)} — it takes {typeStr(cl.parameters)}")
+
+      ret oneErr(lineRef,
+          $"{callee} does not accept arguments {typeStr(given)} — it takes {typeStr(callable.parameters)}")
 
     # The callee didn't resolve to a single callable that takes these arguments.
-    fun shapeErrs(ptype: TypeSpec): Set<Diagnostic>
+    fun shapeErrors(given: TypeSpec): Set<Diagnostic>
       ret match(function.getType(resolver))
-        (cl: CallableSpec) if triFalse(assignableInScope(resolver, cl.parameters, ptype)) => rejected(ptype, cl)
+        (callable: CallableSpec) if triFalse(assignableInScope(resolver, callable.parameters, given)) => rejected(given,
+            callable)
         (:CallableSpec) => noErrs()
-        (ft: TypeSpec) => add(noErrs(), notCallable(ptype, typeStr(ft)))
-        () => add(noErrs(), notCallable(ptype, "unknown"))
+        (calleeType: TypeSpec) => add(noErrs(), notCallable(given, typeStr(calleeType)))
+        () => add(noErrs(), notCallable(given, "unknown"))
 
     # The callee is LOADED to be called, so its check gets everything this call
     # knows about it: a function taking these arguments. The load narrows its
     # overloads by that shape and reports none or several.
     fun plain(): Set<Diagnostic>
-      let calleeParams = _paramShapeOf(function.getType(resolver))
-      let sub = union(function.check(resolver, shape()), parameter.check(resolver, calleeParams))
-      if !isEmpty(sub)
-        ret sub
+      let wanted = _paramShapeOf(function.getType(resolver))
+      let errors = union(function.check(resolver, shape()), parameter.check(resolver, wanted))
+
+      if !isEmpty(errors)
+        ret errors
+
       ret match(parameter.getType(resolver))
-        (tp: TupleSpec) => shapeErrs(tp)
+        (tuple: TupleSpec) => shapeErrors(tuple)
         () => oneErr(lineRef, "parameter expression must be of TupleType")
 
     # A lowered call's OWN errors are about a call the user never wrote: say what
     # they did write. An argument's errors are about their code already — and
     # when there are any, they are the cause: an argument of unknown type makes
     # every candidate fit, so the call's own complaint would only be noise.
-    fun reworded(o: CallOrigin, errs: Set<Diagnostic>): Set<Diagnostic>
-      let others = filter(errs, (e) => !sameStart(e.lineRef, lineRef))
-      ret !isEmpty(others) ? others : map(errs, (e) => with e(lineRef = lineRef, message = originReword(o, e.message)))
+    fun reworded(origin: CallOrigin, errors: Set<Diagnostic>): Set<Diagnostic>
+      let others = filter(errors, (error) => !sameStart(error.lineRef, lineRef))
+
+      ret !isEmpty(others) ? others
+          : map(errors, (error) => with error(lineRef = lineRef, message = originReword(origin, error.message)))
 
     ret match(origin)
-      (o: CallOrigin) => reworded(o, plain())
+      (origin: CallOrigin) => reworded(origin, plain())
       () => plain()
 
   fun generate(resolver: Resolver): OperationBundle
     fun impure(callee: RValue): Bool
       ret match(callee)
-        (gf: GlobalFunction) => gf.impure
-        (o: RValue) => false
+        (function: GlobalFunction) => function.impure
+        (other: RValue) => false
 
-    fun call(cl: CallableSpec): OperationBundle
-      let callee = function.generate(resolver) |> (b) => withPrefix(b, "fn")
-      let arguments = parameter.generateTo(resolver, cl.parameters) |> (b) => withPrefix(b, "args")
-      let result = StackVariable(specGenerateOpt(cl.result, resolver), "result")
+    fun call(callable: CallableSpec): OperationBundle
+      let callee = function.generate(resolver) |> (bundle) => withPrefix(bundle, "fn")
+      let arguments = parameter.generateTo(resolver, callable.parameters) |> (bundle) => withPrefix(bundle, "args")
+      let result = StackVariable(specGenerateOpt(callable.result, resolver), "result")
       let target = mustResult(callee)
-      let op = CallOperation(Dict(), target, mustResult(arguments), result, false, impure(target), None)
+      let operation = CallOperation(Dict(), target, mustResult(arguments), result, false, impure(target), None)
+
       ret bundleJoin(callee, arguments)
-          |> (operands) => bundleJoin(operands, bundleFull(listOf(result), arrayOf<Operation>(op), result))
+          |> (operands) => bundleJoin(operands, bundleFull(listOf(result), arrayOf<Operation>(operation), result))
 
     ret match(function.getType(resolver))
-      (cl: CallableSpec) => call(cl)
+      (callable: CallableSpec) => call(callable)
       () => emptyBundle() # unreachable
 
   fun asCall(): CallExpression|None
@@ -163,16 +175,19 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
   # calls is a pipeline.
   fun shape(): Shape|None
     let operator = match(function.asName())
-      (name: NamedExpression) if isEmpty(name.typeParameters) => operatorShape(name.name, positionalArguments(parameter))
+      (name: NamedExpression) if isEmpty(name.typeParameters) => operatorShape(name.name,
+          positionalArguments(parameter))
       () => None
+
     ret operator ?? chainShape(this)
 
   # `value ?> stage` is a stage of a pipeline, and so are calls nested deep enough.
   fun chain(): Chain|None
     let arguments = positionalArguments(parameter)
+
     ret match(function.asName())
-      (name: NamedExpression) if name.name == "`?>`" && exactly(arguments, 2) =>
-          withStage(chainOf(forceNth(arguments, 0)), "?>", forceNth(arguments, 1))
+      (name: NamedExpression) if name.name == "`?>`" && exactly(arguments, 2) => withStage(chainOf(forceNth(arguments,
+          0)), "?>", forceNth(arguments, 1))
       () => nestedCalls(this)
 
   # A method call `receiver.method(arguments)` passes the receiver as `this`:
@@ -182,8 +197,8 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
     ret match(function.asDot(), function.asName())
       (dot: DotExpression, _) => usesAfter(countUses(dot.base, owed, scope, resolver, errors), parameter, owed, scope,
           resolver)
-      (_, name: NamedExpression) if isLinearFunction(owed, name.name) =>
-          usesAfter(Uses(countPath(name, owed, resolver), errors), parameter, owed, scope, resolver)
+      (_, name: NamedExpression) if isLinearFunction(owed, name.name) => usesAfter(Uses(countPath(name, owed, resolver),
+          errors), parameter, owed, scope, resolver)
       () => countArguments(function, parameter, owed, scope, resolver,
           countUses(function, owed, scope, resolver, errors))
 
@@ -198,13 +213,13 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
 enum CallOrigin
   enum InterpolationOrigin(text: String)
 
-fun originReword(o: CallOrigin, message: String): String
-  ret match(o)
-    (i: InterpolationOrigin) => $"cannot interpolate `{i.text}`: {message}"
+fun originReword(origin: CallOrigin, message: String): String
+  ret match(origin)
+    (slot: InterpolationOrigin) => $"cannot interpolate `{slot.text}`: {message}"
 
-fun _paramShapeOf(ft: TypeSpec|None): None|TypeSpec
-  ret match(ft)
-    (cl: CallableSpec) => cl.parameters
+fun _paramShapeOf(calleeType: TypeSpec|None): None|TypeSpec
+  ret match(calleeType)
+    (callable: CallableSpec) => callable.parameters
     () => None
 
 # The callee's type as THIS call sees it: tuples its signature leaves unnamed

@@ -34,6 +34,9 @@ Revert what you cannot justify, then run the tests that cover the change.
 - **Values:** `with` to change one, a top-level `let` for a constant, `|>` for steps, `Dict`/`Set` for lookup by key.
 - **Functions:** top-level ones declare their parameter types. State goes down as parameters and comes back as results.
 - **Enums:** a field every variant carries belongs on the root. A walker names every variant, with no catch-all arm.
+- **Expressions** (the port): each kind is a class in a file of its own, with all that the compiler does with it. What
+  only one pass asks is declared in a small interface beside that pass, with the usual answer as its default. Nothing
+  matches on the kind.
 - **Effects** are statements, never `let _x = call(…)`: an unused `let` may be removed.
 - **Errors:** invalid input is a located error from `check()`, never a crash. Ambiguity is an error, never a tie-break.
 - **Stages:** each has one lowering file with one entry point. Conversions are inserted before codegen, never in it.
