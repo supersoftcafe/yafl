@@ -23,10 +23,11 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
   fun position(): LineRef
     ret lineRef
 
-  # Where its lowering starts: at the piped value when the stage binds it, else
-  # at the stage it calls.
+  # Where its lowering starts: at the piped value when the stage binds it (a
+  # lambda, or a call with one `_` placeholder), else at the stage it calls.
   fun start(): LineRef
-    ret (pipeBindsSubject(stage) ? subject : stage).start()
+    let bindsSubject = stage.asLambda() is LambdaExpression || placeholderCount(stage) == 1
+    ret (bindsSubject ? subject : stage).start()
 
   fun kind(): String
     ret "Pipe"
@@ -50,8 +51,50 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
   fun generate(_resolver: Resolver): OperationBundle
     ret emptyBundle() # unreachable
 
+  # A lambda stage beta-reduces to a Block binding its parameters from the
+  # subject; a call stage with one `_` placeholder binds the subject to
+  # $pipe@hash and substitutes; any other stage becomes stage(subject), the
+  # subject wrapped in a tuple unless it is one.
   fun lowered(): Expression|None
-    ret lowerPipe(subject, stage)
+    let place = stage.position()
+    let temporary = _pipeTemporaryPrefix + hash6(place.filename, place.line, place.offset)
+
+    let binding = LetStatement(place, temporary, None, List(), List(), List(), subject, None, false, "",
+        inventedAt(place))
+
+    # The stage's `_` placeholder replaced by the intermediate.
+    fun filled(): Expression
+      fun entry(argument: TupleEntryExpression): TupleEntryExpression
+        ret _isHole(argument.value) ? with argument(value = NamedExpression(place, temporary, List())) : argument
+
+      ret match(stage.asCall(), _stageArguments(stage))
+        (call: CallExpression, tuple: TupleExpression) =>
+            with call(parameter = with tuple(expressions = map(tuple.expressions, entry)))
+        () => stage
+
+    # Beta-reduction, capture-avoiding as parser.py's: the outer block binds the
+    # subject to the intermediate, and an inner block binds the lambda's
+    # parameters from that name: one target binds it directly, several
+    # destructure it.
+    fun betaReduced(stageLambda: LambdaExpression): Expression
+      let reference = NamedExpression(stageLambda.lineRef, temporary, List())
+
+      let binder = match(stageLambda.parameters)
+        (parameters: DestructureStatement) if isEmpty(dropOne(parameters.targets)) => match(head(parameters.targets))
+          (only: LetStatement) => with only(defaultValue = reference)
+          (only: Statement) => only
+          () => with parameters(defaultValue = reference)
+        (parameters: DestructureStatement) => with parameters(defaultValue = reference)
+        (other: Statement) => other
+
+      ret BlockExpression(stageLambda.lineRef, listOf(binder), stageLambda.expression, "")
+
+    if placeholderCount(stage) == 1
+      ret BlockExpression(place, listOf(binding), filled(), "")
+
+    ret match(stage.asLambda())
+      (stageLambda: LambdaExpression) => BlockExpression(place, listOf(binding), betaReduced(stageLambda), "")
+      () => CallExpression(place, stage, subject.asTuple() ?? oneEntryTuple(subject, subject.position()), None)
 
   fun shape(): Shape|None
     ret chainShape(this)
@@ -61,3 +104,22 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
 
   fun chain(): Chain|None
     ret withStage(chainOf(subject), "|>", stage)
+
+# The name of a pipeline's intermediate is `$pipe@<position hash>`, which no
+# source can write, so nothing in the piped value can resolve to it.
+let _pipeTemporaryPrefix = "$pipe@"
+
+# How many `_` placeholders a call stage's arguments hold.
+fun placeholderCount(stage: Expression): Int
+  ret match(_stageArguments(stage))
+    (tuple: TupleExpression) => fold(tuple.expressions, 0, (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
+    () => 0
+
+# A call stage's arguments.
+fun _stageArguments(stage: Expression): TupleExpression|None
+  ret stage.asCall() ?> (call: CallExpression) => call.parameter.asTuple()
+
+fun _isHole(expression: Expression): Bool
+  ret match(expression.asName())
+    (:NamedExpression(name = *"_")) => true
+    () => false

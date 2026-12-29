@@ -61,11 +61,58 @@ class InterpolatedStringExpression(lineRef: LineRef, parts: List<InterpolationPa
   fun generate(_resolver: Resolver): OperationBundle
     ret emptyBundle() # unreachable
 
+  # `$"a{x}b{y:s}"` as `str_concat_n("a", show(x), "b", show(y, "s"))`: ONE
+  # exact-size join, grouped by the runtime's operand cap. `show` resolves where
+  # the string is written, as `"a" + show(x)` would. str_concat_n checks its
+  # operands are Strings (BuiltinOpExpression.check), so a `show` answering
+  # something else is an error, phrased through the call's origin as the slot
+  # written.
   fun lowered(): Expression|None
-    ret lowerInterpolation(this)
+    fun operand(part: InterpolationPart): Expression
+      ret match(part)
+        (written: InterpolationText) => StringExpression(lineRef, written.text, "")
+        (slot: InterpolationSlot) => CallExpression(slot.lineRef,
+            NamedExpression(inventedAt(slot.lineRef), "show", List()), slotArguments(slot),
+            InterpolationOrigin(slot.text))
 
+    # `show`'s arguments for a slot: its expression, and its spec when it has
+    # one.
+    fun slotArguments(slot: InterpolationSlot): Expression
+      ret match(slot.spec)
+        (spec: String) => twoEntryTuple(slot.expression, StringExpression(slot.lineRef, spec, ""), slot.lineRef)
+        () => oneEntryTuple(slot.expression, slot.lineRef)
+
+    # The operand count rides the walk that builds the operands.
+    let operands = fold(parts, (operands = List<Expression>(), count = 0),
+        (built, part) => (operands = append(built.operands, operand(part)), count = built.count + 1))
+
+    ret _concatOf(operands.operands, operands.count, lineRef)
+
+  # As written, on ONE line: its text re-escaped (a `{` that opens no slot is
+  # `\{`; a newline, return or tab is its escape, so the string stays on its
+  # line), each slot's expression in its shortest form — rendered without a
+  # width limit — and its spec after `, `.
   fun layout(): Doc
-    ret Bootstrap::Format::Layout::text(interpolatedText(this))
+    fun escaped(written: String): String
+      ret written
+          |> (each) => _replaced(each, "\\", "\\\\")
+          |> (each) => _replaced(each, "\"", "\\\"")
+          |> (each) => _replaced(each, "\n", "\\n")
+          |> (each) => _replaced(each, "\r", "\\r")
+          |> (each) => _replaced(each, "\t", "\\t")
+          |> (each) => _replaced(each, "{", "\\{")
+
+    fun specText(spec: String|None): String
+      ret match(spec)
+        (written: String) => ", " + _replaced(escaped(written), "}", "\\}")
+        () => ""
+
+    fun partText(part: InterpolationPart): String
+      ret match(part)
+        (written: InterpolationText) => escaped(written.text)
+        (slot: InterpolationSlot) => $"\{{render(expressionDoc(slot.expression), 1000000)}{specText(slot.spec)}}"
+
+    ret Bootstrap::Format::Layout::text($"$\"{join(map(parts, partText), "")}\"")
 
 # One piece of an interpolated string: decoded text, or a slot: its expression,
 # the decoded spec after the separating comma (None when there is none), the
@@ -73,3 +120,28 @@ class InterpolatedStringExpression(lineRef: LineRef, parts: List<InterpolationPa
 enum InterpolationPart
   enum InterpolationText(text: String)
   enum InterpolationSlot(expression: Expression, spec: String|None, text: String, lineRef: LineRef)
+
+# str_concat_n's fixed operand arrays (yafllib/str.c).
+let _concatLimit = 16
+
+# `count` operands joined: one of them is itself; past the runtime's cap, the
+# first `cap` are joined first and that join leads the rest, until what is
+# left fits one call (parser.py _concat_of).
+fun [tail] _concatOf(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
+  if count > _concatLimit
+    let first = take(operands, _concatLimit)
+    ret _concatOf(prepend(_joined(first, _concatLimit, lineRef), drop(operands, _concatLimit)),
+        count - _concatLimit + 1, lineRef)
+  if count == 1
+    ret match(head(operands))
+      (only: Expression) => only
+      # Unreachable: `count` counts the operands.
+      () => StringExpression(lineRef, "", "")
+  ret _joined(operands, count, lineRef)
+
+# One str_concat_n over `count` operands.
+fun _joined(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
+  ret BuiltinOpExpression(lineRef, BuiltinSpec(lineRef, "str"), StringExpression(lineRef, "str_concat_n", ""),
+      TupleExpression(lineRef,
+          map(prepend<Expression>(IntegerExpression(lineRef, count, 32, ""), operands),
+              (operand) => madeEntry("", false, operand))))

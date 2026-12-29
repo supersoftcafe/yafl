@@ -10,15 +10,12 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
-import Bootstrap::Types::CheckTypes
 
 
 # ── NamedExpression ─────────────────────────────────────────────────────────
@@ -28,44 +25,6 @@ import Bootstrap::Types::CheckTypes
 # signal).
 fun dedupeStrs(names: List<String>): List<String>
   ret fold(names, List<String>(), addNameOnce)
-
-
-# ── DotExpression ───────────────────────────────────────────────────────────
-
-fun checkDot(dot: DotExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  # A member's namespace is its class's or enum's (#17).
-  fun privacy(owner: String): Set<Diagnostic>
-    let ownerNs = namespaceOf(owner)
-    ret canSee(viewerNamespace(resolver), ownerNs, dot.member) ? noErrs()
-        : oneErr(dot.lineRef, privateMessage(dot.member, ownerNs))
-
-  fun classMember(cls: ClassSpec): Set<Diagnostic>
-    fun among(datas: List<Found>): Set<Diagnostic>
-      if isEmpty(datas)
-        ret oneErr(dot.lineRef, $"Could not find a field named {dot.member}")
-      let narrowed = narrowedByCall(datas, expected, resolver)
-      if isEmpty(narrowed)
-        ret noMatchErrs(dot.lineRef, dot.member, expected, datas)
-      if isMoreThanOne(narrowed)
-        ret shapeKnown(expected) ? oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}") : noErrs()
-      ret privacy(cls.name)
-
-    ret match(soleItem(findType(resolver, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => among(classFindData(declared, resolver, dot.member).items)
-      () => noErrs()
-
-  fun enumField(enumeration: EnumSpec): Set<Diagnostic>
-    ret match(enumMember(resolver, enumeration, dot.member))
-      (:NfHit) => privacy(enumeration.rootName)
-      (:NfAmbiguous) => oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}")
-      (:NfMiss) => oneErr(dot.lineRef, $"Could not find field {dot.member}")
-
-  ret match(dot.base.getType(resolver))
-    (tuple: TupleSpec) =>
-        dotTupleEntry(dot, tuple.entries) is Int ? noErrs() : oneErr(dot.lineRef, $"Could not find field {dot.member}")
-    (cls: ClassSpec) => classMember(cls)
-    (enumeration: EnumSpec) => enumField(enumeration)
-    () => noErrs()
 
 
 # ── types as the author writes them (_type_str) ─────────────────────────────

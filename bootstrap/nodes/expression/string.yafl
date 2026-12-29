@@ -10,7 +10,6 @@ import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
-import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Ir::Param
 import Bootstrap::Resolve::Bundle
@@ -47,8 +46,13 @@ class StringExpression(lineRef: LineRef, value: String, text: String = ""): Expr
   fun label(): String
     ret $"{pyRepr(value)}:{pyRepr(text)}"
 
+  # As written, or quoted when the compiler made it.
   fun layout(): Doc
-    ret Bootstrap::Format::Layout::text(text == "" ? quoted(value) : text)
+    fun quoted(): String
+      let escaped = _replaced(_replaced(value, "\\", "\\\\"), "\"", "\\\"")
+      ret $"\"{escaped}\""
+
+    ret Bootstrap::Format::Layout::text(text == "" ? quoted() : text)
 
   fun isLiteral(): Bool
     ret true
@@ -58,3 +62,6 @@ class StringExpression(lineRef: LineRef, value: String, text: String = ""): Expr
 
   fun isCheap(): Bool
     ret true
+
+fun _replaced(text: String, from: String, to: String): String
+  ret join(split(text, from), to)

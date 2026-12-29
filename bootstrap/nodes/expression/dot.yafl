@@ -12,7 +12,6 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
-import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ast::Linearity
@@ -113,7 +112,71 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
         hints = member is None ? mergeHints(base.hints, unsettled()) : base.hints)
 
   fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-    ret union(base.check(resolver, None), checkDot(this, resolver, expected))
+    # A member's namespace is its class's or enum's (#17).
+    fun privacy(owner: String): Set<Diagnostic>
+      let ownerNamespace = namespaceOf(owner)
+
+      ret canSee(viewerNamespace(resolver), ownerNamespace, member) ? noErrs()
+          : oneErr(lineRef, privateMessage(member, ownerNamespace))
+
+    fun classMember(classSpec: ClassSpec): Set<Diagnostic>
+      fun among(candidates: List<Found>): Set<Diagnostic>
+        if isEmpty(candidates)
+          ret oneErr(lineRef, $"Could not find a field named {member}")
+
+        let narrowed = narrowedByCall(candidates, expected, resolver)
+
+        if isEmpty(narrowed)
+          ret noMatchErrs(lineRef, member, expected, candidates)
+
+        if isMoreThanOne(narrowed)
+          ret shapeKnown(expected) ? oneErr(lineRef, $"Ambiguous reference to field named {member}") : noErrs()
+
+        ret privacy(classSpec.name)
+
+      ret match(soleItem(findType(resolver, classSpec.name)))
+        (:Found(statement = declaration: ClassStatement)) => among(classFindData(declaration, resolver, member).items)
+        () => noErrs()
+
+    fun enumField(enumeration: EnumSpec): Set<Diagnostic>
+      ret match(enumMember(resolver, enumeration, member))
+        (:NfHit) => privacy(enumeration.rootName)
+        (:NfAmbiguous) => oneErr(lineRef, $"Ambiguous reference to field named {member}")
+        (:NfMiss) => oneErr(lineRef, $"Could not find field {member}")
+
+    fun memberErrors(): Set<Diagnostic>
+      ret match(base.getType(resolver))
+        (tuple: TupleSpec) =>
+            dotTupleEntry(this, tuple.entries) is Int ? noErrs() : oneErr(lineRef, $"Could not find field {member}")
+        (classSpec: ClassSpec) => classMember(classSpec)
+        (enumeration: EnumSpec) => enumField(enumeration)
+        () => noErrs()
+
+    ret union(base.check(resolver, None), memberErrors())
+
+  # The class of the field this names, for a write after construction (`what` is
+  # the form, for the message), or the error (control.py written_field). Only a
+  # field of a class-typed subject can be written.
+  fun writtenField(what: String, resolver: Resolver): ClassStatement|String
+    let notAField = $"{what} assigns a field of a class instance"
+
+    fun among(declaration: ClassStatement, candidates: List<Found>): ClassStatement|String
+      if isEmpty(candidates)
+        ret $"Could not find a field named {member}"
+
+      if sizeAtLeast(candidates, 2)
+        ret $"Ambiguous reference to field named {member}"
+
+      ret match(head(candidates))
+        (:Found(statement = :FunctionStatement)) => $"'{member}' is a method, not a field"
+        () => declaration
+
+    ret match(base.getType(resolver))
+      (classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
+        (:Found(statement = declaration: ClassStatement)) => among(declaration,
+            classFindData(declaration, resolver, member).items)
+        () => notAField
+      () => notAField
 
   fun generate(resolver: Resolver): OperationBundle
     let base = this.base.generate(resolver)

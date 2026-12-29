@@ -5,6 +5,7 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
@@ -238,8 +239,31 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
     ret cat(text("match"), argumentsDoc(subject),
         nest(2, cat(flatMap(arms, (arm) => listOf(anchorBreak(arm.lineRef), hardLine(), armDoc(arm))))))
 
+  # `x is T` is the two-arm match the parser built: the typed arm, then the else.
   fun shape(): Shape|None
-    ret typeTestShape(subject, arms)
+    # Whether `value` is written as the truth value `wanted`.
+    fun isTruth(value: Expression, wanted: Bool): Bool
+      ret match(value.truth())
+        (written: Bool) => written == wanted
+        () => false
+
+    fun areOpposite(first: Expression, second: Expression): Bool
+      ret isTruth(first, true) && isTruth(second, false) || isTruth(first, false) && isTruth(second, true)
+
+    if !exactly(arms, 2)
+      ret None
+
+    ret match(head(arms), head(dropOne(arms)))
+      (typed: MatchArm, otherwise: MatchArm) => match(typed.pattern.typeSpec)
+        (spec: TypeSpec) if typed.pattern.name == ""
+            && isEmpty(typed.pattern.values)
+            && isEmpty(typed.pattern.fields)
+            && isElseArm(otherwise)
+            && typed.guard is None
+            && otherwise.guard is None
+            && areOpposite(typed.body, otherwise.body) => ShIs(subject, spec, isTruth(typed.body, false))
+        () => None
+      () => None
 
   # Every pattern, at every depth: each is where the name it binds is declared.
   fun binders(): List<MatchPattern>

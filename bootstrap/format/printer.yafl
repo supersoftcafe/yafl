@@ -441,31 +441,6 @@ class [final] Stage(stOp: String, stFn: Expression)
 fun shapeOf(x: Expression): Shape
   ret x.shape() ?? ShOther(x)
 
-# Whether `x` is written as the truth value `v`.
-fun _isBoolLit(x: Expression, v: Bool): Bool
-  ret match(x.truth())
-    (written: Bool) => written == v
-    () => false
-
-# `x is T` is the two-arm match the parser built: the typed arm, then the else.
-fun typeTestShape(subject: Expression, arms: List<MatchArm>): Shape|None
-  if itemCount(arms) != 2
-    ret None
-  ret match(head(arms), head(dropOne(arms)))
-    (a: MatchArm, b: MatchArm) => match(a.pattern.typeSpec)
-      (ty: TypeSpec) if a.pattern.name == ""
-          && isEmpty(a.pattern.values)
-          && isEmpty(a.pattern.fields)
-          && _isElseArm(b)
-          && a.guard is None
-          && b.guard is None
-          && _oppositeBools(a.body, b.body) => ShIs(subject, ty, _isBoolLit(a.body, false))
-      () => None
-    () => None
-
-fun _oppositeBools(x: Expression, y: Expression): Bool
-  ret _isBoolLit(x, true) && _isBoolLit(y, false) || _isBoolLit(x, false) && _isBoolLit(y, true)
-
 # An operator-named call with its operator's arity, as the operator.
 fun operatorShape(name: String, arguments: List<Expression>): Shape|None
   let op = _operatorOf(name)
@@ -732,11 +707,11 @@ fun armDoc(a: MatchArm): Doc
 fun _armHeadDoc(a: MatchArm): Doc
   let p = a.pattern
   ret _isComparisonOnly(p) ? _bracketed("(", false, _valuesDoc(p.values), ")", nothing())
-      : _isElseArm(a) ? text("()")
+      : isElseArm(a) ? text("()")
       : _isTupleShaped(p) ? _fieldsDoc(p.fields)
       : cat(text("("), _patternDoc(p), text(")"))
 
-fun _isElseArm(a: MatchArm): Bool
+fun isElseArm(a: MatchArm): Bool
   ret isWildcard(a.pattern) && a.pattern.name == ""
 
 # A pattern reading its value's own fields, with no name or type: `(a, b)`.
@@ -817,39 +792,3 @@ fun _indices<T>(xs: List<T>): List<Int>
 
 fun _count<T>(xs: List<T>): Int
   ret fold(xs, 0, (n, x) => n + 1)
-
-# A string literal for a value with no recorded spelling.
-# An interpolated string as written, on ONE line: its text re-escaped (a `{`
-# that opens no slot is `\{`; a newline, return or tab is its escape, so the
-# string stays on its line), each slot's expression in its shortest spelling
-# — rendered without a width limit — and its spec after `, `.
-fun interpolatedText(ip: InterpolatedStringExpression): String
-  ret $"$\"{join(map(ip.parts, _interpPartText), "")}\""
-
-fun _interpPartText(part: InterpolationPart): String
-  ret match(part)
-    (t2: InterpolationText) => _escapeBraces(_escapeBody(t2.text), false)
-    (sl: InterpolationSlot) => $"\{{render(expressionDoc(sl.expression), 1000000)}{_slotSpecText(sl.spec)}}"
-
-fun _slotSpecText(spec: String|None): String
-  ret match(spec)
-    (sp: String) => $", {_escapeBraces(_escapeBody(sp), true)}"
-    () => ""
-
-fun _escapeBody(s: String): String
-  ret s
-      |> (t) => _swap(t, "\\", "\\\\")
-      |> (t) => _swap(t, "\"", "\\\"")
-      |> (t) => _swap(t, "\n", "\\n")
-      |> (t) => _swap(t, "\r", "\\r")
-      |> (t) => _swap(t, "\t", "\\t")
-
-fun _swap(s: String, from: String, to: String): String
-  ret join(split(s, from), to)
-
-fun _escapeBraces(s: String, closing: Bool): String
-  ret closing ? _swap(_swap(s, "{", "\\{"), "}", "\\}") : _swap(s, "{", "\\{")
-
-fun quoted(s: String): String
-  let escaped = s |> (t) => _swap(t, "\\", "\\\\") |> (t) => _swap(t, "\"", "\\\"")
-  ret $"\"{escaped}\""

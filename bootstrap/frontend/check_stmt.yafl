@@ -101,28 +101,6 @@ fun isCapacityField(statement: Statement): Bool
     (binding: LetStatement) => hasAttr(binding.attributes, "capacity")
     () => false
 
-# The class of the field `dot` names, for a write after construction (`what` is
-# the form, for the message), or the error (control.py written_field). Only a
-# field of a class-typed subject can be written.
-fun writtenField(dot: DotExpression, what: String, resolver: Resolver): ClassStatement|String
-  let notAField = $"{what} assigns a field of a class instance"
-
-  fun named(declared: ClassStatement, datas: List<Found>): ClassStatement|String
-    if isEmpty(datas)
-      ret $"Could not find a field named {dot.member}"
-    if sizeAtLeast(datas, 2)
-      ret $"Ambiguous reference to field named {dot.member}"
-    ret match(head(datas))
-      (:Found(statement = :FunctionStatement)) => $"'{dot.member}' is a method, not a field"
-      () => declared
-
-  ret match(dot.base.getType(resolver))
-    (cls: ClassSpec) => match(soleItem(findType(resolver, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => named(declared,
-          classFindData(declared, resolver, dot.member).items)
-      () => notAField
-    () => notAField
-
 # A write after construction needs a class that admits one (control.py
 # late_write_errors).
 fun lateWriteErrors(lineRef: LineRef, cls: ClassStatement, what: String): Set<Diagnostic>

@@ -18,7 +18,6 @@ import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -55,9 +54,31 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
 
   # A call's type is its callee's RESULT — and nothing else. A callee that has
   # not resolved to a callable yet simply has no result yet.
+  #
+  # A generic callee whose result IS one of its own placeholders (bare, or a
+  # member of the result union, as `head`'s `T|None`) has no result type until
+  # its arguments are typed and bind it: reported now, that hole reaches a
+  # receiver's inferred type as a union member no later answer can fill. A
+  # placeholder INSIDE a named type (`put`'s `Dict<K,V>`) is a shape, and
+  # inference fills it from siblings (call.py get_type).
   fun getType(resolver: Resolver): TypeSpec|None
+    fun freeHole(spec: TypeSpec): Bool
+      ret match(spec)
+        (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.name, resolver)
+        () => false
+
+    fun holeMember(spec: TypeSpec): Bool
+      ret match(spec)
+        (combination: CombinationSpec) => any(reprMembers(combination), freeHole)
+        () => freeHole(spec)
+
+    fun argumentsConcrete(): Bool
+      ret match(parameter.getType(resolver))
+        (arguments: TypeSpec) => isConcrete(arguments)
+        () => false
+
     ret match(_calleeType(function, parameter, resolver))
-      (callable: CallableSpec) => callResultType(this, callable.result, resolver)
+      (:CallableSpec(result = result: TypeSpec)) => holeMember(result) && !argumentsConcrete() ? None : result
       () => None
 
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut

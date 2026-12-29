@@ -1,9 +1,8 @@
 # The parse-time tree transforms parsing/parser.py makes as it builds (the
-# operator calls, pipelines, interpolated strings, enum leaf constructors,
-# parse()'s namespacing and import groups), and pyast/utils.py's
-# create_constructor and create_array_accessor, which parse() calls. Kept
-# apart from the recursive-descent parser, which calls these from its build
-# actions.
+# operator calls, enum leaf constructors, parse()'s namespacing and import
+# groups), and pyast/utils.py's create_constructor and create_array_accessor,
+# which parse() calls. Kept apart from the recursive-descent parser, which calls
+# these from its build actions.
 namespace Bootstrap::Parse::Builders
 
 import System
@@ -75,9 +74,9 @@ fun operatorCall(operator: String, operatorAt: LineRef, lhs: Expression, rhs: Ex
 
 # ══ Parse forms ══════════════════════════════════════════════════════════════
 
-# The forms that exist only as the parser read them, lowered: every PipeExpression
-# (lowerPipe) and InterpolatedStringExpression (lowerInterpolation), innermost first. A pipe
-# inside a slot is lowered before the string that holds it (parser.py
+# The forms that exist only as the parser read them, lowered: every
+# PipeExpression and InterpolatedStringExpression, innermost first. A pipe inside
+# a slot is lowered before the string that holds it (parser.py
 # __lower_parse_forms).
 fun lowerParseForms(statements: List<Statement>): List<Statement>
   ret rewriteStatements(statements, onExpressions((expression) => expression.lowered()))
@@ -87,128 +86,6 @@ interface ParseForm
   fun lowered(): Expression|None
     ret None
 
-
-# ── Interpolated strings ─────────────────────────────────────────────────────
-
-# str_concat_n's fixed operand arrays (yafllib/str.c).
-let _concatLimit = 16
-
-# `$"a{x}b{y:s}"` as `str_concat_n("a", show(x), "b", show(y, "s"))`: ONE
-# exact-size join, grouped by the runtime's operand cap. `show` resolves where
-# the string is written, as `"a" + show(x)` would. str_concat_n checks its
-# operands are Strings (BuiltinOpExpression.check), so a `show` answering something else
-# is an error, phrased through the call's origin as the slot written.
-fun lowerInterpolation(interpolated: InterpolatedStringExpression): Expression
-  fun operand(part: InterpolationPart): Expression
-    ret match(part)
-      (text: InterpolationText) => StringExpression(interpolated.lineRef, text.text, "")
-      (slot: InterpolationSlot) => CallExpression(slot.lineRef,
-          NamedExpression(inventedAt(slot.lineRef), "show", List()), slotArguments(slot),
-          InterpolationOrigin(slot.text))
-
-  # `show`'s arguments for a slot: its expression, and its spec when it has
-  # one.
-  fun slotArguments(slot: InterpolationSlot): Expression
-    ret match(slot.spec)
-      (spec: String) => twoEntryTuple(slot.expression, StringExpression(slot.lineRef, spec, ""), slot.lineRef)
-      () => oneEntryTuple(slot.expression, slot.lineRef)
-
-  # The operand count rides the walk that builds the operands.
-  let operands = fold(interpolated.parts, (operands = List<Expression>(), count = 0),
-      (built, part) => (operands = append(built.operands, operand(part)), count = built.count + 1))
-  ret _concatOf(operands.operands, operands.count, interpolated.lineRef)
-
-# `count` operands joined: one of them is itself; past the runtime's cap, the
-# first `cap` are joined first and that join leads the rest, until what is
-# left fits one call (parser.py _concat_of).
-fun [tail] _concatOf(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
-  if count > _concatLimit
-    let first = take(operands, _concatLimit)
-    ret _concatOf(prepend(_joined(first, _concatLimit, lineRef), drop(operands, _concatLimit)),
-        count - _concatLimit + 1, lineRef)
-  if count == 1
-    ret match(head(operands))
-      (only: Expression) => only
-      # Unreachable: `count` counts the operands.
-      () => StringExpression(lineRef, "", "")
-  ret _joined(operands, count, lineRef)
-
-# One str_concat_n over `count` operands.
-fun _joined(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
-  ret BuiltinOpExpression(lineRef, BuiltinSpec(lineRef, "str"), StringExpression(lineRef, "str_concat_n", ""),
-      TupleExpression(lineRef,
-          map(prepend<Expression>(IntegerExpression(lineRef, count, 32, ""), operands),
-              (operand) => madeEntry("", false, operand))))
-
-
-# ── Pipelines ────────────────────────────────────────────────────────────────
-
-# The name of a pipeline's intermediate is `$pipe@<position hash>`, which no
-# source can write, so nothing in the piped value can resolve to it.
-let _pipeTempPrefix = "$pipe@"
-
-# `subject |> stage`: a lambda stage beta-reduces to a Block binding its
-# params from the subject; a call stage with one `_` placeholder binds the
-# subject to $pipe@hash and substitutes; any other stage becomes
-# stage(subject), the subject wrapped in a tuple unless it is one.
-fun lowerPipe(subject: Expression, stage: Expression): Expression
-  let lineRef = stage.position()
-  let temporary = _pipeTempPrefix + hash6(lineRef.filename, lineRef.line, lineRef.offset)
-  let binding = LetStatement(lineRef, temporary, None, List(), List(), List(), subject, None, false, "",
-      inventedAt(lineRef))
-  if placeholderCount(stage) == 1
-    ret BlockExpression(lineRef, listOf(binding), _filled(stage, temporary), "")
-  ret match(stage.asLambda())
-    (stageLambda: LambdaExpression) => BlockExpression(lineRef, listOf(binding), _betaReduced(stageLambda, temporary),
-        "")
-    () => CallExpression(lineRef, stage, subject.asTuple() ?? oneEntryTuple(subject, subject.position()), None)
-
-# A stage's `_` placeholder replaced by the intermediate.
-fun _filled(stage: Expression, temporary: String): Expression
-  fun entry(tupleEntry: TupleEntryExpression): TupleEntryExpression
-    ret _isHole(tupleEntry.value) ? with tupleEntry(value = NamedExpression(stage.position(), temporary, List()))
-        : tupleEntry
-
-  ret match(stage.asCall(), _stageArguments(stage))
-    (call: CallExpression, tuple: TupleExpression) =>
-        with call(parameter = with tuple(expressions = map(tuple.expressions, entry)))
-    () => stage
-
-# A call stage's arguments.
-fun _stageArguments(stage: Expression): TupleExpression|None
-  ret stage.asCall() ?> (call: CallExpression) => call.parameter.asTuple()
-
-# Beta-reduction, capture-avoiding as parser.py's: the outer block (made by
-# lowerPipe) binds the subject to the intermediate, and an inner block binds
-# the lambda's parameters from that name: one target binds it directly,
-# several destructure it.
-fun _betaReduced(stageLambda: LambdaExpression, temporary: String): Expression
-  let lineRef = stageLambda.lineRef
-  let reference = NamedExpression(lineRef, temporary, List())
-  let binder = match(stageLambda.parameters)
-    (parameters: DestructureStatement) if isEmpty(dropOne(parameters.targets)) => match(head(parameters.targets))
-      (only: LetStatement) => with only(defaultValue = reference)
-      (only: Statement) => only
-      () => with parameters(defaultValue = reference)
-    (parameters: DestructureStatement) => with parameters(defaultValue = reference)
-    (other: Statement) => other
-  ret BlockExpression(lineRef, listOf(binder), stageLambda.expression, "")
-
-# Whether a stage lowers to blocks that bind the piped value (a lambda, or a
-# call with one `_` placeholder) rather than to a call of the stage.
-fun pipeBindsSubject(stage: Expression): Bool
-  ret stage.asLambda() is LambdaExpression || placeholderCount(stage) == 1
-
-# How many `_` placeholders a call stage's arguments hold.
-fun placeholderCount(stage: Expression): Int
-  ret match(_stageArguments(stage))
-    (tuple: TupleExpression) => fold(tuple.expressions, 0, (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
-    () => 0
-
-fun _isHole(expression: Expression): Bool
-  ret match(expression.asName())
-    (:NamedExpression(name = *"_")) => true
-    () => false
 
 # ══ Constructors (pyast/utils.py) ════════════════════════════════════════════
 
