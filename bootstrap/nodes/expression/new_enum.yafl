@@ -1,5 +1,5 @@
-# bootstrap/nodes/expression/new_enum.yafl — NewEnumExpression: everything the compiler
-# asks of this kind of expression, in one place (Python's pyast/expression/new.py).
+# bootstrap/nodes/expression/new_enum.yafl — NewEnumExpression: everything the
+# compiler asks of this kind of expression (Python's pyast/expression/new.py).
 namespace Bootstrap::Nodes::Expression
 
 import System
@@ -40,7 +40,7 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   # A construction builds exactly one variant, so its type is the LEAF — read
   # from the declaration, never from a spec instance in hand (which may be a
   # stale copy).
-  fun getType(resolver: Resolver): None|TypeSpec
+  fun getType(resolver: Resolver): TypeSpec|None
     ret match(findEnum(resolver, rootName))
       (root: EnumStatement) => match(findVariant(root, leafName))
         (found: VariantAt) => found.vaNode.enumSpec
@@ -65,8 +65,8 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
 
     let out = fold(fieldArguments, (arguments = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
         (sofar, argument) => argument.value.compile(resolver, letTypeOf(letNamed(leafFields, argument.name)))
-            |> (other) => (arguments = append(sofar.arguments, with argument(value = other.expression)),
-                globals = concat(sofar.globals, other.globals), hints = mergeHints(sofar.hints, other.hints)))
+            |> (compiled) => (arguments = append(sofar.arguments, with argument(value = compiled.expression)),
+                globals = concat(sofar.globals, compiled.globals), hints = mergeHints(sofar.hints, compiled.hints)))
 
     ret ExprOut(converted(with this(fieldArguments = out.arguments), expected, resolver), out.globals, out.hints)
 
@@ -79,8 +79,8 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   fun generatePinned(resolver: Resolver): OperationBundle
     ret _genNewEnum(this, resolver, true)
 
-  # Names only, sorted: the values are deliberately not dumped (astdump.py prints the
-  # dict's keys).
+  # Names only, sorted: the values are deliberately not dumped (astdump.py
+  # prints the dict's keys).
   fun label(): String
     ret $"{rootName}|{leafName}|{join(sort(map(fieldArguments, (argument) => argument.name)), ",")}"
 
@@ -103,14 +103,14 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   fun instantiation(): Instantiation|None
     ret Instantiation(rootName, typeParameters)
 
-  # The specialised enum's variant tree carries specialised names, so the leaf's must
-  # match.
+  # The specialised enum's variant tree carries specialised names, so the leaf's
+  # must match.
   fun specialised(): Expression|None
     ret with this(rootName = specialisedName(rootName, typeParameters),
         leafName = specialisedName(leafName, typeParameters), typeParameters = List())
 
-# One constructor argument: the declared field's name, and the argument. Never a bare
-# name: what renames expressions rewrites this one like any other (Python's
+# One constructor argument: the declared field's name, and the argument. Never a
+# bare name: what renames expressions rewrites this one like any other (Python's
 # NewEnumExpression.field_args dict entry).
 class FieldArgument(name: String, value: Expression)
 

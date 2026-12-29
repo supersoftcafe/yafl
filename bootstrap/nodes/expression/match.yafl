@@ -1,5 +1,5 @@
-# bootstrap/nodes/expression/match.yafl — MatchExpression: everything the compiler
-# asks of this kind of expression, in one place (Python's pyast/expression/match.py).
+# bootstrap/nodes/expression/match.yafl — MatchExpression: everything the
+# compiler asks of this kind of expression (Python's pyast/match.py).
 namespace Bootstrap::Nodes::Expression
 
 import System
@@ -27,8 +27,8 @@ import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
-# A match. `subject` is the value matched: the one subject, or the tuple of them (a
-# tuple of one value is the value). Each arm matches it against one pattern.
+# A match. `subject` is the value matched: the one subject, or the tuple of them
+# (a tuple of one value is the value). Each arm matches it against one pattern.
 class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm>): Expression
   fun position(): LineRef
     ret lineRef
@@ -251,7 +251,8 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
   fun withoutParts(conditional: Bool): Expression|None
     ret conditional ? with this(arms = List<MatchArm>()) : None
 
-  # The subject, then each arm as an alternative path: the arms' counts must agree.
+  # The subject, then each arm as an alternative path: the arms' counts must
+  # agree.
   fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
     fun arm(acc: (merged: Uses, first: Bool), one: MatchArm): (merged: Uses, first: Bool)
       let counted = countArm(one, owed, scope, resolver, acc.merged.errors)
@@ -267,8 +268,8 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
     ret with this(arms = map(arms, (arm) => with arm(pattern = renamedPattern(arm.pattern, renames))))
 
   # A drop goes in each arm that does not consume it when others do. The subject
-  # runs either way, and a guard and its lets on the paths that fall through too: an
-  # arm using it again is the checker's error.
+  # runs either way, and a guard and its lets on the paths that fall through
+  # too: an arm using it again is the checker's error.
   fun withBranchDrops(variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
     fun consuming(arm: MatchArm): Bool
       ret mentions(arm.body, variable.name)
@@ -334,7 +335,8 @@ fun _patternErrors(p: MatchPattern, resolver: Resolver): Set<Diagnostic>
   fun emptyRange(lo: String, hi: String): String
     ret $"empty range: {lo} .. {hi} matches nothing"
 
-  # The literal's value as Python's `float(text)` reads it (`_` separators dropped).
+  # The literal's value as Python's `float(text)` reads it (`_` separators
+  # dropped).
   fun floatOf(text: String): Float
     ret parseFloat(join(split(text, "_"), "")) ?? 0.0
 
@@ -568,9 +570,9 @@ let _neverStep: MatchStep = TestStep(List(), List())
 # against the value read, recursively. A pattern that tests nothing binds the
 # value as it is.
 fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver: Resolver, prefix: String): PatSteps
-  # Bind the pattern's name to `bound` at `boundType`, in `resolver` — the scope the
-  # pattern sits in, with every enclosing pattern's names; None when it binds
-  # nothing.
+  # Bind the pattern's name to `bound` at `boundType`, in `resolver` — the scope
+  # the pattern sits in, with every enclosing pattern's names; None when it
+  # binds nothing.
   fun bindSubject(boundType: TypeSpec|None, bound: RValue): BoundBundle|None
     ret match(boundType)
       (bt: TypeSpec) if bindsName(p.name) => patVar(bt)
@@ -625,10 +627,12 @@ fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver:
 
   let typed = typeTest(isEnumOrUnion(valueType) ? classifyRepr(valueType, resolver) : None)
   let steps = typed.ttSteps
+
   if isEmpty(p.fields) && p.test is None
     ret PatSteps(steps, match(typed.ttBind)
       (b: BoundBundle) => listOf(b)
       () => List<BoundBundle>())
+
   # The comparison and the fields read the pattern's own binding: bound here,
   # ahead of them, or already by the branch.
   ret match(typed.ttBind, typed.ttBranchScope)

@@ -50,6 +50,9 @@ Paths are under `compiler/`. The port in `bootstrap/` has the same stages under 
 **`pyast/`** — The typed AST used throughout compilation (§1):
 - `statement/` — `Statement` hierarchy, one kind per submodule: `base.py` (protocol + shared bases), `function.py`, `classdef.py`, `lets.py`, `types.py`, `control.py`. Statements have `compile()`, `check()`, and `generate()` methods.
 - `expression/` — Expression nodes, same one-kind-per-submodule layout.
+  In the port, `nodes/expression.yafl` is the interface and `nodes/expression/` holds a class for each kind, one to a
+  file. A pass that asks something only of some kinds declares it in a small interface of its own, which `Expression`
+  takes in.
 - `typespec/` — The type system: `specs.py` (representations: `BuiltinSpec`, `NamedSpec`, `TupleSpec`, `CombinationSpec`, `CallableSpec`, `ClassSpec`, `GenericPlaceholderSpec`) and `algebra.py` (`merge` — the one directional type merge, docs/type-merge-design.md — `refine`, `pattern_binding`, `substitute_placeholders`, `solve_trait_constraint`).
 - `resolver.py` — Name resolution (`Resolver`, `ResolverRoot`, `AddScopeResolution`, `OperationBundle`).
 - `source_files.py` — The program as its source files (`SourceFile`, `program_statements`, `each_file`,

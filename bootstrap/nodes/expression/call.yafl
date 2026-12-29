@@ -1,5 +1,5 @@
 # bootstrap/nodes/expression/call.yafl — CallExpression: everything the compiler
-# asks of this kind of expression, in one place (Python's pyast/expression/call.py).
+# asks of this kind of expression (Python's pyast/expression/call.py).
 namespace Bootstrap::Nodes::Expression
 
 import System
@@ -28,9 +28,10 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
 # A call. `origin` is what it was lowered from when the user never wrote it (an
-# interpolation slot's `show`), so that its errors speak of what they did write. It
-# has no default: every place that builds or rebuilds a call says what becomes of
-# it. Not identity: a lowered call is the same call whatever it was lowered from.
+# interpolation slot's `show`), so that its errors speak of what they did write.
+# It has no default: every place that builds or rebuilds a call says what
+# becomes of it. Not identity: a lowered call is the same call whatever it was
+# lowered from.
 class CallExpression(lineRef: LineRef, function: Expression, parameter: Expression, origin: CallOrigin|None): Expression
   fun position(): LineRef
     ret lineRef
@@ -54,12 +55,12 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
 
   # A call's type is its callee's RESULT — and nothing else. A callee that has
   # not resolved to a callable yet simply has no result yet.
-  fun getType(resolver: Resolver): None|TypeSpec
+  fun getType(resolver: Resolver): TypeSpec|None
     ret match(_calleeType(function, parameter, resolver))
       (callable: CallableSpec) => callResultType(this, callable.result, resolver)
       () => None
 
-  fun compile(resolver: Resolver, expected: None|TypeSpec): ExprOut
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
     let before = _paramShapeOf(_calleeType(function, parameter, resolver))
     let argument = parameter.compile(resolver, before)
 
@@ -181,14 +182,16 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
 
     ret operator ?? chainShape(this)
 
-  # `value ?> stage` is a stage of a pipeline, and so are calls nested deep enough.
+  # `value ?> stage` is a stage of a pipeline, and so are calls nested deep
+  # enough.
   fun chain(): Chain|None
     let arguments = positionalArguments(parameter)
 
-    ret match(function.asName())
-      (name: NamedExpression) if name.name == "`?>`" && exactly(arguments, 2) => withStage(chainOf(forceNth(arguments,
-          0)), "?>", forceNth(arguments, 1))
-      () => nestedCalls(this)
+    let isBind = match(function.asName())
+      (name: NamedExpression) => name.name == "`?>`" && exactly(arguments, 2)
+      () => false
+
+    ret isBind ? withStage(chainOf(forceNth(arguments, 0)), "?>", forceNth(arguments, 1)) : nestedCalls(this)
 
   # A method call `receiver.method(arguments)` passes the receiver as `this`:
   # counting the method-access dot would read it as a borrow, so the receiver
@@ -208,8 +211,8 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
           map(arguments.expressions, (entry) => entry.value), count), count = count + 1)
       () => None
 
-# What a call was lowered from (CallExpression.origin). Error reporting reads it to
-# phrase its message and point at the source the user wrote.
+# What a call was lowered from (CallExpression.origin). Error reporting reads it
+# to phrase its message and point at the source the user wrote.
 enum CallOrigin
   enum InterpolationOrigin(text: String)
 
