@@ -25,6 +25,7 @@ import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Lets
@@ -140,28 +141,6 @@ fun _renameBoundNames(body: Expression, parameters: Set<String>, suffix: String)
 
 
 # ══ inlinability ════════════════════════════════════════════════════════════
-
-interface Inlined
-  # Whether it is a trivial argument: a name, a literal, or a dotted name. Inlining
-  # a lambda whose argument is a computed call would cascade into the recursive
-  # stdlib combinators and blow up the fixpoint.
-  fun isCheap(): Bool
-    ret false
-
-  # The patterns in it that bind a name, a match's, at every depth.
-  fun binders(): List<MatchPattern>
-    ret List()
-
-  # It with the names in `renames` renamed, those it uses and those it binds; None
-  # when it has none of its own.
-  fun renamedLocal(_renames: Dict<String, String>): Expression|None
-    ret None
-
-  # The statements that run before its value, and the value: what a block is, or a
-  # conversion of one, whose statements are hoisted while it keeps converting the
-  # value. None for anything else.
-  fun opened(): Opened|None
-    ret None
 
 class Opened(statements: List<Statement>, value: Expression)
 
@@ -381,7 +360,7 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
 # An applied lambda inlined (see _inlineLetBound). A lambda taking a callable,
 # tuple or union parameter is left alone — the recursive combinators, whose
 # unbounded inlining would not terminate — and so is one applied to an
-# argument that is not cheap.
+# argument that is not cheap: a computed call would lead into them again.
 fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, counter: Int): _Bound|None
   let parameters = flattenParams(lambda.parameters)
 
