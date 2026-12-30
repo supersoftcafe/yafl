@@ -24,18 +24,18 @@ import Bootstrap::Resolve::Resolver
 # The files with every const let's literal inlined at its uses, and the const
 # lets dropped.
 fun inlineConstants(files: List<SourceFile>): List<SourceFile>
-  fun collected(constants: Dict<String, Expression>, statement: Statement): Dict<String, Expression>
+  fun collected(constants: Dict<String, LiteralValue>, statement: Statement): Dict<String, LiteralValue>
     ret match(statement)
-      (binding: LetStatement(defaultValue = value: Expression)) if hasAttr(binding.attributes, "const")
-          && value.literalAt(value.position()) is Expression => put(constants, binding.name, value)
+      (binding: LetStatement(defaultValue = value: LiteralValue)) if hasAttr(binding.attributes, "const") =>
+          put(constants, binding.name, value)
       () => constants
 
   # Every const let's name in the program, and its literal value.
-  let constants = fold(programStatements(files), Dict<String, Expression>(), collected)
+  let constants = fold(programStatements(files), Dict<String, LiteralValue>(), collected)
 
   fun replaced(expression: Expression): Expression|None
     ret match(expression.asName())
-      (name: NamedExpression) => get(constants, name.name) ?> (literal: Expression) => literal.literalAt(name.lineRef)
+      (name: NamedExpression) => get(constants, name.name) ?> (value: LiteralValue) => value.literalAt(name.lineRef)
       () => None
 
   # Const declarations are DROPPED: they live entirely as inlined uses.

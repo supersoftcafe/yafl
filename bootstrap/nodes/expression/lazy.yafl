@@ -7,6 +7,7 @@ import System::Containers
 
 import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
@@ -33,12 +34,14 @@ class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, c
   fun kind(): String
     ret "Lazy"
 
-  fun own(): List<String>
-    let names = listOf(stubName, stubOnly ? "stub" : "value")
-
-    ret match(capturedClass)
-      (holder: String) => append(names, holder)
-      () => names
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (lazy: LazyExpression) => stubName == lazy.stubName
+          && eqSpec(targetType, lazy.targetType)
+          && sameText(capturedClass, lazy.capturedClass)
+          && stubOnly == lazy.stubOnly
+          && samePlace(lineRef, lazy.lineRef)
+      () => false
 
   fun children(): List<Child>
     ret listOf<Child>(TypeChild(false, targetType))

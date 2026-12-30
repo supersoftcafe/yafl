@@ -7,6 +7,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
@@ -21,15 +22,18 @@ import Bootstrap::Types::CheckTypes
 
 # A float literal: its value as text, its width in bits (0 when it takes the one
 # it is used at), and how it was written, "" when the compiler made it.
-class FloatExpression(lineRef: LineRef, value: String, precision: Int, text: String = ""): Expression
+class FloatExpression(lineRef: LineRef, value: String, precision: Int, text: String = ""): Expression|LiteralValue
   fun position(): LineRef
     ret lineRef
 
   fun kind(): String
     ret "Float"
 
-  fun own(): List<String>
-    ret listOf(value, String(precision))
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (float: FloatExpression) =>
+          value == float.value && precision == float.precision && samePlace(lineRef, float.lineRef)
+      () => false
 
   fun getType(_resolver: Resolver): TypeSpec|None
     ret BuiltinSpec(lineRef, floatBuiltin(precision))
@@ -59,7 +63,7 @@ class FloatExpression(lineRef: LineRef, value: String, precision: Int, text: Str
   fun isLiteral(): Bool
     ret true
 
-  fun literalAt(line: LineRef): Expression|None
+  fun literalAt(line: LineRef): Expression
     ret with this(lineRef = line)
 
 fun _floatValue(text: String): Float64

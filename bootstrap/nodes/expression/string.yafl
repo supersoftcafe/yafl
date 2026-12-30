@@ -7,6 +7,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
@@ -18,15 +19,17 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
 # A string literal, and how it was written, "" when the compiler made it.
-class StringExpression(lineRef: LineRef, value: String, text: String = ""): Expression
+class StringExpression(lineRef: LineRef, value: String, text: String = ""): Expression|LiteralValue
   fun position(): LineRef
     ret lineRef
 
   fun kind(): String
     ret "Str"
 
-  fun own(): List<String>
-    ret listOf(value)
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (string: StringExpression) => value == string.value && samePlace(lineRef, string.lineRef)
+      () => false
 
   fun getType(_resolver: Resolver): TypeSpec|None
     ret BuiltinSpec(lineRef, "str")
@@ -58,7 +61,7 @@ class StringExpression(lineRef: LineRef, value: String, text: String = ""): Expr
   fun isLiteral(): Bool
     ret true
 
-  fun literalAt(line: LineRef): Expression|None
+  fun literalAt(line: LineRef): Expression
     ret with this(lineRef = line)
 
   fun isCheap(): Bool

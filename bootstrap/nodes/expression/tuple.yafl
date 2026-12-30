@@ -6,6 +6,7 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
@@ -29,6 +30,17 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
 
   fun kind(): String
     ret "Tuple"
+
+  fun equals(other: Expression): Bool
+    fun sameEntry(mine: TupleEntryExpression, its: TupleEntryExpression): Bool
+      ret mine.name == its.name
+          && mine.spread == its.spread
+          && mine.value.equals(its.value)
+          && samePlace(mine.lineRef, its.lineRef)
+
+    ret match(other)
+      (tuple: TupleExpression) => eqBy(expressions, tuple.expressions, sameEntry) && samePlace(lineRef, tuple.lineRef)
+      () => false
 
   fun children(): List<Child>
     ret map<TupleEntryExpression, Child>(expressions, (entry) => EntryChild(false, entry))

@@ -5,6 +5,7 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
@@ -16,15 +17,17 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
 # true or false, which only the compiler makes: the source writes the names.
-class BoolExpression(lineRef: LineRef, value: Bool): Expression
+class BoolExpression(lineRef: LineRef, value: Bool): Expression|LiteralValue
   fun position(): LineRef
     ret lineRef
 
   fun kind(): String
     ret "Bool"
 
-  fun own(): List<String>
-    ret listOf(value ? "true" : "false")
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (bool: BoolExpression) => value == bool.value && samePlace(lineRef, bool.lineRef)
+      () => false
 
   fun getType(_resolver: Resolver): TypeSpec|None
     ret BuiltinSpec(lineRef, "bool")
@@ -51,5 +54,5 @@ class BoolExpression(lineRef: LineRef, value: Bool): Expression
   fun isLiteral(): Bool
     ret true
 
-  fun literalAt(line: LineRef): Expression|None
+  fun literalAt(line: LineRef): Expression
     ret with this(lineRef = line)

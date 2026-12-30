@@ -6,6 +6,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::EnumTree
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
@@ -28,8 +29,17 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   fun kind(): String
     ret "NewEnum"
 
-  fun own(): List<String>
-    ret concat(listOf(rootName, leafName), map(fieldArguments, (argument) => argument.name))
+  fun equals(other: Expression): Bool
+    fun sameArgument(mine: FieldArgument, its: FieldArgument): Bool
+      ret mine.name == its.name && mine.value.equals(its.value)
+
+    ret match(other)
+      (new: NewEnumExpression) => rootName == new.rootName
+          && leafName == new.leafName
+          && eqBy(fieldArguments, new.fieldArguments, sameArgument)
+          && eqSpecs(typeParameters, new.typeParameters)
+          && samePlace(lineRef, new.lineRef)
+      () => false
 
   fun children(): List<Child>
     ret concat(expressionChildren(map(fieldArguments, (argument) => argument.value)), typeChildren(typeParameters))
@@ -95,7 +105,9 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
     fun other(name: String): String
       ret get(names, name) ?? name
 
-    if !any(own(), (name) => contains(names, name))
+    let written = concat(listOf(rootName, leafName), map(fieldArguments, (argument) => argument.name))
+
+    if !any(written, (name) => contains(names, name))
       ret None
 
     ret with this(rootName = other(rootName), leafName = other(leafName),

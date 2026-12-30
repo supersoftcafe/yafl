@@ -6,6 +6,7 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
@@ -29,10 +30,20 @@ class InterpolatedStringExpression(lineRef: LineRef, parts: List<InterpolationPa
   fun kind(): String
     ret "Interp"
 
-  fun own(): List<String>
-    ret flatMap(parts, (part) => match(part)
-      (written: InterpolationText) => listOf(written.text)
-      (slot: InterpolationSlot) => listOf(slot.text, slot.spec ?? ""))
+  fun equals(other: Expression): Bool
+    fun samePart(mine: InterpolationPart, its: InterpolationPart): Bool
+      ret match(mine, its)
+        (a: InterpolationText, b: InterpolationText) => a.text == b.text
+        (a: InterpolationSlot, b: InterpolationSlot) => a.expression.equals(b.expression)
+            && sameText(a.spec, b.spec)
+            && a.text == b.text
+            && samePlace(a.lineRef, b.lineRef)
+        () => false
+
+    ret match(other)
+      (string: InterpolatedStringExpression) =>
+          eqBy(parts, string.parts, samePart) && samePlace(lineRef, string.lineRef)
+      () => false
 
   fun children(): List<Child>
     ret flatMap(parts, (part) => match(part)

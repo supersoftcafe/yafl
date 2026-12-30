@@ -6,6 +6,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
@@ -40,10 +41,17 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
   fun kind(): String
     ret "Dot"
 
-  fun own(): List<String>
-    ret match(index)
-      (at: Int) => listOf(member, String(at))
-      () => listOf(member)
+  fun equals(other: Expression): Bool
+    fun sameIndex(its: Int|None): Bool
+      ret match(index, its)
+        (mine: Int, theirs: Int) => mine == theirs
+        (:None, :None) => true
+        () => false
+
+    ret match(other)
+      (dot: DotExpression) =>
+          member == dot.member && base.equals(dot.base) && samePlace(lineRef, dot.lineRef) && sameIndex(dot.index)
+      () => false
 
   fun children(): List<Child>
     ret listOf<Child>(ExpressionChild(false, base))

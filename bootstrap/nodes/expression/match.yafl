@@ -6,6 +6,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
@@ -41,6 +42,12 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
 
   fun kind(): String
     ret "Match"
+
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (its: MatchExpression) =>
+          subject.equals(its.subject) && eqBy(arms, its.arms, _sameArm) && samePlace(lineRef, its.lineRef)
+      () => false
 
   fun children(): List<Child>
     ret prepend(ExpressionChild(false, subject), map<MatchArm, Child>(arms, (arm) => ArmChild(false, arm)))
@@ -320,6 +327,42 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
 
     let done = fold(arms, (arms = List<MatchArm>(), count = count), rewritten)
     ret (expression = with this(arms = done.arms), count = done.count)
+
+
+# ── Equality ─────────────────────────────────────────────────────────────────
+# Every field of an arm, a pattern and a pattern's field takes part, at every
+# depth.
+
+fun _sameArm(mine: MatchArm, its: MatchArm): Bool
+  ret _samePattern(mine.pattern, its.pattern)
+      && eqStmts(mine.lets, its.lets)
+      && sameExpression(mine.guard, its.guard)
+      && mine.body.equals(its.body)
+      && samePlace(mine.lineRef, its.lineRef)
+
+
+fun _samePattern(mine: MatchPattern, its: MatchPattern): Bool
+  ret mine.name == its.name
+      && eqSpecOpt(mine.typeSpec, its.typeSpec)
+      && eqBy(mine.values, its.values, _sameValue)
+      && eqBy(mine.fields, its.fields, _sameField)
+      && eqSpecOpt(mine.valueType, its.valueType)
+      && sameExpression(mine.test, its.test)
+      && samePlace(mine.lineRef, its.lineRef)
+
+
+fun _sameField(mine: MatchField, its: MatchField): Bool
+  ret mine.field == its.field
+      && _samePattern(mine.pattern, its.pattern)
+      && sameExpression(mine.read, its.read)
+      && samePlace(mine.lineRef, its.lineRef)
+
+
+fun _sameValue(mine: MatchValue, its: MatchValue): Bool
+  ret match(mine, its)
+    (a: MatchValueExpression, b: MatchValueExpression) => a.expression.equals(b.expression)
+    (a: MatchRange, b: MatchRange) => a.low.equals(b.low) && a.high.equals(b.high) && samePlace(a.lineRef, b.lineRef)
+    () => false
 
 
 # ── Pattern checks ───────────────────────────────────────────────────────────
