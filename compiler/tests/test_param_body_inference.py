@@ -29,7 +29,7 @@ import compiler as c
 from tests.pipeline import converged
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import TimedTestCase
-from tests.testutil import compile_errors
+from tests.testutil import compile_c_result, compile_errors
 
 
 def _errors(src: str) -> str:
@@ -73,18 +73,17 @@ class TestParamBodyInference(TestCase):
     def test_two_classes_give_their_shared_interface(self):
         # Classes may only inherit from pure interfaces, so the "common base"
         # two classes can share IS an interface: Dog and Cat give Legged, NOT
-        # the union `Dog|Cat`. The consequence is visible right here — a
-        # class-typed subject cannot be matched, so this program is rejected
-        # for its match, not for an uninferable parameter. An author who meant
-        # the union says so, which is exactly the rule: declare it if you
+        # the union `Dog|Cat`. The consequence is visible right here — any class
+        # may implement Legged, so the two arms leave some of it. An author who
+        # meant the union says so, which is exactly the rule: declare it if you
         # disagree.
-        errs = _errors(_SHAPES + "fun legsOf(a): System::Int\n"
-                       "  ret match(a)\n"
-                       "    (d: Dog) => d.legs()\n"
-                       "    (k: Cat) => k.legs()\n"
-                       "fun main(): System::Int\n  ret legsOf(Dog())\n")
-        self.assertIn("only a union's type can be tested", errs)
-        self.assertNotIn("could not be inferred", errs)
+        result = compile_c_result(_SHAPES + "fun legsOf(a): System::Int\n"
+                                  "  ret match(a)\n"
+                                  "    (d: Dog) => d.legs()\n"
+                                  "    (k: Cat) => k.legs()\n"
+                                  "fun main(): System::Int\n  ret legsOf(Dog())\n")
+        self.assertTrue(result.c, result.stdout)
+        self.assertIn("non-exhaustive match; missing: Test::Legged", result.stderr)
 
     def test_two_classes_sharing_no_interface_are_ambiguous(self):
         errs = _errors(_SHAPES + "fun weigh(a): System::Int\n"

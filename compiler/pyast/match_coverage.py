@@ -2,13 +2,13 @@
 leave unmatched, and the arms that can never be reached (port:
 bootstrap/frontend/match_coverage.yafl).
 
-Only a match the check can follow is checked: one over a union or an enum
-whose arms are each unguarded and compare nothing, and are the else arm or a
-type test whose field patterns cannot fail. Its value's SPACE is its
+Only a match the check can follow is checked: one over a union, an enum or an
+interface whose arms are each unguarded and compare nothing, and are the else
+arm or a type test whose field patterns cannot fail. Its value's SPACE is its
 variants (an enum member of a union stands for each of its variants, since
-an arm may name some of them); each arm takes the variants its type accepts
-from what is left. An arm that takes nothing is unreachable, and what is left
-at the end is missing.
+an arm may name some of them, and an interface for itself and each class the
+arms name); each arm takes the variants its type accepts from what is left. An
+arm that takes nothing is unreachable, and what is left at the end is missing.
 
 Any other match — an arm that compares a value, tests a field's type or has
 a guard — is not checked: whether it is complete cannot be told in general,
@@ -22,15 +22,18 @@ from parsing.parselib import Error
 
 import pyast.resolver as g
 import pyast.typespec as t
+from pyast import union_repr
 
 
 @dataclass
 class Space:
     """The variants of a value, in canonical order, a printable label for
-    each, and those no value inhabits (an uncovered one is not missing)."""
+    each, those no value inhabits (an uncovered one is not missing), and, but
+    for an enum's, the type a pattern must accept to take each."""
     keys: list
     labels: dict
     uninhabited: set = field(default_factory=set)
+    types: dict = field(default_factory=dict)
 
 
 def coverage_warnings(match, value_type: t.TypeSpec, resolver: g.Resolver) -> list[Error]:
@@ -47,7 +50,7 @@ def coverage_warnings(match, value_type: t.TypeSpec, resolver: g.Resolver) -> li
         return []
     if not all(followed(arm, resolver) for arm in match.arms):
         return []
-    sp = space(value_type, resolver)
+    sp = space(value_type, [arm.pattern.type_spec for arm in match.arms], resolver)
     if sp is None:
         return []
     left = set(sp.keys)
@@ -68,18 +71,19 @@ def coverage_warnings(match, value_type: t.TypeSpec, resolver: g.Resolver) -> li
     return warnings
 
 
-def space(value_type: t.TypeSpec, resolver: g.Resolver) -> Space | None:
-    """The variants of a union or enum value, or None while they cannot be
-    enumerated yet."""
+def space(value_type: t.TypeSpec, patterns: list, resolver: g.Resolver) -> Space | None:
+    """The variants of a union or enum value matched against types `patterns`,
+    or None while they cannot be enumerated yet."""
     if isinstance(value_type, t.EnumSpec):
         leaves = sorted(value_type.valid_leaf_names)
         return Space(leaves, {leaf: leaf for leaf in leaves})
-    variants = union_variants(value_type, resolver)
+    variants = union_variants(value_type, patterns, resolver)
     if variants is None:
         return None
     return Space(list(variants), {k: name for k, (name, _spec) in variants.items()},
                  {k for k, (_n, spec) in variants.items()
-                  if isinstance(spec, t.EnumSpec) and not spec.valid_leaf_names})
+                  if isinstance(spec, t.EnumSpec) and not spec.valid_leaf_names},
+                 {k: spec for k, (_n, spec) in variants.items()})
 
 
 def type_covers(type_spec: t.TypeSpec, value_type: t.TypeSpec, sp: Space, resolver: g.Resolver) -> set:
@@ -90,9 +94,7 @@ def type_covers(type_spec: t.TypeSpec, value_type: t.TypeSpec, sp: Space, resolv
         return set().union(*(type_covers(m, value_type, sp, resolver) for m in type_spec.repr_members()))
     if isinstance(value_type, t.EnumSpec):
         return set(type_spec.valid_leaf_names) & set(sp.keys) if isinstance(type_spec, t.EnumSpec) else set()
-    variants = union_variants(value_type, resolver) or {}
-    return {k for k in sp.keys if k in variants
-            and type_spec.trivially_assignable_from(resolver, variants[k][1]) is True}
+    return {k for k in sp.keys if type_spec.trivially_assignable_from(resolver, sp.types[k]) is True}
 
 
 def can_match(type_spec: t.TypeSpec, value_type: t.TypeSpec, resolver: g.Resolver) -> bool:
@@ -101,7 +103,7 @@ def can_match(type_spec: t.TypeSpec, value_type: t.TypeSpec, resolver: g.Resolve
     sibling members), or, for any other value, the two types are related one
     way or the other. While either is unresolved, it can."""
     if isinstance(value_type, (t.EnumSpec, t.CombinationSpec)):
-        sp = space(value_type, resolver)
+        sp = space(value_type, [type_spec], resolver)
         return sp is None or bool(type_covers(type_spec, value_type, sp, resolver))
     return (value_type.trivially_assignable_from(resolver, type_spec) is not False
             or type_spec.trivially_assignable_from(resolver, value_type) is not False)
@@ -125,15 +127,18 @@ def fields_irrefutable(pattern, resolver: g.Resolver) -> bool:
     return all(f.read is not None and irrefutable(f.pattern, resolver) for f in pattern.fields)
 
 
-def union_variants(subj_type: t.CombinationSpec, resolver: g.Resolver):
+def union_variants(subj_type: t.CombinationSpec, patterns: list, resolver: g.Resolver):
     """A union's space: each member, except that an ENUM member stands for its
     variants, one entry each — an arm may name some of them (`EOFError` within
-    `String|IOError`). Keyed by the member's scoped id (and `/variant` for an
-    enum's), in canonical member order; each entry is (printable name, the type
-    an arm must accept). repr_members, not raw
+    `String|IOError`) — and an INTERFACE for itself and for each of `patterns`
+    that narrows it. Keyed by the member's scoped id (and `/variant` for an
+    enum's, or an interface's), in canonical member order; each entry is
+    (printable name, the type an arm must accept). repr_members, not raw
     .types: the canonical member set folds nested unions and variants subsumed
     by their own enum. None until every member resolves."""
     out = {}
+    named = [part for pattern in patterns
+             for part in (pattern.repr_members() if isinstance(pattern, t.CombinationSpec) else (pattern,))]
     for member in subj_type.repr_members():
         uid = t.scoped_unique_id(member, resolver)
         if uid is None:
@@ -147,4 +152,7 @@ def union_variants(subj_type: t.CombinationSpec, resolver: g.Resolver):
                 out[f"{uid}/{leaf}"] = (leaf, leaf_spec)
         else:
             out[uid] = (name, member)
+            for part in named:
+                if union_repr.narrows(part, member, resolver):
+                    out[f"{uid}/{t.scoped_unique_id(part, resolver)}"] = (part.name, part)
     return out

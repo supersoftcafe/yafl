@@ -206,7 +206,8 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
     def with_value_type_params(pattern: MatchPattern, resolver: g.Resolver) -> MatchPattern:
         """A generic variant named without its type arguments (`(link: ChainLink)`
         matching a `Chain<String>`) takes its value's, so its fields read at the
-        instantiation (`link.value` is a String, not the enum's T). Only SETTLED
+        instantiation (`link.value` is a String, not the enum's T). An interface's
+        are for the interface itself, not for a class that implements it. Only SETTLED
         arguments are taken: a concrete one, or a placeholder in scope — the
         enclosing generic's own, passing through (`Chain<U>` inside `f<T, U>`),
         which monomorphisation substitutes. Leaving such a pattern bare is not an
@@ -216,7 +217,11 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         parameters = getattr(pattern.value_type, "type_params", ()) or ()
         settled = bool(parameters) and all(t.is_settled(p, resolver) for p in parameters)
         spec = pattern.type_spec
-        if settled and isinstance(spec, (t.NamedSpec, t.EnumSpec)) and not spec.type_params:
+        if union_repr.is_interface(pattern.value_type, resolver):
+            takes = isinstance(spec, t.ClassSpec) and spec.name == pattern.value_type.name
+        else:
+            takes = isinstance(spec, (t.NamedSpec, t.EnumSpec))
+        if settled and takes and not spec.type_params:
             return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(parameters)))
         return pattern
 
@@ -363,27 +368,31 @@ def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
         return errors
 
     def indistinguishable(type_spec: t.TypeSpec, value_type: t.TypeSpec, resolver: g.Resolver) -> bool:
-        """Whether a pattern names a foreign class its union value cannot tell
-        apart. A foreign class carries no vtable of ours: it is recognised as the
-        member none of the others' tests claims, which works for one such member
-        of a union, not two."""
+        """Whether a pattern names a foreign class its value cannot tell apart. A
+        foreign class carries no vtable of ours: it is recognised as the member
+        none of the others' tests claims, which works for one such member of a
+        union, not two, and not for a class an interface may hold."""
+        def members(spec: t.TypeSpec) -> tuple:
+            return spec.repr_members() if isinstance(spec, t.CombinationSpec) else (spec,)
+
         def foreign(spec: t.TypeSpec) -> list:
-            members = spec.repr_members() if isinstance(spec, t.CombinationSpec) else [spec]
-            return [m for m in members if isinstance(m, t.ClassSpec) and union_repr.classspec_is_foreign(m, resolver)]
-        return bool(foreign(type_spec)) and len(foreign(value_type)) > 1
+            return [m for m in members(spec) if isinstance(m, t.ClassSpec) and union_repr.classspec_is_foreign(m, resolver)]
+        return any(len(foreign(value_type)) > 1
+                   or any(union_repr.narrows(named, member, resolver) for member in members(value_type))
+                   for named in foreign(type_spec))
 
     errors = pattern.type_spec.check(resolver) if pattern.type_spec else []
-    value_type = pattern.value_type
+    value_type = union_repr.told_apart(pattern.value_type, resolver)
     if pattern.type_spec is not None and value_type is not None:
         if not match_coverage.can_match(pattern.type_spec, value_type, resolver):
             errors.append(Error(pattern.line_ref, "this pattern's type can never match the value here"))
         elif (not isinstance(value_type, (t.EnumSpec, t.CombinationSpec))
               and pattern.type_spec.trivially_assignable_from(resolver, value_type) is False):
             errors.append(Error(pattern.line_ref,
-                "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all"))
+                "this value is not a union or an interface, so the pattern's type must accept it all"))
         elif indistinguishable(pattern.type_spec, value_type, resolver):
             errors.append(Error(pattern.line_ref,
-                "a union holding two foreign classes cannot tell them apart"))
+                "a foreign class cannot be told apart from the others this value can be"))
     errors += [err for v in pattern.values if isinstance(v, MatchRange) for err in v.bound_errors()]
     if pattern.test is not None:
         errors += pattern.test.check(_own_binding(pattern, resolver), None)
@@ -535,12 +544,12 @@ def _pattern_steps(pattern: MatchPattern, value: cg_p.RValue, value_type: t.Type
     """(steps, bindings): the steps that test `value`, of `value_type`, against
     `pattern`, and the bindings it leaves for the arm body.
 
-    A type is tested when the value is a union, through the union's
-    representation (union_repr.UnionRepr.entries). Values are compared through
-    the pattern's `test`, over its binding. A pattern with fields or a test is
-    bound straight away, each field is read off that binding, and the field's
-    pattern is matched against the value read, recursively. A pattern that
-    tests nothing binds the value as it is."""
+    A type is tested when the value is a union or an interface (told_apart),
+    through the union's representation (union_repr.UnionRepr.entries). Values
+    are compared through the pattern's `test`, over its binding. A pattern with
+    fields or a test is bound straight away, each field is read off that
+    binding, and the field's pattern is matched against the value read,
+    recursively. A pattern that tests nothing binds the value as it is."""
     def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RValue):
         """Bind the pattern's name to `bound` at `bound_type`, in `resolver` —
         the scope the pattern sits in, with every enclosing pattern's names;
@@ -551,6 +560,7 @@ def _pattern_steps(pattern: MatchPattern, value: cg_p.RValue, value_type: t.Type
         bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, bound),))
         return bundle, _binding_resolver(resolver, pattern, bound_type)
 
+    value_type = union_repr.told_apart(value_type, resolver)
     rep = (union_repr.classify(value_type, resolver)
            if isinstance(value_type, (t.EnumSpec, t.CombinationSpec)) else None)
     steps: list = []
@@ -764,7 +774,7 @@ class MatchExpression(e.Expression):
         for arm in self.arms:
             errors += arm.check(resolver, expected_type)
         if value_type.is_concrete():
-            errors += match_coverage.coverage_warnings(self, value_type, resolver)
+            errors += match_coverage.coverage_warnings(self, union_repr.told_apart(value_type, resolver), resolver)
         return errors
 
     def generate_to(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> g.OperationBundle:
