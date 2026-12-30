@@ -1,4 +1,3 @@
-# bootstrap/interfaces/expression.yafl — what the compiler asks of an expression.
 namespace Bootstrap::Interfaces
 
 import System
@@ -6,18 +5,13 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Format::Layout
-import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
-import Bootstrap::Lower::Ast::AstInline
-import Bootstrap::Lower::Ast::Drops
-import Bootstrap::Lower::Ast::Generics
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
+# What the compiler asks of an expression.
 interface Expression: Printed|Checked|Lowered
   # `a + b` is written at its `+` and starts at its `a`.
   fun position(): LineRef
@@ -91,160 +85,3 @@ interface Expression: Printed|Checked|Lowered
 
   fun isNothing(): Bool
     ret false
-
-
-# ── showing it ───────────────────────────────────────────────────────────────
-
-interface Printed: Dumped|Formatted|NameUse|Renamable
-
-
-# The AST dump.
-interface Dumped
-  # The rest of its line.
-  fun label(): String
-    ret ""
-
-  # The dump of its children, when it is not each of them in turn.
-  fun dumpChildren(_depth: Int, _out: String): String|None
-    ret None
-
-
-# The formatter.
-interface Formatted
-  fun layout(): Doc
-
-  fun precedence(): Int
-    ret precedencePostfix
-
-  # The sugar it prints as, and the pipeline it is the end of.
-  fun shape(): Shape|None
-    ret None
-
-  fun chain(): Chain|None
-    ret None
-
-  # Whether it ends in a lambda, whose body would run on into what follows.
-  fun endsOpen(): Bool
-    ret false
-
-  # The truth value it is written as.
-  fun truth(): Bool|None
-    ret None
-
-
-# Finding a name's uses, in an editor.
-interface NameUse
-  fun usedName(): String|None
-    ret None
-
-
-# Renaming a declaration, in an editor.
-interface Renamable
-  fun renamed(_names: Dict<String, String>): Expression|None
-    ret None
-
-
-# ── checking it ──────────────────────────────────────────────────────────────
-
-interface Checked: Evaluated|Defaulted|AssignmentTarget|LinearlyUsed
-
-
-# What evaluating it runs at once.
-interface Evaluated
-  # It without a lambda's body and, with `conditional`, without what only some paths run.
-  fun withoutParts(_conditional: Bool): Expression|None
-    ret None
-
-
-# What a default or a [const] may be: a literal, or a tuple of them.
-interface Defaulted
-  fun isLiteral(): Bool
-    ret false
-
-  fun convertedFrom(): Expression|None
-    ret None
-
-
-# What an assignment may be to.
-interface AssignmentTarget
-  fun asArrayRead(): ArrayReadExpression|None
-    ret None
-
-
-# Consuming each linear value once.
-interface LinearlyUsed
-  # What it consumes of what is `owed`; None when that is what its children consume.
-  fun countedUses(_owed: Dict<String, Owed>, _scope: Resolver, _resolver: Resolver, _errors: Set<Diagnostic>): Uses|None
-    ret None
-
-
-# ── lowering it ──────────────────────────────────────────────────────────────
-
-interface Lowered: ParseForm|LiteralValue|RegexLiteral|Inlined|TailPosition|Droppable|Capturing|Instantiating
-
-
-# A form only the parser makes, as what it stands for.
-interface ParseForm
-  fun lowered(): Expression|None
-    ret None
-
-
-# A [const]'s value, copied to a use at `line`.
-interface LiteralValue
-  fun literalAt(_line: LineRef): Expression|None
-    ret None
-
-
-# Compiling a regex once.
-interface RegexLiteral
-  fun asRegex(): RegexExpression|None
-    ret None
-
-
-# Inlining a function's body.
-interface Inlined
-  # Whether it can be an argument copied to each use: a name, a dotted name or a literal.
-  fun isCheap(): Bool
-    ret false
-
-  # The patterns in it that bind a name, at every depth.
-  fun binders(): List<MatchPattern>
-    ret List()
-
-  # It with its own names renamed, those it uses and those it binds.
-  fun renamedLocal(_renames: Dict<String, String>): Expression|None
-    ret None
-
-  # A block's statements and its value.
-  fun opened(): Opened|None
-    ret None
-
-
-# Turning tail calls into a loop.
-interface TailPosition
-  # It with each tail call of `name` a jump, numbered from `count`, and the next number.
-  fun withJumps(_name: String, _count: Int): (expression: Expression, count: Int)|None
-    ret None
-
-
-# Dropping a linear value where nothing consumes it.
-interface Droppable
-  # It with a drop of `variable` in each alternative that does not consume it.
-  fun withBranchDrops(_variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
-    ret (state = state, replacement = None)
-
-
-# Lifting a lambda out of its function.
-interface Capturing
-  fun asLazy(): LazyExpression|None
-    ret None
-
-
-# Making the instantiations of a generic.
-interface Instantiating
-  # The generic and type arguments it names, and it naming that instantiation instead.
-  fun instantiation(): Instantiation|None
-    ret None
-
-  fun specialised(): Expression|None
-    ret None

@@ -33,9 +33,9 @@ have not read is a guess.
 6. **Maintainability.** Duplicated logic, a workaround standing in for a fix, code that works by accident.
 7. **The coding rules**, and a test that fails without the fix.
 8. **Generated code.** A design that predictably produces poor C. The compiler's own speed only if the PR is about it.
-9. **Code Design** Look for a clear way into understanding the code. Did you have to look at many files to understand
-   one concept or was it possible from a few simple definitions. Don't count comments towards this. Big comments are
-   counter produtive. Example is to use interfaces to demonstrate the shape of difference ideas and concepts in the
+9. **Code design.** Look for a clear way into understanding the code. Did you have to look at many files to understand
+   one concept or was it possible from a few simple definitions? Don't count comments towards this. Big comments are
+   counterproductive. Example is to use interfaces to demonstrate the shape of different ideas and concepts in the
    program separate from implementation.
 
 **Prove it where practical:** back a suspected bug with a small program that fails, and quote what it did. Say which
