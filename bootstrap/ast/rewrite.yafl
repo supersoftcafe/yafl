@@ -145,12 +145,11 @@ fun walkStatementScopes<S>(statements: List<Statement>, state: S,
 
   # A match's arms, or a block's statements.
   fun expression(current: S, _resolver: Resolver, node: Expression): (state: S, replacement: Expression|None)
-    ret match(node.asMatch(), node.asBlock())
-      (matched: MatchExpression, _) => fold(matched.arms, (state = current, arms = List<MatchArm>(), changed = false),
-          arm)
+    ret match(node)
+      (matched: MatchExpression) => fold(matched.arms, (state = current, arms = List<MatchArm>(), changed = false), arm)
           |> (rewritten) => (state = rewritten.state,
               replacement = rewritten.changed ? with matched(arms = rewritten.arms) : None)
-      (_, scope: BlockExpression) => rewrite(current, scope.statements)
+      (scope: BlockExpression) => rewrite(current, scope.statements)
           |> (rewritten) => (state = rewritten.state,
               replacement = rewritten.statements
                   ?> (statements: List<Statement>) => with scope(statements = statements))

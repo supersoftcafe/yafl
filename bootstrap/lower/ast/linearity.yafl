@@ -323,13 +323,13 @@ fun countArguments(function: Expression, arguments: Expression, env: Dict<String
   let linearAt = _linearParameterPositions(function, resolver)
 
   fun argument(acc: (counted: Uses, index: Int), one: TupleEntryExpression): (counted: Uses, index: Int)
-    let counted = match(one.value.asLambda())
+    let counted = match(one.value)
       (closure: LambdaExpression) if contains(linearAt, acc.index) => _linearLambda(closure, env, scope, resolver,
           acc.counted)
       () => usesAfter(acc.counted, one.value, env, scope, resolver)
     ret (counted = counted, index = acc.index + 1)
 
-  ret match(arguments.asTuple())
+  ret match(arguments)
     (tuple: TupleExpression) if !isEmpty(linearAt) => fold(tuple.expressions, (counted = before, index = 0),
         argument).counted
     () => usesAfter(before, arguments, env, scope, resolver)
@@ -360,7 +360,7 @@ fun _linearParameterPositions(function: Expression, resolver: Resolver): Set<Int
 
     ret fold(parameters, (positions = Set<Int>(), index = 0), position).positions
 
-  ret match(function.asName() ?> (name: NamedExpression) => soleItem(findData(resolver, name.name)))
+  ret match(declarationNamed(function, resolver))
     (:Found(statement = declared: FunctionStatement)) => positions(flattenParams(declared.parameters))
     () => Set()
 
@@ -507,7 +507,7 @@ fun _countStatement(statement: Statement, rest: List<Statement>, env: Dict<Strin
     (:ElseStatement) => after(Uses(Dict(), errors), env, locals)
 
 fun _assignedSubject(assigned: FieldAssignStatement): Expression
-  ret match(assigned.target.asDot())
+  ret match(assigned.target)
     (dot: DotExpression) => dot.base
     () => assigned.target
 
@@ -684,9 +684,9 @@ class [final] _Path(root: String, path: String)
 
 # A NamedExpression or DotExpression chain as its root name and field path.
 fun [tail] _resolvePath(expression: Expression, fields: List<String>): _Path|None
-  ret match(expression.asDot(), expression.asName())
-    (dot: DotExpression, _) => _resolvePath(dot.base, prepend(dot.member, fields))
-    (_, name: NamedExpression) => _Path(name.name, join(fields, "/"))
+  ret match(expression)
+    (dot: DotExpression) => _resolvePath(dot.base, prepend(dot.member, fields))
+    (name: NamedExpression) => _Path(name.name, join(fields, "/"))
     () => None
 
 fun _isPrefix(prefix: String, full: String): Bool
@@ -701,7 +701,7 @@ fun _isPrefix(prefix: String, full: String): Bool
 fun _checkInstantiations(statements: List<Statement>, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
   fun expression(state: Set<Diagnostic>, _scope: Resolver,
       node: Expression): (state: Set<Diagnostic>, replacement: Expression|None)
-    ret match(node.asName())
+    ret match(node)
       (name: NamedExpression) if !isEmpty(name.typeParameters) => (state = _checkInstantiation(name.name,
           name.typeParameters, name.lineRef, false, resolver, state), replacement = None)
       () => (state = state, replacement = None)

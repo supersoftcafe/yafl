@@ -102,7 +102,7 @@ fun _countNameRefs(statement: Statement, name: String): Int
     ret count
 
   fun expression(count: Int, node: Expression): Int
-    ret match(node.asName())
+    ret match(node)
       (reference: NamedExpression) if reference.name == name => count + 1
       () => count
 
@@ -251,11 +251,12 @@ fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: L
         (lets, parameter, argument) => append(lets,
             LetStatement(line, stmtName(parameter) + fresh.suffix, List<Statement>(), List(), List(), List(),
                 argument.value, _declaredType(parameter), false, "", inventedAt(line))))
-    ret match(_renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix).asBlock())
+
+    ret match(_renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix))
       (renamed: BlockExpression) => _Expansion(fresh.counter, concat(prologue, renamed.statements), renamed.value)
       () => None
 
-  ret match(bodyBlock(target), call.parameter.asTuple())
+  ret match(bodyBlock(target), call.parameter)
     (body: BlockExpression, arguments: TupleExpression) if sameLen(arguments.expressions, parameters) => expanded(body,
         arguments.expressions)
     () => None
@@ -292,13 +293,12 @@ fun _tryInlineCallAtStmt(statement: Statement, catalog: Dict<String, FunctionSta
               : BlockExpression(statement.lineRef, expansion.statements, expansion.value, ""))))
       () => None
 
-  let call = value ?> (present: Expression) => present.asCall()
   let target = value
       ?> (present: Expression) => calledName(present)
       ?> (name: NamedExpression) => name.name == currentlyInlining ? None : get(catalog, name.name)
 
-  ret match(call, target)
-    (found: CallExpression, function: FunctionStatement) => inlined(found, function)
+  ret match(value, target)
+    (call: CallExpression, function: FunctionStatement) => inlined(call, function)
     () => None
 
 
@@ -348,7 +348,7 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
       () => result
 
   fun assembled(prologue: List<Statement>): Expression
-    ret match(renamed.asBlock())
+    ret match(renamed)
       (block: BlockExpression) => converted(concat(prologue, block.statements), block.value, block.lineRef)
       () => converted(prologue, renamed, renamed.position())
 
@@ -392,7 +392,7 @@ fun _exprInlineFunction(target: FunctionStatement, arguments: List<Expression>, 
 # on.
 fun _boundLambda(statement: Statement): LambdaExpression|None
   ret match(statement)
-    (:LetStatement(defaultValue = value: Expression)) => value.asLambda()
+    (:LetStatement(defaultValue = lambda: LambdaExpression)) => lambda
     () => None
 
 # A block as a statement list: its value becomes a trailing `ret`, so the
@@ -471,19 +471,18 @@ fun _betaReduceExpressions(statements: List<Statement>, catalog: Dict<String, Fu
   # once per enclosing block: exponential in nesting depth, which a `|>`
   # pipeline makes one block per stage (#119).
   fun reduced(counter: Int, scope: Resolver, node: Expression): (state: Int, replacement: Expression|None)
-    ret match(node.asBlock(), node.asCall())
-      (block: BlockExpression, _) if any(block.statements,
-          (statement) => _boundLambda(statement) is LambdaExpression) =>
+    ret match(node)
+      (block: BlockExpression) if any(block.statements, (statement) => _boundLambda(statement) is LambdaExpression) =>
           _betaReduceExpressions(_blockAsStatements(block), catalog, resolver, counter)
               |> (out) => (state = out.counter, replacement = _blockFromStatements(block, out.statements))
-      (_, call: CallExpression) => reducedCall(counter, scope, call)
+      (call: CallExpression) => reducedCall(counter, scope, call)
       () => (state = counter, replacement = None)
 
   fun reducedCall(counter: Int, scope: Resolver, call: CallExpression): (state: Int, replacement: Expression|None)
-    ret match(call.function.asLambda(), call.function.asName(), call.parameter.asTuple())
-      (lambda: LambdaExpression, _, arguments: TupleExpression) => applied(counter,
+    ret match(call.function, call.parameter)
+      (lambda: LambdaExpression, arguments: TupleExpression) => applied(counter,
           _betaReduceLambda(lambda, map(arguments.expressions, (entry) => entry.value), counter))
-      (_, name: NamedExpression, arguments: TupleExpression) => named(counter, name.name,
+      (name: NamedExpression, arguments: TupleExpression) => named(counter, name.name,
           map(arguments.expressions, (entry) => entry.value), scope)
       () => (state = counter, replacement = None)
 
@@ -515,7 +514,7 @@ fun _betaReduceExpressions(statements: List<Statement>, catalog: Dict<String, Fu
 # already suffixed by inlining, so the merge captures nothing.
 fun _flattenBlockValues(statements: List<Statement>): List<Statement>
   fun flattened(node: Expression): Expression|None
-    ret match(node.asBlock())
+    ret match(node)
       (block: BlockExpression) => _mergedBlock(block, block.statements, block.value, false)
       () => None
 

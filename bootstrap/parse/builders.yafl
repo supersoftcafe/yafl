@@ -35,7 +35,9 @@ fun twoEntryTuple(first: Expression, second: Expression, lineRef: LineRef): Expr
 
 # The name a call calls, when it calls one.
 fun calledName(expression: Expression): NamedExpression|None
-  ret expression.asCall() ?> (call: CallExpression) => call.function.asName()
+  ret match(expression)
+    (:CallExpression(function = name: NamedExpression)) => name
+    () => None
 
 fun callNamed(name: String, arguments: Expression, lineRef: LineRef): Expression
   ret CallExpression(lineRef, NamedExpression(lineRef, name, List()), arguments, None)
@@ -56,9 +58,10 @@ fun foldBinary(operator: String, operatorAt: LineRef, lhs: Expression, rhs: Expr
   # A `~x` operand's inner expression, when the operand is exactly the
   # complement call the unary parser built (`` `~` ``(x)).
   fun inverted(operand: Expression): Expression|None
-    ret match(calledName(operand), operand.asCall() ?> (call: CallExpression) => call.parameter.asTuple())
-      (name: NamedExpression, tuple: TupleExpression) if name.name == "`~`" && isEmpty(dropOne(tuple.expressions)) =>
-          head(tuple.expressions) ?> (only: TupleEntryExpression) => only.value
+    ret match(operand)
+      (:CallExpression(function = name: NamedExpression, parameter = tuple: TupleExpression)) if name.name == "`~`"
+          && isEmpty(dropOne(tuple.expressions)) => head(tuple.expressions)
+              ?> (only: TupleEntryExpression) => only.value
       () => None
 
   if operator != "&"
@@ -336,7 +339,7 @@ fun _splitTupleDestructure(statement: Statement): List<Statement>|None
     ret zipFold(typed(destructure), entries, List<Statement>(), boundAlone)
 
   ret match(statement)
-    (destructure: DestructureStatement(defaultValue = value: Expression)) => match(value.asTuple())
+    (destructure: DestructureStatement(defaultValue = value: Expression)) => match(value)
       (tuple: TupleExpression) if fits(destructure, tuple.expressions) => split(destructure, tuple.expressions)
       () => None
     () => None

@@ -127,14 +127,14 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
         () => None
 
     fun notCallable(given: TypeSpec, calleeType: String): Diagnostic
-      ret match(function.asName())
+      ret match(function)
         (name: NamedExpression) => _namedCallError(this, name, given, resolver)
         () => Diagnostic(lineRef, $"the value being called is not a function (its type is {calleeType})")
 
     # The callee resolved to one function, and its parameters do not take these
     # arguments: name the function, what it was given and what it takes.
     fun rejected(given: TypeSpec, callable: CallableSpec): Set<Diagnostic>
-      let callee = match(function.asName())
+      let callee = match(function)
         (name: NamedExpression) => _backTicked(bareOfUnique(name.name))
         () => "the function called"
 
@@ -198,9 +198,6 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
       (callable: CallableSpec) => call(callable)
       () => emptyBundle() # unreachable
 
-  fun asCall(): CallExpression|None
-    ret this
-
   fun layout(): Doc
     ret cat(operandDoc(function, precedencePostfix, true), argumentsDoc(parameter))
 
@@ -227,7 +224,7 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
         (left: Expression, right: Expression) if exactly(arguments, 2) => ofTwo(operator, left, right)
         () => None
 
-    let operator = match(function.asName())
+    let operator = match(function)
       (name: NamedExpression) if isEmpty(name.typeParameters) => operation(_operatorOf(name.name))
       () => None
 
@@ -249,7 +246,7 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
 
     let arguments = _positionalArguments(parameter)
 
-    let isBind = match(function.asName())
+    let isBind = match(function)
       (name: NamedExpression) => name.name == "`?>`" && exactly(arguments, 2)
       () => false
 
@@ -262,16 +259,16 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
   # counting the method-access dot would read it as a borrow, so the receiver
   # itself is counted. Calling a [linear] function parameter is its one use.
   fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
-    ret match(function.asDot(), function.asName())
-      (dot: DotExpression, _) => usesAfter(countUses(dot.base, owed, scope, resolver, errors), parameter, owed, scope,
+    ret match(function)
+      (dot: DotExpression) => usesAfter(countUses(dot.base, owed, scope, resolver, errors), parameter, owed, scope,
           resolver)
-      (_, name: NamedExpression) if isLinearFunction(owed, name.name) => usesAfter(Uses(countPath(name, owed, resolver),
+      (name: NamedExpression) if isLinearFunction(owed, name.name) => usesAfter(Uses(countPath(name, owed, resolver),
           errors), parameter, owed, scope, resolver)
       () => countArguments(function, parameter, owed, scope, resolver,
           countUses(function, owed, scope, resolver, errors))
 
   fun withJumps(name: String, count: Int): (expression: Expression, count: Int)|None
-    ret match(parameter.asTuple())
+    ret match(parameter)
       (arguments: TupleExpression) if isSelfCall(this, name) => (expression = RecurExpression(lineRef,
           map(arguments.expressions, (entry) => entry.value), count), count = count + 1)
       () => None
@@ -364,7 +361,7 @@ fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, res
 # The positional entries of an argument tuple, or nothing when any entry is
 # named or spread (those print as a call).
 fun _positionalArguments(parameter: Expression): List<Expression>
-  ret match(parameter.asTuple())
+  ret match(parameter)
     (tuple: TupleExpression) if all(tuple.expressions, (entry) => entry.name == "" && !entry.spread) =>
         map(tuple.expressions, (entry) => entry.value)
     () => List()
@@ -374,18 +371,21 @@ fun _positionalArguments(parameter: Expression): List<Expression>
 # the arguments, so `(a, b) |> h` is not `h((a, b))`.
 fun _singleArgumentCall(expression: Expression): (function: Expression, argument: Expression)|None
   fun plain(function: Expression): Bool
-    ret match(function.asName())
+    ret match(function)
       (name: NamedExpression) => _operatorOf(name.name) == ""
-      () => function.asDot() is DotExpression
+      (:DotExpression) => true
+      () => false
 
   fun single(call: CallExpression): (function: Expression, argument: Expression)|None
     let arguments = _positionalArguments(call.parameter)
     ret match(head(arguments))
-      (only: Expression) if plain(call.function) && isEmpty(dropOne(arguments)) && only.asTuple() is None =>
+      (only: Expression) if plain(call.function) && isEmpty(dropOne(arguments)) && only !is TupleExpression =>
           (function = call.function, argument = only)
       () => None
 
-  ret expression.asCall() ?> (call: CallExpression) => single(call)
+  ret match(expression)
+    (call: CallExpression) => single(call)
+    () => None
 
 # A backticked operator name's operator, or "".
 fun _operatorOf(name: String): String

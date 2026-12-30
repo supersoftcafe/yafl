@@ -150,7 +150,7 @@ fun _liftMethod(className: String, tupleSpec: TypeSpec, method: FunctionStatemen
   let line = method.lineRef
 
   fun renamed(node: Expression): Expression|None
-    ret match(node.asName())
+    ret match(node)
       (reference: NamedExpression(name = *"this")) => with reference(name = "$this")
       () => None
 
@@ -293,9 +293,10 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, files: List<SourceFile>, r
 
   fun counted(acc: (total: Dict<String, Int>, called: Dict<String, Int>), node: Expression,
       scope: Resolver): (total: Dict<String, Int>, called: Dict<String, Int>)
-    ret match(node.asDot(), node.asCall() ?> (call: CallExpression) => call.function.asDot())
-      (dot: DotExpression, _) => (total = bumped(acc.total, ownerOf(dot, scope)), called = acc.called)
-      (_, dot: DotExpression) => (total = acc.total, called = bumped(acc.called, ownerOf(dot, scope)))
+    ret match(node)
+      (dot: DotExpression) => (total = bumped(acc.total, ownerOf(dot, scope)), called = acc.called)
+      (:CallExpression(function = dot: DotExpression)) => (total = acc.total,
+          called = bumped(acc.called, ownerOf(dot, scope)))
       () => acc
 
   let counts = scanEachFile(files,
@@ -404,7 +405,7 @@ fun _fieldsByPosition(statements: List<Statement>, classes: Dict<String, ClassSt
     ret index ?> (at: Int) => with dot(index = at)
 
   fun reads(state: Bool, scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
-    ret match(node.asDot())
+    ret match(node)
       (dot: DotExpression(index = :None)) => (state = state, replacement = positioned(dot, scope))
       () => (state = state, replacement = None)
 
@@ -433,15 +434,15 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
       () => None
 
   fun expressions(state: Bool, scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
-    ret match(node.asNew(), node.asCall())
-      (created: NewExpression(type = :TupleSpec), _) => (state = state, replacement = created.parameter)
-      (_, call: CallExpression) => (state = state, replacement = called(call, scope))
+    ret match(node)
+      (created: NewExpression(type = :TupleSpec)) => (state = state, replacement = created.parameter)
+      (call: CallExpression) => (state = state, replacement = called(call, scope))
       () => (state = state, replacement = None)
 
   fun called(call: CallExpression, scope: Resolver): Expression|None
-    ret match(call.function.asName(), call.function.asDot())
-      (constructor: NamedExpression, _) if contains(simple.classes, constructor.name) => call.parameter
-      (_, dot: DotExpression) => methodCall(call, dot, scope)
+    ret match(call.function)
+      (constructor: NamedExpression) if contains(simple.classes, constructor.name) => call.parameter
+      (dot: DotExpression) => methodCall(call, dot, scope)
       () => None
 
   # An enum needs nothing: its fields are DERIVED from statements, and every
@@ -457,7 +458,8 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
 # `receiver.method(arguments)` as `Class__method(receiver, arguments)`.
 fun _liftedCall(call: CallExpression, dot: DotExpression, owner: String): Expression
   let line = call.lineRef
-  let arguments = match(call.parameter.asTuple())
+
+  let arguments = match(call.parameter)
     (tuple: TupleExpression) => tuple.expressions
     () => List()
   let parameter = TupleExpression(line, concat(listOf(madeEntry("", false, dot.base)), arguments))

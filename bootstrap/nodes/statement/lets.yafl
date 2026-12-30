@@ -383,15 +383,15 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
     let borrowed2 = chased(name)
     ret borrowed2.value is None ? generated() : borrowed2
 
-  ret match(x.asCall(), x.asNew(), x.convertedFrom(), x.asName())
-    (call: CallExpression, _, _, _) => match(call.function.asName(), call.parameter.asTuple())
+  ret match(x)
+    (call: CallExpression) => match(call.function, call.parameter)
       (constructor: NamedExpression, arguments: TupleExpression) => construction(constructor.name, arguments)
       () => _notStatic
-    (_, created: NewExpression, _, _) => match(created.type, created.parameter.asTuple())
+    (created: NewExpression) => match(created.type, created.parameter)
       (cls: ClassSpec, arguments: TupleExpression) => construction(cls.name, arguments)
       () => _notStatic
-    (_, _, source: Expression, _) => conversion(source)
-    (_, _, _, name: NamedExpression) => reference(name.name)
+    (converted: ConvertExpression) => conversion(converted.inner)
+    (name: NamedExpression) => reference(name.name)
     () => generated()
 
 # The two halves of a deferred-init let. The stub is allocated at block entry,

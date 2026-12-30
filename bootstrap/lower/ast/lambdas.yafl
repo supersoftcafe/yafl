@@ -70,7 +70,7 @@ fun _scanFunctionAndExportLambdas(statement: Statement, resolver: Resolver,
   let paths = _collectLambdaPaths(statement)
 
   fun exported(state: _Scan, scope: Resolver, expression: Expression): (state: _Scan, replacement: Expression|None)
-    ret match(expression.asLambda())
+    ret match(expression)
       (literal: LambdaExpression) => _exportLambda(literal, scope, get(paths, literal.lineRef) ?? List(), state)
       () => (state = state, replacement = None)
 
@@ -99,8 +99,7 @@ fun _exportLambda(literal: LambdaExpression, resolver: Resolver, path: List<Stri
   fun bindsThisLambda(capture: _Capture): Bool
     ret match(soleItem(findData(resolver, capture.name)))
       (found: Found) => match(found.statement)
-        (binding: LetStatement) if !isDeferredInit(binding) => match(binding.defaultValue
-            ?> (value: Expression) => value.asLambda())
+        (binding: LetStatement) if !isDeferredInit(binding) => match(binding.defaultValue)
           (bound: LambdaExpression) => bound.lineRef == line
           () => false
         (other) => false
@@ -138,12 +137,12 @@ fun _discoverCaptures(resolver: Resolver, literal: LambdaExpression): List<_Capt
     ret acc
 
   fun checked(acc: Dict<String, TypeSpec|None>, expression: Expression): Dict<String, TypeSpec|None>
-    ret match(expression.asName(), expression.asLazy())
-      (reference: NamedExpression, _) => match(soleItem(findData(resolver, reference.name)))
+    ret match(expression)
+      (reference: NamedExpression) => match(soleItem(findData(resolver, reference.name)))
         (:Found(scope = :ScGlobal)) => acc
         (found: Found) => put(acc, reference.name, stmtType(found.statement))
         () => acc
-      (_, stub: LazyExpression) => match(soleItem(findData(resolver, stub.stubName)))
+      (stub: LazyExpression) => match(soleItem(findData(resolver, stub.stubName)))
         (:Found(scope = :ScGlobal)) => acc
         (:Found) => put<String, TypeSpec|None>(acc, stub.stubName, LazyStubSpec(stub.lineRef, stub.targetType))
         () => acc
@@ -172,11 +171,11 @@ fun _redirectReferencesToClass(expression: Expression, captures: List<_Capture>,
   let captured = Set(map(captures, (capture) => capture.name))
 
   fun redirected(node: Expression): Expression|None
-    ret match(node.asName(), node.asLazy())
-      (reference: NamedExpression, _) if contains(captured, reference.name) => DotExpression(at, receiver,
+    ret match(node)
+      (reference: NamedExpression) if contains(captured, reference.name) => DotExpression(at, receiver,
           capturedFieldName(reference.name, line))
-      (reference: NamedExpression, _) if contains(selfNames, reference.name) => DotExpression(at, receiver, name)
-      (_, stub: LazyExpression) if contains(captured, stub.stubName) => with stub(capturedClass = name)
+      (reference: NamedExpression) if contains(selfNames, reference.name) => DotExpression(at, receiver, name)
+      (stub: LazyExpression) if contains(captured, stub.stubName) => with stub(capturedClass = name)
       () => None
 
 
@@ -287,7 +286,7 @@ fun _pathsInStatements(statements: List<Statement>, path: List<String>,
 
 fun _pathsInExpression(expression: Expression, path: List<String>,
     acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
-  let own = match(expression.asLambda())
+  let own = match(expression)
     (literal: LambdaExpression) if !contains(acc, literal.lineRef) => put(acc, literal.lineRef, path)
     () => acc
   ret fold(expression.children(), own, (paths, child) => match(child)

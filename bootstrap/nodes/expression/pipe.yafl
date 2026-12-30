@@ -28,7 +28,7 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
   # Where its lowering starts: at the piped value when the stage binds it (a
   # lambda, or a call with one `_` placeholder), else at the stage it calls.
   fun start(): LineRef
-    let bindsSubject = stage.asLambda() is LambdaExpression || placeholderCount(stage) == 1
+    let bindsSubject = stage is LambdaExpression || placeholderCount(stage) == 1
     ret (bindsSubject ? subject : stage).start()
 
   fun kind(): String
@@ -75,8 +75,8 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
       fun entry(argument: TupleEntryExpression): TupleEntryExpression
         ret _isHole(argument.value) ? with argument(value = NamedExpression(place, temporary, List())) : argument
 
-      ret match(stage.asCall(), _stageArguments(stage))
-        (call: CallExpression, tuple: TupleExpression) =>
+      ret match(stage)
+        (call: CallExpression(parameter = tuple: TupleExpression)) =>
             with call(parameter = with tuple(expressions = map(tuple.expressions, entry)))
         () => stage
 
@@ -100,9 +100,10 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
     if placeholderCount(stage) == 1
       ret BlockExpression(place, listOf(binding), filled(), "")
 
-    ret match(stage.asLambda())
+    ret match(stage)
       (stageLambda: LambdaExpression) => BlockExpression(place, listOf(binding), betaReduced(stageLambda), "")
-      () => CallExpression(place, stage, subject.asTuple() ?? oneEntryTuple(subject, subject.position()), None)
+      () => CallExpression(place, stage,
+          subject is TupleExpression ? subject : oneEntryTuple(subject, subject.position()), None)
 
   fun shape(): Shape|None
     ret chainShape(this)
@@ -125,9 +126,11 @@ fun placeholderCount(stage: Expression): Int
 
 # A call stage's arguments.
 fun _stageArguments(stage: Expression): TupleExpression|None
-  ret stage.asCall() ?> (call: CallExpression) => call.parameter.asTuple()
+  ret match(stage)
+    (:CallExpression(parameter = arguments: TupleExpression)) => arguments
+    () => None
 
 fun _isHole(expression: Expression): Bool
-  ret match(expression.asName())
+  ret match(expression)
     (:NamedExpression(name = *"_")) => true
     () => false

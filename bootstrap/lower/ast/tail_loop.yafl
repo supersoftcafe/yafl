@@ -18,7 +18,6 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
-import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
@@ -92,7 +91,7 @@ fun _lower(errors: Set<Diagnostic>, statement: Statement): (errors: Set<Diagnost
   ret match(statement)
     (declared: FunctionStatement(body = body: Expression)) => function(declared, body)
     (owner: ClassStatement) => members(owner)
-    (binding: LetStatement(defaultValue = value: Expression)) => match(value.asLambda())
+    (binding: LetStatement(defaultValue = value: Expression)) => match(value)
       (closure: LambdaExpression) => bound(binding, closure)
       () => (errors = errors, statement = None)
     () => (errors = errors, statement = None)
@@ -141,13 +140,13 @@ fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Express
 # rewritten, so `this.<its own name>` is that method.
 fun isSelfCall(expression: Expression, name: String): Bool
   fun ofReceiver(member: DotExpression): Bool
-    ret match(member.base.asName())
+    ret match(member.base)
       (receiver: NamedExpression) => member.member == name && receiver.name == "this"
       () => false
 
-  ret match(calledName(expression), expression.asCall() ?> (call: CallExpression) => call.function.asDot())
-    (named: NamedExpression, _) => named.name == name
-    (_, member: DotExpression) => ofReceiver(member)
+  ret match(expression)
+    (:CallExpression(function = named: NamedExpression)) => named.name == name
+    (:CallExpression(function = member: DotExpression)) => ofReceiver(member)
     () => false
 
 # Each tail self-call a RecurExpression, with how many so far. The ordinals follow

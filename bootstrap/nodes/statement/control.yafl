@@ -56,7 +56,7 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
     let index = target.index.compile(resolver, BuiltinSpec(assign.lineRef, "int32"))
 
     fun call(): Expression
-      ret match(target.call.parameter.asTuple())
+      ret match(target.call.parameter)
         (tuple: TupleExpression) => with target.call(function = with target.dot(base = base.expression),
             parameter = with tuple(expressions = map(tuple.expressions, (entry) => with entry(value = index.expression))))
         () => target.call # unreachable: an element target's argument is a tuple
@@ -115,18 +115,16 @@ class [final] _ElementTarget(call: CallExpression, dot: DotExpression, index: Ex
 
 fun _elementTarget(target: Expression): _ElementTarget|None
   fun soleIndex(parameter: Expression): Expression|None
-    ret match(parameter.asTuple())
+    ret match(parameter)
       (tuple: TupleExpression) if exactly(tuple.expressions, 1) => match(head(tuple.expressions))
         (entry: TupleEntryExpression) => entry.name == "" && !entry.spread ? entry.value : None
         () => None
       () => None
 
-  fun element(call: CallExpression): _ElementTarget|None
-    ret match(call.function.asDot(), soleIndex(call.parameter))
-      (dot: DotExpression, index: Expression) => _ElementTarget(call, dot, index)
-      () => None
-
-  ret target.asCall() ?> (call: CallExpression) => element(call)
+  ret match(target)
+    (call: CallExpression(function = dot: DotExpression)) => soleIndex(call.parameter)
+        ?> (index: Expression) => _ElementTarget(call, dot, index)
+    () => None
 
 
 # The class of `subject`'s type when it is an array class (_array_class).
@@ -174,7 +172,7 @@ fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diag
     ret match(assign.target.getType(resolver), assign.value.getType(resolver))
       (field: TypeSpec, value: TypeSpec) if triFalse(assignableInScope(resolver, field, value)) =>
           oneErr(assign.lineRef,
-              $"Incorrect type assigned to the {assign.target.asArrayRead() is ArrayReadExpression ? "element" : "field"}")
+              $"Incorrect type assigned to the {assign.target is ArrayReadExpression ? "element" : "field"}")
       () => noErrs()
 
   fun written(cls: ClassStatement): Set<Diagnostic>
@@ -195,11 +193,11 @@ fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diag
       () => oneErr(assign.lineRef, "the left of ':=' must be a field, as in 'subject.field := value'")
 
   fun target(): Set<Diagnostic>
-    ret match(assign.target.asDot(), assign.target.asArrayRead())
-      (dot: DotExpression, _) => match(dot.writtenField("':='", resolver))
+    ret match(assign.target)
+      (dot: DotExpression) => match(dot.writtenField("':='", resolver))
         (cls: ClassStatement) => written(cls)
         (message: String) => oneErr(assign.lineRef, message)
-      (_, read: ArrayReadExpression) => match(_arrayClassOf(read.object, resolver))
+      (read: ArrayReadExpression) => match(_arrayClassOf(read.object, resolver))
         (cls: ClassStatement) => written(cls)
         () => oneErr(assign.lineRef, "':=' writes an element of an array field of a class instance")
       () => other()
@@ -299,11 +297,11 @@ fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): OperationB
         () => emptyBundle()
       () => emptyBundle()
 
-  ret match(assign.target.asDot(), assign.target.asArrayRead())
-    (dot: DotExpression, _) => match(dot.base.getType(resolver))
+  ret match(assign.target)
+    (dot: DotExpression) => match(dot.base.getType(resolver))
       (cls: ClassSpec) => fieldOf(dot, cls)
       () => emptyBundle()
-    (_, read: ArrayReadExpression) => match(_arrayClassOf(read.object, resolver))
+    (read: ArrayReadExpression) => match(_arrayClassOf(read.object, resolver))
       (declared: ClassStatement) => elementOf(read, declared)
       () => emptyBundle()
     () => emptyBundle()

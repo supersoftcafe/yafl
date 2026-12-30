@@ -643,7 +643,7 @@ fun _parseWith(lineRef: LineRef, state: ParserState): (v: Expression|ParseFailur
     (expression: Expression) => (_withReinterpret(expression, lineRef), parsed.rest)
 
 fun _withReinterpret(expression: Expression, lineRef: LineRef)
-  ret match(expression.asCall())
+  ret match(expression)
     (call: CallExpression) => WithExpression(lineRef, call.function, call.parameter)
     () => WithExpression(lineRef, expression, TupleExpression(lineRef, List()))
 
@@ -732,9 +732,9 @@ fun _parseUnary(state: ParserState): (v: Expression|ParseFailure, rest: ParserSt
 
 fun _unaryBuild(operator: String, operand: Expression, lineRef: LineRef): Expression
   if operator == "-"
-    ret match(operand.asInteger(), operand.asFloat())
-      (integer: IntegerExpression, _) => with integer(value = 0 - integer.value, text = $"-{integer.text}")
-      (_, float: FloatExpression) => with float(value = $"-{float.value}", text = $"-{float.text}")
+    ret match(operand)
+      (integer: IntegerExpression) => with integer(value = 0 - integer.value, text = $"-{integer.text}")
+      (float: FloatExpression) => with float(value = $"-{float.value}", text = $"-{float.text}")
       () => callNamed("`-`", oneEntryTuple(operand, lineRef), lineRef)
   ret callNamed($"`{operator}`", oneEntryTuple(operand, lineRef), lineRef)
 
@@ -1079,7 +1079,7 @@ fun _parenTerm(state: ParserState): (v: Expression|ParseFailure, rest: ParserSta
     (tuple: Expression) => (_collapseParen(tuple), parsed.rest)
 
 fun _collapseParen(expression: Expression)
-  ret match(expression.asTuple())
+  ret match(expression)
     (tuple: TupleExpression) => match(head(tuple.expressions))
       (only: TupleEntryExpression) =>
           isEmpty(dropOne(tuple.expressions)) && only.name == "" && !only.spread ? only.value : expression
@@ -1209,9 +1209,9 @@ fun _isBuiltinTypeName(name: String)
 
 fun _builtinFromTuple(type: TypeSpec, arguments: Expression, lineRef: LineRef,
     state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
-  ret match(arguments.asTuple())
+  ret match(arguments)
     (tuple: TupleExpression) => match(head(tuple.expressions))
-      (first: TupleEntryExpression) => match(first.value.asString())
+      (first: TupleEntryExpression) => match(first.value)
         (name: StringExpression) => (BuiltinOpExpression(lineRef, type, name,
             with tuple(expressions = dropOne(tuple.expressions))), state)
         () => (_failAt("__builtin_op__ first parameter must be a string", first.value.position()), state)
@@ -1228,7 +1228,7 @@ fun _parsePinSet(state: ParserState): (v: Expression|ParseFailure, rest: ParserS
     (tuple: Expression) => (_pinSetFromTuple(tuple, state), arguments.rest)
 
 fun _pinSetFromTuple(arguments: Expression, state: ParserState): Expression|ParseFailure
-  ret match(arguments.asTuple())
+  ret match(arguments)
     (tuple: TupleExpression) => exactly(tuple.expressions, 3)
         && !any(tuple.expressions, (entry) => entry.name != "" || entry.spread) ? _pinSetFromEntries(tuple)
             : _pinSetArity(tuple)
@@ -1618,7 +1618,7 @@ fun isRemnant(statement: Statement): Bool
 # one in it. Among declarations it says that one may be missing.
 fun isGap(statement: Statement): Bool
   ret match(statement)
-    (performed: ActionStatement) => performed.action.isNothing()
+    (performed: ActionStatement) => performed.action is NothingExpression
     (branch: ElseIfStatement) => any(branch.body, isGap)
     (branch: ElseStatement) => any(branch.body, isGap)
     () => false
@@ -1823,7 +1823,7 @@ fun _withLines(declaration: Statement, lines: List<Statement>): Statement
   # The statements of a function's body, its `ret` among them.
   fun inBody(function: FunctionStatement): List<Statement>
     ret match(bodyBlock(function))
-      (block: BlockExpression) => block.value.isNothing() ? block.statements
+      (block: BlockExpression) => block.value is NothingExpression ? block.statements
           : append(block.statements, ReturnStatement(block.lineRef, block.value))
       () => List()
 

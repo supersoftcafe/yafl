@@ -69,8 +69,8 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     # Both operands must be UNSUFFIXED integer literals: a sized literal is a
     # different type and does not fold here.
     fun bigint(given: TupleEntryExpression|None): Int|None
-      ret match(given ?> (entry: TupleEntryExpression) => entry.value.asInteger())
-        (literal: IntegerExpression) if literal.precision == 0 => literal.value
+      ret match(given)
+        (:TupleEntryExpression(value = literal: IntegerExpression(precision = *0))) => literal.value
         () => None
 
     fun foldable(name: String): Bool
@@ -84,7 +84,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     fun folded(): Expression|None
       let name = out.op.value
 
-      ret match(out.type, out.parameters.asTuple())
+      ret match(out.type, out.parameters)
         (builtin: BuiltinSpec, tuple: TupleExpression) if builtin.typeName == "bool"
             && foldable(name)
             && exactly(tuple.expressions, 2) => operands(name, tuple.expressions)
@@ -103,8 +103,9 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     fun message(argument: Expression, got: TypeSpec): String
       let plain = $"str_concat_n joins Strings, not {typeStr(got)}"
 
-      ret match(argument.asCall() ?> (call: CallExpression) => call.origin)
-        (origin: CallOrigin) => originReword(origin, $"`show` returns {typeStr(got)}, not String")
+      ret match(argument)
+        (:CallExpression(origin = origin: CallOrigin)) => originReword(origin,
+            $"`show` returns {typeStr(got)}, not String")
         () => plain
 
     fun operand(errors: Set<Diagnostic>, entry: TupleEntryExpression): Set<Diagnostic>
@@ -114,7 +115,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
         (got) => errors
 
     fun concatErrors(): Set<Diagnostic>
-      ret match(parameters.asTuple())
+      ret match(parameters)
         (operands: TupleExpression) if op.value == "str_concat_n" => fold(dropOne(operands.expressions), noErrs(),
             operand)
         () => noErrs()
@@ -181,7 +182,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     ret dumpExpression(parameters, depth, dumpExpression(op, depth, out))
 
   fun layout(): Doc
-    let entries = match(parameters.asTuple())
+    let entries = match(parameters)
       (tuple: TupleExpression) => tuple.expressions
       () => listOf(madeEntry("", false, parameters))
 
@@ -189,6 +190,6 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
         argumentsDoc(TupleExpression(lineRef, prepend(madeEntry("", false, op), entries))))
 
 fun _arguments(operation: BuiltinOpExpression): List<TupleEntryExpression>
-  ret match(operation.parameters.asTuple())
+  ret match(operation.parameters)
     (tuple: TupleExpression) => tuple.expressions
     () => List()

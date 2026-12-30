@@ -86,7 +86,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
     # or an arm not resolved yet says nothing: the arms alone would name the wrong
     # type.
     fun armHints(resolver: Resolver, subject: Expression, arms: List<MatchArm>): Dict<String, List<Hint>>
-      ret match(subject.asName() ?> (name: NamedExpression) => soleItem(findData(resolver, name.name)))
+      ret match(declarationNamed(subject, resolver))
         (found: Found) => isUntypedLet(found.statement) && all(arms, (arm) => !(arm.pattern.typeSpec is None))
             ? lowerHints(found.uniqueName, map(arms, (arm) => arm.pattern.typeSpec), resolver)
             : noHints()
@@ -240,9 +240,6 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
     # uninitialised. It catches compiler errors and costs next to nothing: never
     # remove it.
     ret _emOp1(arms, AbortOperation(Dict(), "match fell through all arms")) |> (done) => finish(done)
-
-  fun asMatch(): MatchExpression|None
-    ret this
 
   fun layout(): Doc
     ret cat(text("match"), argumentsDoc(subject),
@@ -414,13 +411,13 @@ fun _patternErrors(p: MatchPattern, resolver: Resolver): Set<Diagnostic>
   # Two numeric literal bounds must be of one width, and not empty. Everything
   # else about them is the comparison's own check (MatchRange.bound_errors).
   fun rangeBoundErrs(rg: MatchRange): Set<Diagnostic>
-    ret match(rg.low.asInteger(), rg.high.asInteger(), rg.low.asFloat(), rg.high.asFloat())
-      (lo: IntegerExpression, hi: IntegerExpression, _, _) =>
+    ret match(rg.low, rg.high)
+      (lo: IntegerExpression, hi: IntegerExpression) =>
           lo.precision != hi.precision ? oneErr(rg.lineRef, "range bounds must be the same integer type")
           : lo.value > hi.value ? oneErr(rg.lineRef, emptyRange(String(lo.value), String(hi.value)))
           : noErrs()
       # Precision 0 is the unsuffixed literal — it narrows to context.
-      (_, _, lo: FloatExpression, hi: FloatExpression) =>
+      (lo: FloatExpression, hi: FloatExpression) =>
           lo.precision != 0 && hi.precision != 0 && lo.precision != hi.precision ? oneErr(rg.lineRef,
               "range bounds must be the same float type")
           : floatOf(lo.value) > floatOf(hi.value) ? oneErr(rg.lineRef,
@@ -459,7 +456,7 @@ fun _patternErrors(p: MatchPattern, resolver: Resolver): Set<Diagnostic>
         (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errors
 
   fun fieldErrorsStep(st: (seen: Set<String>, errors: Set<Diagnostic>), f: MatchField, holder: Resolver, hasOrder: Bool)
-    ret match(f.read ?> (read: Expression) => read.asDot())
+    ret match(f.read ?> (read: Expression) => read)
       (read: DotExpression) => (seen = add(st.seen, read.member),
           errors = union(st.errors,
               union(union(read.check(holder, None),

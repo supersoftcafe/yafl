@@ -195,7 +195,7 @@ fun _printFun(f: FunctionStatement): Doc
 # `ret e` (USER RULING #91). How the source wrote it makes no difference.
 fun _funBodyDoc(signature: Doc, r: TypeSpec|None, bk: BlockExpression): Doc
   let block = cat(signature, _blockDoc(_withRet(bk)))
-  let lineable = all(bk.statements, (statement) => statement is BindingStatement) && !bk.value.isNothing()
+  let lineable = all(bk.statements, (statement) => statement is BindingStatement) && bk.value !is NothingExpression
   let body: Expression = isEmpty(bk.statements) ? bk.value : bk
   ret lineable && !_declaresType(r) ? choice(cat(signature, arrowDoc(body)), block, 2) : block
 
@@ -229,7 +229,7 @@ fun letsThenDoc(lets: List<Statement>, value: Expression): Doc
 
 # The block's statements and, unless it ends in nothing, its value as `ret`.
 fun _withRet(bk: BlockExpression): List<Statement>
-  ret bk.value.isNothing() ? bk.statements : append(bk.statements, ReturnStatement(bk.value.start(), bk.value))
+  ret bk.value is NothingExpression ? bk.statements : append(bk.statements, ReturnStatement(bk.value.start(), bk.value))
 
 fun _printLet(l: LetStatement): Doc
   ret _whereDoc(cat(text("let "), _targetDoc(with l(defaultValue = None, traitParameters = List())),
@@ -323,8 +323,8 @@ fun _attrsDoc(as2: List<Attribute>): Doc
 
 fun _attrDoc(a: Attribute): Doc
   ret match(a.value)
-    (value: Expression) => value.asTuple() is TupleExpression ? cat(text(a.name), argumentsDoc(value))
-        : cat(text($"{a.name} = "), expressionDoc(value))
+    (arguments: TupleExpression) => cat(text(a.name), argumentsDoc(arguments))
+    (value: Expression) => cat(text($"{a.name} = "), expressionDoc(value))
     () => text(a.name)
 
 fun _gensDoc(gs: List<GenericParameter>): Doc
@@ -448,7 +448,7 @@ fun _stageDocs(stages: List<Stage>): List<Doc>
 # at the same depth: `x |> (y) => f(y) |> g` is one pipeline as written,
 # though the parser nests the second stage inside the lambda.
 fun _lastStageDocs(s: Stage): List<Doc>
-  ret match(s.stFn.asLambda())
+  ret match(s.stFn)
     (lm: LambdaExpression) => match(shapeOf(lm.expression))
       (c: ShChain) => prepend(_stageDoc(s,
           cat(parametersDoc(lm.parameters, lm.returnType), text(" => "), operandDoc(c.chHead, precedenceBind, true))),
@@ -647,7 +647,7 @@ fun _valueDoc(l: MatchValue): Doc
 
 # A call's or tuple's entries: `name = v`, `*spread`, or a plain value.
 fun argumentsDoc(x: Expression): Doc
-  ret match(x.asTuple())
+  ret match(x)
     (t2: TupleExpression) => listDoc("(", map(t2.expressions, _entryDoc), ")")
     () => cat(text("("), expressionDoc(x), text(")"))
 
