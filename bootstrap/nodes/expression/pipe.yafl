@@ -25,8 +25,8 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
   fun position(): LineRef
     ret lineRef
 
-  # Where its lowering starts: at the piped value when the stage binds it (a
-  # lambda, or a call with one `_` placeholder), else at the stage it calls.
+  # Returns the place its lowering starts: the piped value when the stage binds
+  # it (a lambda, or a call with one `_` placeholder), else the stage it calls.
   fun start(): LineRef
     let bindsSubject = stage is LambdaExpression || placeholderCount(stage) == 1
     ret (bindsSubject ? subject : stage).start()
@@ -70,7 +70,7 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
     let binding = LetStatement(place, temporary, None, List(), List(), List(), subject, None, false, "",
         inventedAt(place))
 
-    # The stage's `_` placeholder replaced by the intermediate.
+    # Replaces the stage's `_` placeholder by the intermediate.
     fun filled(): Expression
       fun entry(argument: TupleEntryExpression): TupleEntryExpression
         ret _isHole(argument.value) ? with argument(value = NamedExpression(place, temporary, List())) : argument
@@ -80,9 +80,9 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
             with call(parameter = with tuple(expressions = map(tuple.expressions, entry)))
         () => stage
 
-    # Beta-reduction, capture-avoiding as parser.py's: the outer block binds the
-    # subject to the intermediate, and an inner block binds the lambda's
-    # parameters from that name: one target binds it directly, several
+    # Beta-reduces without capturing a name, as parser.py does: the outer block
+    # binds the subject to the intermediate, and an inner block binds the
+    # lambda's parameters from that name: one target binds it directly, several
     # destructure it.
     fun betaReduced(stageLambda: LambdaExpression): Expression
       let reference = NamedExpression(stageLambda.lineRef, temporary, List())
@@ -124,7 +124,7 @@ fun placeholderCount(stage: Expression): Int
     (tuple: TupleExpression) => fold(tuple.expressions, 0, (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
     () => 0
 
-# A call stage's arguments.
+# Returns a call stage's arguments.
 fun _stageArguments(stage: Expression): TupleExpression|None
   ret match(stage)
     (:CallExpression(parameter = arguments: TupleExpression)) => arguments

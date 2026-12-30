@@ -8,36 +8,36 @@ import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Generics
 
-# What it takes to lower an expression: to rewrite it in simpler terms, so that code is easier to generate.
+# Lowers an expression: rewrites it in simpler terms, so that code is easier to generate.
 interface Lowered
-  # The calls that `x |> f` or `$"{x}"` stands for, or None if it is neither. Only the formatter sees those two as they
-  # were written.
+  # Returns the calls that `x |> f` or `$"{x}"` stands for, or None if it is neither. Only the formatter sees those two
+  # as they were written.
   fun lowered(): Expression|None
     ret None
 
-  # Whether it is as simple as a name or a number. A lambda is inlined only if its arguments are. With a call for an
-  # argument, inlining would go on into the library's recursive functions and never stop.
+  # Returns true if it is as simple as a name or a number. A lambda is inlined only if its arguments are. With a call
+  # for an argument, inlining would go on into the library's recursive functions and never stop.
   fun isCheap(): Bool
     ret false
 
-  # The patterns of a `match`, those inside other patterns included. Each can introduce a name, such as the `n` in
-  # `(n: Int) => n + 1`.
+  # Returns the patterns of a `match`, those inside other patterns included. Each can introduce a name, such as the `n`
+  # in `(n: Int) => n + 1`.
   fun binders(): List<MatchPattern>
     ret List()
 
-  # A copy with its local names changed to those that `renames` gives for them, the ones a `match` introduces included,
-  # or None if there are none to change. A function's names are changed when it is inlined, so that they cannot clash
-  # with those already there.
+  # Returns a copy with its local names changed to those that `renames` gives for them, the ones a `match` introduces
+  # included, or None if there are none to change. A function's names are changed when it is inlined, so that they
+  # cannot clash with those already there.
   fun renamedLocal(_renames: Dict<String, String>): Expression|None
     ret None
 
-  # The statements and the value of a block, or None if it is not one. This is how a block whose value is another block
-  # is made into one.
+  # Returns the statements and the value of a block, or None if it is not one. This is how a block whose value is
+  # another block is made into one.
   fun opened(): Opened|None
     ret None
 
-  # A copy in which every call of `name` that comes last is a jump back to the start of that function, which is how a
-  # [tail] function becomes a loop. The jumps are numbered from `count`, and the next number comes back with the copy.
+  # Turns every call of `name` that comes last into a jump back to the start of that function, which is how a [tail]
+  # function becomes a loop. The jumps are numbered from `count`, and the next number comes back with the copy. Returns
   # None if nothing changes.
   fun withJumps(_name: String, _count: Int): (expression: Expression, count: Int)|None
     ret None
@@ -47,11 +47,12 @@ interface Lowered
   fun withBranchDrops(_variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
     ret (state = state, replacement = None)
 
-  # The generic it names and the types given, as in `first<Int>`, or None if it names nothing. The compiler makes a copy
-  # of the generic for each set of types.
+  # Returns the generic it names and the types given, as in `first<Int>`, or None if it names nothing. The compiler
+  # makes a copy of the generic for each set of types.
   fun instantiation(): Instantiation|None
     ret None
 
-  # A copy that names the function or type made for those types, instead of the generic.
+  # Returns a copy that names the function or type made for those types, instead of the generic, or None if it names
+  # nothing.
   fun specialised(): Expression|None
     ret None

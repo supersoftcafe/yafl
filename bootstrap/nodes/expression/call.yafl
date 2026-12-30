@@ -38,9 +38,9 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
   fun position(): LineRef
     ret lineRef
 
-  # At its callee, or at its own position when that comes first: an operator is
-  # written between its operands, and `a op b` sits where it starts, a leading
-  # bracket included.
+  # Starts at its callee, or at its own position when that comes first: an
+  # operator is written between its operands, and `a op b` sits where it starts,
+  # a leading bracket included.
   fun start(): LineRef
     let callee = function.start()
     ret lineRef.line < callee.line || lineRef.line == callee.line && lineRef.offset < callee.offset ? lineRef : callee
@@ -238,7 +238,7 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
         (call: (function: Expression, argument: Expression)) => 1 + depth(call.argument)
         () => 0
 
-    # From the innermost argument out.
+    # Builds it from the innermost argument out.
     fun chained(expression: Expression): Chain
       ret match(_singleArgumentCall(expression))
         (call: (function: Expression, argument: Expression)) => withStage(chained(call.argument), "|>", call.function)
@@ -366,9 +366,9 @@ fun _positionalArguments(parameter: Expression): List<Expression>
         map(tuple.expressions, (entry) => entry.value)
     () => List()
 
-# `f(argument)`, when f is a plain function (not an operator) and the argument is
-# one positional value that is not itself a tuple — a piped tuple spreads into
-# the arguments, so `(a, b) |> h` is not `h((a, b))`.
+# Returns the two parts of `f(argument)`, when f is a plain function (not an
+# operator) and the argument is one positional value that is not itself a tuple —
+# a piped tuple spreads into the arguments, so `(a, b) |> h` is not `h((a, b))`.
 fun _singleArgumentCall(expression: Expression): (function: Expression, argument: Expression)|None
   fun plain(function: Expression): Bool
     ret match(function)
@@ -401,7 +401,7 @@ fun _operatorOf(name: String): String
 fun _isUnaryOperator(operator: String): Bool
   ret operator == "-" || operator == "!" || operator == "~"
 
-# How tightly a binary operator binds, or -1 when it is not one.
+# Returns how tightly a binary operator binds, or -1 when it is not one.
 fun _binaryPrecedence(operator: String): Int
   ret match(operator)
     (*"*" | "/" | "%") => precedenceMultiply
