@@ -48,13 +48,13 @@ fun eraseFieldNames(files: List<SourceFile>): List<SourceFile>
 
   # 1 and 2: names become positions, while the names can still be read.
   fun byPosition(state: Bool, resolver: Resolver, expression: Expression): (state: Bool, replacement: Expression|None)
-    let rewritten: Expression|None = match(expression, expression.convertedFrom())
-      (dot: DotExpression(index = :None), _) => match(dot.base.getType(resolver))
+    let rewritten: Expression|None = match(expression)
+      (dot: DotExpression(index = :None)) => match(dot.base.getType(resolver))
         (tuple: TupleSpec) => with dot(index = positionOf(dot, tuple.entries))
         () => None
-      (_, inner: Expression) => match(inner.getType(resolver), expression.getType(resolver))
-        (source: TypeSpec, target: TypeSpec) => _boundByPosition(inner, source, target, resolver, "")
-            ?> (rebuilt: Expression) => ConvertExpression(expression.position(), rebuilt, target)
+      (conversion: ConvertExpression) => match(conversion.inner.getType(resolver))
+        (source: TypeSpec) => _boundByPosition(conversion.inner, source, conversion.target, resolver, "")
+            ?> (rebuilt: Expression) => with conversion(inner = rebuilt)
         () => None
       () => None
     ret (state = state, replacement = rewritten)
