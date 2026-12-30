@@ -11,37 +11,49 @@ import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
-# What the compiler asks of an expression.
+# A piece of code that has a value, such as `1`, `a + b`, a call or a `match`. Each kind is a class in a file of its own
+# in bootstrap/nodes/expression/.
 interface Expression: Printed|Checked|Lowered
-  # `a + b` is written at its `+` and starts at its `a`.
+  # Where an error message points. For `a + b` that is the `+`.
   fun position(): LineRef
 
+  # Where its text begins. For `a + b` that is the `a`.
   fun start(): LineRef
     ret position()
 
-  # Whether `other` is the same, and written in the same place.
+  # Whether `other` is the same code in the same place. The compiler uses this to see when compiling has changed
+  # nothing.
   fun equals(other: Expression): Bool
 
-  # The tree walk: what is inside it, and the scope it gives them.
+  # The expressions, statements and types directly inside it. With these a pass can go through all the code without
+  # knowing every kind of expression.
   fun children(): List<Child>
     ret List()
 
+  # A copy with `replacements` as its children, in the order that `children` lists them.
   fun withChildren(replacements: List<Child>): Expression
     ret this
 
+  # Finds the names that code inside it can use. A block adds its `let`s to the names around it, and a lambda its
+  # parameters.
   fun innerScope(resolver: Resolver): Resolver
     ret resolver
 
-  # The stages. `expected` is the type its receiver wants, None when that says nothing.
+  # Its type, or None if that is not known yet.
   fun getType(resolver: Resolver): TypeSpec|None
+  # Works out its names and types, as far as it can. The compiler repeats this until nothing changes. `expected` is the
+  # type wanted where it is used, if known: in `let names: List<String> = List()`, it says what the list holds.
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+  # The errors in it. Asked once, when compiling has finished.
   fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+  # The instructions that work out its value.
   fun generate(resolver: Resolver): OperationBundle
 
-  # Generated for a slot of type `expected`, which only a join of several values needs.
+  # The same, for a value that goes into a variable of type `expected`. A ternary has to know that type, because both
+  # its sides go into the one variable.
   fun generateTo(resolver: Resolver, expected: TypeSpec|None): OperationBundle
     ret generate(resolver)
 
-  # Generated with its new object born pinned.
+  # The same, for creating an object that starts out pinned, so that the garbage collector cannot move it.
   fun generatePinned(_resolver: Resolver): OperationBundle
-    ret emptyBundle() # unreachable: Python asserts a construction
+    ret emptyBundle() # unreachable: only asked of an expression that creates an object

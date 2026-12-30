@@ -7,16 +7,19 @@ import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
-# How an expression is checked.
+# What it takes to check an expression for errors.
 interface Checked
-  # What evaluating it runs at once: it without a lambda's body and, if `conditional`, without what only some paths run.
+  # A copy with only the code that runs when it does. The body of a lambda is taken out, as that waits for a call. With
+  # `conditional`, so are parts that may be skipped, such as the two sides of a ternary. None if nothing is taken out.
   fun withoutParts(_conditional: Bool): Expression|None
     ret None
 
-  # Whether it is a literal, or a tuple of them, as a [const] must be.
+  # Whether it is a literal, such as `1` or `"a"`, or a tuple of literals. A [const] has to be one, and so does a
+  # default value, unless it names a [const].
   fun isLiteral(): Bool
     ret false
 
-  # What it consumes of the linear values `owed`; None when that is what its children consume.
+  # How many times it uses each of the linear values in `owed`, or None if that is just what its children use. A linear
+  # value, such as an open file, has to be used exactly once.
   fun countedUses(_owed: Dict<String, Owed>, _scope: Resolver, _resolver: Resolver, _errors: Set<Diagnostic>): Uses|None
     ret None

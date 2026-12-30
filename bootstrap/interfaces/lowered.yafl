@@ -8,39 +8,50 @@ import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Generics
 
-# How an expression is lowered.
+# What it takes to lower an expression: to rewrite it in simpler terms, so that code is easier to generate.
 interface Lowered
-  # What it stands for, when only the parser makes it.
+  # The calls that `x |> f` or `$"{x}"` stands for, or None if it is neither. Only the formatter sees those two as they
+  # were written.
   fun lowered(): Expression|None
     ret None
 
-  # Inlining: whether it can be an argument copied to each use, as a name, a dotted name or a literal can.
+  # Whether it is as simple as a name or a number. A lambda is inlined only if its arguments are. With a call for an
+  # argument, inlining would go on into the library's recursive functions and never stop.
   fun isCheap(): Bool
     ret false
 
-  # The patterns in it that bind a name, at every depth.
+  # The patterns of a `match`, those inside other patterns included. Each can introduce a name, such as the `n` in
+  # `(n: Int) => n + 1`.
   fun binders(): List<MatchPattern>
     ret List()
 
-  # It with its own names renamed, those it uses and those it binds.
+  # A copy with its local names changed to those that `renames` gives for them, the ones a `match` introduces included,
+  # or None if there are none to change. A function's names are changed when it is inlined, so that they cannot clash
+  # with those already there.
   fun renamedLocal(_renames: Dict<String, String>): Expression|None
     ret None
 
-  # A block's statements and its value.
+  # The statements and the value of a block, or None if it is not one. This is how a block whose value is another block
+  # is made into one.
   fun opened(): Opened|None
     ret None
 
-  # Tail calls: it with each tail call of `name` a jump, numbered from `count`, and the next number.
+  # A copy in which every call of `name` that comes last is a jump back to the start of that function, which is how a
+  # [tail] function becomes a loop. The jumps are numbered from `count`, and the next number comes back with the copy.
+  # None if nothing changes.
   fun withJumps(_name: String, _count: Int): (expression: Expression, count: Int)|None
     ret None
 
-  # Drops: it with a drop of `variable` in each alternative that does not consume it.
+  # Adds a drop of the linear value `variable` to the paths that do not use it. In `ready ? send(file) : 0`, that is the
+  # `0` side.
   fun withBranchDrops(_variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
     ret (state = state, replacement = None)
 
-  # Generics: the generic and type arguments it names, and it naming that instantiation instead.
+  # The generic it names and the types given, as in `first<Int>`, or None if it names nothing. The compiler makes a copy
+  # of the generic for each set of types.
   fun instantiation(): Instantiation|None
     ret None
 
+  # A copy that names the function or type made for those types, instead of the generic.
   fun specialised(): Expression|None
     ret None

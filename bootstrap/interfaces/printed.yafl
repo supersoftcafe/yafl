@@ -6,38 +6,45 @@ import System::Containers
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 
-# How an expression is shown.
+# What it takes to show an expression: in the AST dump, the formatter and the editor.
 interface Printed
-  # In the AST dump: its line is what kind it is, and the rest.
+  # The AST dump lists the code, one expression to a line, for comparing with the Python compiler's. A line has the
+  # kind, such as `Name`, then the position, then a label with the rest, such as the name itself.
   fun kind(): String
 
   fun label(): String
     ret ""
 
-  # The dump of its children, when it is not each of them in turn.
+  # Adds the lines for what is inside it to `out`, or gives None to have its children dumped one after another.
   fun dumpChildren(_depth: Int, _out: String): String|None
     ret None
 
-  # In the formatter: how it is laid out, and how tightly it binds.
+  # How the formatter sets it out.
   fun layout(): Doc
 
+  # How tightly it binds. This is how the formatter knows to keep the brackets in `(with box(width = 1)).area()`.
   fun precedence(): Int
     ret precedencePostfix
 
-  # The sugar it prints as, and the pipeline it is the end of.
+  # The operator it was written with, if any. The parser turns `a + b` into a call and `x is Int` into a `match`, and
+  # the formatter needs this to print them as they were.
   fun shape(): Shape|None
     ret None
 
+  # The pipeline it is the end of, if any: `x |> f |> g`, or `h(g(f(x)))`, which the formatter turns into one.
   fun chain(): Chain|None
     ret None
 
-  # The truth value it is written as.
+  # Its value if it is `true` or `false`, else None. The parser turns `a && b` into `a ? b : false`, and this is how the
+  # formatter recognises that.
   fun truth(): Bool|None
     ret None
 
-  # In an editor: finding a name's uses, and renaming its declaration.
+  # The name it uses, if any: `width` in both `width` and `box.width`. The editor finds what a name refers to with this.
   fun usedName(): String|None
     ret None
 
+  # A copy with its names changed to those that `names` gives for them, or None if there are none to change. An edit
+  # that moves a declaration changes its unique name, and the language server puts the old one back with this.
   fun renamed(_names: Dict<String, String>): Expression|None
     ret None
