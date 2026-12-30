@@ -1,0 +1,116 @@
+# check-contract corpus: MATCHING A VALUE HELD AS AN INTERFACE. It can be any
+# class that implements the interface, so a pattern may name one of those, or
+# another interface; and any class may implement it, so the arms cover it only
+# with the interface itself or an else arm. Each function below breaks exactly
+# one rule, but for `covered`.
+typealias Int : __builtin_type__<bigint>
+typealias Bool : __builtin_type__<bool>
+typealias None : ()
+
+interface Shape
+  fun corners(): Int
+
+interface Named
+  fun code(): Int
+
+class Square(side: Int): Shape|Named
+  fun corners(): Int
+    ret 4
+
+  fun code(): Int
+    ret 1
+
+class Circle(radius: Int): Shape
+  fun corners(): Int
+    ret 0
+
+class Colour(red: Int): Named
+  fun code(): Int
+    ret 2
+
+class [foreign, final] Outside: Shape
+  fun [foreign("outside_corners")] corners(): Int
+
+interface Container<TItem>
+  fun size(): Int
+
+class Box<TItem>(item: TItem): Container<TItem>
+  fun size(): Int
+    ret 1
+
+class Pair<TItem>(left: TItem, right: TItem): Container<TItem>
+  fun size(): Int
+    ret 2
+
+# Another interface, then the rest: nothing to report.
+fun covered(shape: Shape): Int
+  ret match(shape)
+    (named: Named) => 1
+    () => 2
+
+# Colour does not implement Shape.
+fun anotherClass(shape: Shape): Int
+  ret match(shape)
+    (colour: Colour) => 1
+    () => 2
+
+# An Int is no class.
+fun notAClass(shape: Shape|None): Int
+  ret match(shape)
+    (number: Int) => 1
+    () => 2
+
+# Another class could implement Shape.
+fun missingInterface(shape: Shape): Int
+  ret match(shape)
+    (square: Square) => 1
+    (circle: Circle) => 2
+
+fun missingInAUnion(shape: Shape|None): Int
+  ret match(shape)
+    (square: Square) => 1
+    (:None) => 2
+
+# The second Square arm can never run.
+fun repeatedClass(shape: Shape): Int
+  ret match(shape)
+    (square: Square) => 1
+    (again: Square) => 2
+    () => 3
+
+# Every Square is Named.
+fun classAfterItsInterface(shape: Shape): Int
+  ret match(shape)
+    (named: Named) => 1
+    (square: Square) => 2
+    () => 3
+
+# Nothing is left after the interface itself.
+fun afterTheInterface(shape: Shape): Int
+  ret match(shape)
+    (square: Square) => 1
+    (any: Shape) => 2
+    (circle: Circle) => 3
+
+# A foreign class has no vtable of ours to tell it by.
+fun foreignClass(shape: Shape): Bool
+  ret shape is Outside
+
+fun foreignBesideItsInterface(shape: Outside|Shape|(left: Int, right: Int)): Bool
+  ret shape is Outside
+
+# A class behind a generic interface needs type arguments of its own.
+fun withoutArguments(container: Container<Int>): Int
+  ret match(container)
+    (box: Box) => 1
+    (pair: Pair) => 2
+    () => 3
+
+# A tuple is of one type, whatever its fields hold.
+fun notAUnion(pair: (left: Int|None, right: Int)): Int
+  ret match(pair)
+    (numbers: (left: Int, right: Int)) => 1
+    () => 2
+
+fun main(): Int
+  ret 0

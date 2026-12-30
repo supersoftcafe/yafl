@@ -1,0 +1,290 @@
+# Testing the type of a value held as an interface.
+#
+# The value can be any class that implements the interface, and that class may
+# implement others too. So a pattern, or `is`, can name one of those classes or
+# another interface, both for an interface alone and for one in a union.
+#
+# One namespace per test: each program as written, its `main` renamed
+# `program`, checked by the [test] beside it.
+
+namespace CompilerTests::InterfaceTypeTests::AnotherInterface
+
+import System
+import System::Test
+
+interface Expression
+  fun text(): String
+
+interface Literal
+  fun literalAt(line: Int): Expression
+
+class Number(value: Int, line: Int): Expression|Literal
+  fun text(): String
+    ret $"{value}@{line}"
+
+  fun literalAt(line: Int): Expression
+    ret Number(value, line)
+
+class Name(name: String): Expression
+  fun text(): String
+    ret name
+
+fun copied(expression: Expression): String
+  ret match(expression)
+    (literal: Literal) => literal.literalAt(7).text()
+    () => expression.text()
+
+fun program(): Int
+  let number: Expression = Number(5, 1)
+  let name: Expression = Name("x")
+  let ok = number is Literal && name !is Literal && copied(number) == "5@7" && copied(name) == "x"
+  ret ok ? 0 : 1
+
+fun [test("a value held as one interface is tested for another")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::ItsClass
+
+import System
+import System::Test
+
+interface Shape
+  fun equals(other: Shape): Bool
+
+class Square(side: Int): Shape
+  fun equals(other: Shape): Bool
+    ret match(other)
+      (square: Square) => side == square.side
+      () => false
+
+class Circle(radius: Int): Shape
+  fun equals(other: Shape): Bool
+    ret match(other)
+      (circle: Circle) => radius == circle.radius
+      () => false
+
+fun program(): Int
+  let square: Shape = Square(2)
+  let ok = square.equals(Square(2)) && !square.equals(Square(3)) && !square.equals(Circle(2))
+      && Circle(2).equals(Circle(2))
+  ret ok ? 0 : 1
+
+fun [test("a value held as an interface is tested for a class that implements it")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::SeveralClasses
+
+import System
+import System::Test
+
+interface Shape
+  fun corners(): Int
+
+class Square(side: Int): Shape
+  fun corners(): Int
+    ret 4
+
+class Triangle(base: Int, height: Int): Shape
+  fun corners(): Int
+    ret 3
+
+class Circle(radius: Int): Shape
+  fun corners(): Int
+    ret 0
+
+fun area(shape: Square|Triangle): Int
+  ret match(shape)
+    (square: Square) => square.side * square.side
+    (triangle: Triangle) => triangle.base * triangle.height / 2
+
+fun flatArea(shape: Shape): Int
+  ret match(shape)
+    (known: Square|Triangle) => area(known)
+    () => 0 - shape.corners()
+
+fun program(): Int
+  ret flatArea(Square(3)) == 9 && flatArea(Triangle(4, 5)) == 10 && flatArea(Circle(1)) == 0 ? 0 : 1
+
+fun [test("a value held as an interface is tested for a union of its classes")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::InAUnion
+
+import System
+import System::Test
+
+interface Shape
+  fun corners(): Int
+
+class Square(side: Int): Shape
+  fun corners(): Int
+    ret 4
+
+class Circle(radius: Int): Shape
+  fun corners(): Int
+    ret 0
+
+fun orNone(shape: Shape|None): Int
+  ret match(shape)
+    (square: Square) => square.side
+    (other: Shape) => 100 + other.corners()
+    (:None) => 200
+
+fun orSize(shape: Shape|(width: Int, height: Int)): Int
+  ret match(shape)
+    (square: Square) => square.side
+    (other: Shape) => 100 + other.corners()
+    (size: (width: Int, height: Int)) => size.width * size.height
+
+fun program(): Int
+  let square: Shape = Square(2)
+  let circle: Shape = Circle(2)
+  let ok = orNone(square) == 2 && orNone(circle) == 100 && orNone(None) == 200
+      && orSize(square) == 2 && orSize(circle) == 100 && orSize((width = 3, height = 5)) == 15
+  ret ok ? 0 : 1
+
+fun [test("an interface in a union is tested for a class that implements it")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::BesideItsClass
+
+import System
+import System::Test
+
+interface Shape
+  fun corners(): Int
+
+class Square(side: Int): Shape
+  fun corners(): Int
+    ret 4
+
+class Circle(radius: Int): Shape
+  fun corners(): Int
+    ret 0
+
+fun side(value: Shape|Square|(width: Int, height: Int)): Int
+  ret match(value)
+    (square: Square) => square.side
+    () => 0
+
+fun isShape(value: Square|Circle|(width: Int, height: Int)): Bool
+  ret value is Shape
+
+fun program(): Int
+  let held: Shape = Square(2)
+  let square = Square(3)
+  let circle: Shape = Circle(4)
+  let ok = side(held) == 2 && side(square) == 3 && side(circle) == 0 && side((width = 1, height = 1)) == 0
+      && isShape(square) && isShape(Circle(4)) && !isShape((width = 1, height = 1))
+  ret ok ? 0 : 1
+
+fun [test("a union holding an interface and its class finds the class held as either")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::InAField
+
+import System
+import System::Test
+
+interface Shape
+  fun corners(): Int
+
+class Square(side: Int): Shape
+  fun corners(): Int
+    ret 4
+
+class Circle(radius: Int): Shape
+  fun corners(): Int
+    ret 0
+
+class Pair(first: Shape, second: Shape)
+
+fun sides(pair: Pair): Int
+  ret match(pair)
+    ((left: Square, right: Square)) => left.side + right.side
+    ((second = right: Square)) => right.side
+    () => 0
+
+fun program(): Int
+  let ok = sides(Pair(Square(2), Square(3))) == 5 && sides(Pair(Circle(2), Square(3))) == 3
+      && sides(Pair(Square(2), Circle(3))) == 0
+  ret ok ? 0 : 1
+
+fun [test("a field held as an interface is tested for a class that implements it")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::GenericClass
+
+import System
+import System::Test
+
+interface Sized
+  fun size(): Int
+
+class Box<TItem>(item: TItem, count: Int): Sized
+  fun size(): Int
+    ret count
+
+fun number(sized: Sized): Int
+  ret match(sized)
+    (:Box<String>) => 1
+    (box: Box<Int>) => box.item
+    () => 2
+
+fun program(): Int
+  let ok = number(Box<Int>(5, 1)) == 5 && number(Box<String>("a", 1)) == 1 && number(Box<Bool>(true, 1)) == 2
+  ret ok ? 0 : 1
+
+fun [test("a value held as an interface is tested for one instance of a generic class")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InterfaceTypeTests::GenericInterface
+
+import System
+import System::Test
+
+interface Container<TItem>
+  fun size(): Int
+
+class Box<TItem>(item: TItem): Container<TItem>
+  fun size(): Int
+    ret 1
+
+class Range(first: Int, last: Int): Container<Int>
+  fun size(): Int
+    ret last - first
+
+fun first(container: Container<Int>|(left: Int, right: Int)): Int
+  ret match(container)
+    (range: Range) => range.first
+    (box: Box<Int>) => box.item
+    (pair: (left: Int, right: Int)) => pair.left
+    () => 0
+
+fun itemOr<TItem>(container: Container<TItem>, otherwise: TItem): TItem
+  ret match(container)
+    (box: Box<TItem>) => box.item
+    () => otherwise
+
+fun sizeOfOther(container: Container<Int>): Int
+  ret match(container)
+    (:Box<Int>) => 0
+    (other: Container) => other.size()
+
+fun program(): Int
+  let range: Container<Int> = Range(3, 9)
+  let box: Container<Int> = Box<Int>(5)
+  let ok = first(range) == 3 && first(box) == 5 && first((left = 7, right = 1)) == 7
+      && itemOr<Int>(box, 1) == 5 && itemOr<Int>(range, 1) == 1 && itemOr<String>(Box<String>("a"), "b") == "a"
+      && sizeOfOther(box) == 0 && sizeOfOther(range) == 6
+  ret ok ? 0 : 1
+
+fun [test("a value held as a generic interface is tested for its classes")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")

@@ -58,7 +58,7 @@ _SCALAR_C = {"bool": "int8", "int8": "int8", "int16": "int16", "int32": "int32",
              "int64": "int64", "float32": "float32", "float64": "float64"}
 
 
-def _is_interface(member: t.TypeSpec, resolver: g.Resolver) -> bool:
+def is_interface(member: t.TypeSpec, resolver: g.Resolver) -> bool:
     """Does this ClassSpec name an interface — a type whose values are any
     implementor, so a test against it is not a test against one class?"""
     if not isinstance(member, t.ClassSpec):
@@ -66,6 +66,23 @@ def _is_interface(member: t.TypeSpec, resolver: g.Resolver) -> bool:
     found = resolver.find_type(member.name)
     return (len(found) == 1 and isinstance(found[0].statement, s.ClassStatement)
             and found[0].statement.is_interface)
+
+
+def told_apart(value_type: t.TypeSpec, resolver: g.Resolver) -> t.TypeSpec:
+    """The type a match tells a value of `value_type` apart at. An interface is
+    a union of that one member: the value can be any class that implements it."""
+    return t.CombinationSpec(value_type.line_ref, (value_type,)) if is_interface(value_type, resolver) else value_type
+
+
+def narrows(pattern: t.TypeSpec, member: t.TypeSpec, resolver: g.Resolver) -> bool:
+    """Whether `pattern` accepts some values of `member`, an interface, and not
+    all: a class that implements it, or another interface, which a value's class
+    can implement as well."""
+    if not isinstance(pattern, t.ClassSpec) or not is_interface(member, resolver):
+        return False
+    if is_interface(pattern, resolver):
+        return pattern.trivially_assignable_from(resolver, member) is not True
+    return member.trivially_assignable_from(resolver, pattern) is not False
 
 
 def _pointer_word_kind(member: t.TypeSpec, resolver: g.Resolver) -> tuple | None:
@@ -233,8 +250,8 @@ def subject_at_arm(subj_type: t.TypeSpec, pattern: t.TypeSpec | None,
 
 class Selection(NamedTuple):
     """A subject member an arm's pattern matches: its index, the member, and
-    whether the pattern is below the member's level (then the variant is
-    tested as well as the member's tag)."""
+    whether the pattern is below the member's level, or narrows it (then the
+    variant, or the class, is tested as well as the member's tag)."""
     index: int
     holder: t.TypeSpec
     needs_variant_test: bool
@@ -395,7 +412,7 @@ class TaggedRepr(UnionRepr):
         # only some of an enum member's variants — the variant; the value is
         # the member's own, reassembled from the slots.
         return [Entry(self._selection_stages(sel, pattern, sv, resolver), self._held_value(sel, sv, resolver))
-                for sel in self._selections(pattern)]
+                for sel in self._selections(pattern, resolver)]
 
     def bound_type(self, value_type, pattern, resolver):
         if isinstance(self.union_type, t.EnumSpec):
@@ -423,19 +440,23 @@ class TaggedRepr(UnionRepr):
         narrow = classify(pattern, resolver)
         out = []
         for member in pattern.repr_members():
-            for sel in self._selections(member):
+            for sel in self._selections(member, resolver):
                 boxed = narrow.box_value(self._held_value(sel, sv, resolver), member, resolver)
                 assert not boxed.operations and not boxed.stack_vars, \
                     "narrowing into a union pattern must be a pure value"
                 out.append(Entry(self._selection_stages(sel, member, sv, resolver), boxed.result_var))
         return out
 
-    def _selections(self, pattern) -> list[Selection]:
+    def _selections(self, pattern, resolver) -> list[Selection]:
         """The members of this tagged combination that `pattern` matches.
         Usually one: the member that holds a value of `pattern`, which needs a
         variant test as well when `pattern` is below its level. A parent-level
         pattern over sibling members (`Thing` over `Car|Boat`) matches each
-        member it holds."""
+        member it holds. A class, or an interface, matches each member it
+        accepts and each interface it narrows."""
+        if isinstance(pattern, t.ClassSpec):
+            return [Selection(i, m, narrows(pattern, m, resolver)) for i, m in enumerate(self.union_type.repr_members())
+                    if narrows(pattern, m, resolver) or pattern.trivially_assignable_from(resolver, m) is True]
         held = self.union_type.member_holding(pattern)
         if held is not None:
             below = isinstance(held.member, t.EnumSpec) and held.member.strictly_holds(pattern)
@@ -449,13 +470,16 @@ class TaggedRepr(UnionRepr):
         """OR-alternatives testing that the enum `member` held in this union's
         slots is one of `pattern`'s variants: a complex enum by its variant's
         vtable, a flat one by its own slots — each a primitive, so the
-        member's i-th slot is its i-th primitive here."""
-        member_repr = classify(member, resolver)
+        member's i-th slot is its i-th primitive here. An interface `member` is
+        tested as a union of its own (told_apart)."""
         slots = self.variant_map[vi]
 
         def read_slot(i):
             si, orig = slots[i]
             return slot_read(sv, self.container.fields, si, orig)
+        member_repr = classify(told_apart(member, resolver), resolver)
+        if isinstance(member_repr, PointerRepr):
+            return [member_repr._guard(pattern, read_slot(0), resolver)]
         if isinstance(member_repr, ComplexEnumRepr):
             return member_repr.leaf_guards(read_slot(0), pattern, resolver)
         return member_repr.leaf_guards(read_slot, pattern)
@@ -800,7 +824,7 @@ class PointerRepr(UnionRepr):
             kind = _pointer_word_kind(member, resolver)
             if kind is None or kind[0] in ('UNIT', 'INT', 'STR', 'SCALAR', 'FUN'):
                 continue
-            if kind[0] != 'CLASS' or _is_interface(member, resolver):
+            if kind[0] != 'CLASS' or is_interface(member, resolver):
                 return None
             names.append(kind[1])
         return tuple(sorted(set(names)))

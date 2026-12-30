@@ -31,6 +31,7 @@ import Bootstrap::Ast::EnumTree
 import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Param
 import Bootstrap::Nodes::Expression
@@ -373,7 +374,8 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
 
   # A generic variant named without its type arguments (`(link: ChainLink)`
   # matching a `Chain<String>`) takes its value's, so its fields read at the
-  # instantiation. Only SETTLED arguments are taken: a concrete one, or a
+  # instantiation. An interface's are for the interface itself, not for a class
+  # that implements it. Only SETTLED arguments are taken: a concrete one, or a
   # placeholder in scope — the enclosing generic's own, passing through, which
   # monomorphisation substitutes. Leaving such a pattern bare is not an option:
   # mono's identity completion would match the enum template's formal names
@@ -383,6 +385,12 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
     let parameters = typeParamsOf(p.valueType)
     if isEmpty(parameters) || !all(parameters, (each) => isSettled(each, resolver))
       ret p
+
+    if isInterface(p.valueType, resolver)
+      ret match(p.typeSpec, p.valueType)
+        (itself: ClassSpec, held: ClassSpec) if itself.name == held.name && isEmpty(itself.typeParameters) =>
+            with p(typeSpec = with itself(typeParameters = parameters))
+        () => p
     ret match(p.typeSpec)
       (n: NamedSpec) => isEmpty(n.typeParameters) ? with p(typeSpec = with n(typeParameters = parameters)) : p
       (e2: EnumSpec) => isEmpty(e2.typeParameters) ? with p(typeSpec = with e2(typeParameters = parameters)) : p
