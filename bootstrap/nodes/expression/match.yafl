@@ -165,7 +165,8 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
           |> (errors) => union(errors, unusedBindingWarnings(arm.lets, arm.lets, read))
 
     fun arms(valueType: TypeSpec): Set<Diagnostic>
-      let start = isConcrete(valueType) ? union(subjectErrors, coverageWarnings(this, valueType, resolver))
+      let start = isConcrete(valueType)
+          ? union(subjectErrors, coverageWarnings(this, toldApart(valueType, resolver), resolver))
           : subjectErrors
 
       ret fold(this.arms, start, (errors, arm) => union(errors, armErrors(arm)))
@@ -328,21 +329,23 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
 fun _patternErrors(p: MatchPattern, resolver: Resolver): Set<Diagnostic>
   fun typeErrors(p: MatchPattern, resolver: Resolver): Set<Diagnostic>
     ret match(p.typeSpec, p.valueType)
-      (pt: TypeSpec, vt: TypeSpec) =>
+      (pt: TypeSpec, valueType: TypeSpec) => let vt = toldApart(valueType, resolver);
           !canMatch(pt, vt, resolver) ? oneErr(p.lineRef, "this pattern's type can never match the value here")
-          : !isEnumOrUnion(vt) && triFalse(assignableFrom(resolver, pt, vt)) ? oneErr(p.lineRef,
-              "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
-          : indistinguishable(pt, vt, resolver) ? oneErr(p.lineRef,
-              "a union holding two foreign classes cannot tell them apart")
-          : noErrs()
+              : !isEnumOrUnion(vt) && triFalse(assignableFrom(resolver, pt, vt)) ? oneErr(p.lineRef,
+                  "this value is not a union or an interface, so the pattern's type must accept it all")
+              : indistinguishable(pt, vt, resolver) ? oneErr(p.lineRef,
+                  "a foreign class cannot be told apart from the others this value can be")
+              : noErrs()
       () => noErrs()
 
-  # Whether a pattern names a foreign class its union value cannot tell apart.
-  # A foreign class carries no vtable of ours: it is recognised as the member
-  # none of the others' tests claims, which works for one such member of a
-  # union, not two.
+  # Whether a pattern names a foreign class its value cannot tell apart. A
+  # foreign class carries no vtable of ours: it is recognised as the member none
+  # of the others' tests claims, which works for one such member of a union, not
+  # two, and not for a class an interface may hold.
   fun indistinguishable(pt: TypeSpec, vt: TypeSpec, resolver: Resolver): Bool
-    ret !isEmpty(foreignMembers(pt, resolver)) && sizeAtLeast(foreignMembers(vt, resolver), 2)
+    ret any(foreignMembers(pt, resolver),
+        (named) => sizeAtLeast(foreignMembers(vt, resolver), 2)
+            || any(specMembers(vt), (member) => narrows(named, member, resolver)))
 
   fun foreignMembers(sp: TypeSpec, resolver: Resolver): List<TypeSpec>
     ret filter(specMembers(sp), (m) => isForeignClass(m, resolver))
@@ -588,12 +591,12 @@ let _neverStep: MatchStep = TestStep(List(), List())
 # The steps that test `value`, of `valueType`, against `p`, and the bindings it
 # leaves for the arm body (match.py _pattern_steps).
 #
-# A type is tested when the value is a union, through the union's
-# representation (reprEntries). Values are compared through the pattern's test,
-# over its binding. A pattern with fields or a test is bound straight away,
-# each field is read off that binding, and the field's pattern is matched
-# against the value read, recursively. A pattern that tests nothing binds the
-# value as it is.
+# A type is tested when the value is a union or an interface (toldApart), through
+# the union's representation (reprEntries). Values are compared through the
+# pattern's test, over its binding. A pattern with fields or a test is bound
+# straight away, each field is read off that binding, and the field's pattern is
+# matched against the value read, recursively. A pattern that tests nothing binds
+# the value as it is.
 fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver: Resolver, prefix: String): PatSteps
   # Bind the pattern's name to `bound` at `boundType`, in `resolver` — the scope
   # the pattern sits in, with every enclosing pattern's names; None when it
@@ -650,7 +653,8 @@ fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver:
     let fs = _patternSteps(f.pattern, mustResult(read), vt, holder, inner)
     ret PatSteps(concat(append(acc.psSteps, TestStep(listOf(read), None)), fs.psSteps), concat(acc.psBinds, fs.psBinds))
 
-  let typed = typeTest(isEnumOrUnion(valueType) ? classifyRepr(valueType, resolver) : None)
+  let apart = toldApart(valueType, resolver)
+  let typed = typeTest(isEnumOrUnion(apart) ? classifyRepr(apart, resolver) : None)
   let steps = typed.ttSteps
 
   if isEmpty(p.fields) && p.test is None

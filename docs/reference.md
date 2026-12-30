@@ -398,6 +398,18 @@ and `(p, q)` matches a tuple's fields by position. A pattern is one of:
 `()` is the ELSE arm: it matches anything and binds nothing. A bare binding,
 `(x)` or `(_)`, matches anything too.
 
+A type is tested when the value can be one of several: a member of a union, a
+variant of an enum, or, for a value held as an interface, a class that
+implements it or another interface. `value is Type` is the same test as a
+`Bool`, and `value !is Type` its opposite.
+
+```yafl
+match(shape)                   # a Shape, which is an interface
+    (square: Square) => square.side
+    (named: Named)   => length(named.name())    # another interface
+    ()               => 0
+```
+
 An arm may carry a guard, `if <expr>`, evaluated after the bindings. A false
 guard falls through to the NEXT arm. To test a value in a way a pattern cannot
 express, bind it and guard the arm: `(n: Int) if n % 2 == 0`, or `(x) if
@@ -444,12 +456,13 @@ match(colour)                  # a Colour|None
     ()                    => "none"
 ```
 
-**Coverage.** A match over a union or an enum whose arms are each the else
-arm or a plain type test — unguarded, comparing nothing, with field patterns
-that cannot fail — is checked: a variant no arm takes, and an arm that takes
-nothing new, are warnings. Any other match is not checked, since whether it is
-complete cannot be told in general. A value no arm matches stops the program
-with "match fell through all arms".
+**Coverage.** A match over a union, an enum or an interface whose arms are each
+the else arm or a plain type test — unguarded, comparing nothing, with field
+patterns that cannot fail — is checked: a variant no arm takes, and an arm that
+takes nothing new, are warnings. Any class may implement an interface, so only
+the interface itself, or the else arm, covers it. Any other match is not
+checked, since whether it is complete cannot be told in general. A value no arm
+matches stops the program with "match fell through all arms".
 
 ```yafl
 match(divide(10, 0))

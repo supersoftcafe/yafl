@@ -122,16 +122,34 @@ fun classSpecIsForeign(c: ClassSpec, resolver: Resolver): Bool
       (o: Statement) => false
   ret any(findType(resolver, c.name).items, foreign)
 
-fun _specIsInterface(m: TypeSpec, resolver: Resolver): Bool
-  fun isInterface(f: Found): Bool
+fun isInterface(member: TypeSpec|None, resolver: Resolver): Bool
+  fun declared(f: Found): Bool
     ret match(f.statement)
       (cls: ClassStatement) => cls.isInterface
       (o: Statement) => false
   fun sole(found: List<Found>): Bool
-    ret exactly(found, 1) && any(found, isInterface)
-  ret match(m)
+    ret exactly(found, 1) && any(found, declared)
+
+  ret match(member)
     (c: ClassSpec) => sole(findType(resolver, c.name).items)
-    (o: TypeSpec) => false
+    () => false
+
+
+# The type a match tells a value of `valueType` apart at. An interface is a union
+# of that one member: the value can be any class that implements it.
+fun toldApart(valueType: TypeSpec, resolver: Resolver): TypeSpec
+  ret isInterface(valueType, resolver) ? CombinationSpec(valueType.lineRef, listOf(valueType)) : valueType
+
+
+# Whether `pattern` accepts some values of `member`, an interface, and not all: a
+# class that implements it, or another interface, which a value's class can
+# implement as well.
+fun narrows(pattern: TypeSpec, member: TypeSpec, resolver: Resolver): Bool
+  if pattern !is ClassSpec || !isInterface(member, resolver)
+    ret false
+
+  ret isInterface(pattern, resolver) ? !triTrue(assignableFrom(resolver, pattern, member))
+      : !triFalse(assignableFrom(resolver, member, pattern))
 
 fun _pointerWordKind(member: TypeSpec, resolver: Resolver): PtrKind|None
   # Spare word-0 codes exist for these scalar members of a wide union.
@@ -631,14 +649,15 @@ fun _narrowsUnionMember(unionType: TypeSpec, pattern: TypeSpec, resolver: Resolv
 # ── tagged combination ──────────────────────────────────────────────────────
 
 # A subject member an arm's pattern matches: its index, the member, and
-# whether the pattern is below the member's level (then the variant is tested
-# as well as the member's tag).
+# whether the pattern is below the member's level, or narrows it (then the
+# variant, or the class, is tested as well as the member's tag).
 class [final] Selection(selIndex: Int, selHolder: TypeSpec, selNeedsVariantTest: Bool)
 
 # The members of a tagged combination that `pattern` matches. Usually one: the
 # member that holds a value of `pattern`. A parent-level pattern over sibling
-# members (`Thing` over `Car|Boat`) matches each member it holds.
-fun _taggedSelections(members: List<TypeSpec>, pattern: TypeSpec): List<Selection>
+# members (`Thing` over `Car|Boat`) matches each member it holds. A class, or an
+# interface, matches each member it accepts and each interface it narrows.
+fun _taggedSelections(members: List<TypeSpec>, pattern: TypeSpec, resolver: Resolver): List<Selection>
   fun below(holder: TypeSpec): Bool
     ret match(pattern)
       (e: EnumSpec) => strictlyHoldsMember(holder, e)
@@ -653,6 +672,16 @@ fun _taggedSelections(members: List<TypeSpec>, pattern: TypeSpec): List<Selectio
     ret fold(members, (i = 0, acc = List<Selection>()),
         (st, m) => (i = st.i + 1, acc = heldBy(m, parent) ? append(st.acc, Selection(st.i, m, false)) : st.acc)).acc
 
+  fun ofClass(): List<Selection>
+    ret enumerate(members)
+        |> (numbered) => map(numbered,
+            (each) => Selection(each.position, each.item, narrows(pattern, each.item, resolver)))
+        |> (selections) => filter(selections,
+            (selection) =>
+                selection.selNeedsVariantTest || triTrue(assignableFrom(resolver, pattern, selection.selHolder)))
+
+  if pattern is ClassSpec
+    ret ofClass()
   ret match(memberHolding(members, pattern), pattern)
     (held: HeldMember, p) => listOf(Selection(held.index, held.member, below(held.member)))
     (:None, e: EnumSpec) => siblings(e)
@@ -687,11 +716,11 @@ fun _combinationEntries(gt: TaggedRepresentation, sv: RValue, pattern: TypeSpec,
     fun entry(sel: Selection, m: TypeSpec): Entry
       ret _narrowedEntry(stages(sel, m), reprBoxValue(narrow, held(sel), m, resolver))
     ret fold(reprMembersOf(u.types), List<Entry>(),
-        (acc, m) => concat(acc, map(_taggedSelections(members, m), (sel) => entry(sel, m))))
+        (acc, m) => concat(acc, map(_taggedSelections(members, m, resolver), (sel) => entry(sel, m))))
 
   ret match(pattern)
     (u: CombinationSpec) => narrowing(u)
-    (o: TypeSpec) => map(_taggedSelections(members, pattern), (sel) => Entry(stages(sel, pattern), held(sel)))
+    (o: TypeSpec) => map(_taggedSelections(members, pattern, resolver), (sel) => Entry(stages(sel, pattern), held(sel)))
 
 # A member's value narrowed into a union pattern, boxed as that union boxes it.
 # Boxing is a pure value; were it ever not, the entry never matches, rather
@@ -704,17 +733,19 @@ fun _narrowedEntry(stages: List<List<RValue>>, boxed: OperationBundle): Entry
 # OR-alternatives testing that the enum `member` held in a tagged union's slots
 # is one of `pattern`'s variants: a complex enum by its variant's vtable, a flat
 # one by its own slots — each a primitive, so the member's i-th slot is its
-# i-th primitive here.
+# i-th primitive here. An interface `member` is tested as a union of its own
+# (toldApart).
 fun _taggedVariantGuards(member: TypeSpec, slots: List<SlotEntry>, slotFields: List<StructMember>, sv: RValue,
     pattern: TypeSpec, resolver: Resolver): List<RValue>
   fun value(slot: SlotEntry|None): RValue
     ret match(slot)
       (s: SlotEntry) => slotRead(sv, slotFields, s.slotIndex, s.originalType)
       () => NullPointer() # unreachable: an enum member occupies a slot
-  ret match(classifyRepr(member, resolver))
+
+  ret match(classifyRepr(toldApart(member, resolver), resolver))
     (gc: ComplexEnumRepresentation) => _guardsOrNever(_complexLeafGuards(gc, value(head(slots)), pattern, resolver))
     (gt: TaggedRepresentation) => _guardsOrNever(_flatLeafGuards(gt, (i: Int) => value(listAt(slots, i)), pattern))
-    (:PointerRepresentation) => _guardsOrNever(None) # unreachable: a flat enum member is tagged
+    (gp: PointerRepresentation) => listOf(_guardOrNever(_ptrGuard(gp, pattern, value(head(slots)), resolver)))
 
 fun _taggedBoxValue(gt: TaggedRepresentation, value: RValue, sourceType: TypeSpec, resolver: Resolver): OperationBundle
   let ctype = specGenerate(sourceType, resolver)
@@ -1010,7 +1041,7 @@ fun _ptrGuard(gp: PointerRepresentation, member: TypeSpec, word: RValue, resolve
     fun step(names: Set<String>|None, m: TypeSpec): Set<String>|None
       ret match(names)
         (known: Set<String>) => match(_pointerWordKind(m, resolver))
-          (c: PkClass) => _specIsInterface(m, resolver) ? None : add(known, c.pkName)
+          (c: PkClass) => isInterface(m, resolver) ? None : add(known, c.pkName)
           (:PkEnum|PkForeign) => None
           () => known
         () => None
