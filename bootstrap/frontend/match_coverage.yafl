@@ -152,8 +152,8 @@ fun _fieldsIrrefutable(p: MatchPattern, resolver: Resolver): Bool
 # read in scope (scopedUid — a template's own `T` is a real type), except that
 # an ENUM member stands for its variants, one entry each — an arm may name
 # some of them (`EOFError` within `String|IOError`) — and an INTERFACE for
-# itself and for each of `patterns` that narrows it. A member not yet
-# resolved (no uid) defers the whole check to a later pass.
+# itself and for each of `patterns` that narrows it. A member, or such a
+# pattern, not yet resolved (no uid) defers the whole check to a later pass.
 # uid: the entry's key (the member's uid, plus `/variant` for an enum's, or an
 # interface's); name: its printable name; typeSpec: what an arm must accept.
 class [final] Member(uid: String, name: String, typeSpec: TypeSpec)
@@ -206,6 +206,8 @@ fun _unionVariants(cm: CombinationSpec, patterns: List<TypeSpec|None>, resolver:
       (o: TypeSpec) => scopedUid(v, resolver)
 
   let members = reprMembers(cm)
-  if any(members, (v) => scopedUid(v, resolver) == "")
+  let narrowing = filter(named, (part) => any(members, (member) => narrows(part, member, resolver)))
+
+  if any(concat(members, narrowing), (v) => scopedUid(v, resolver) == "")
     ret None
   ret allVariants(members, resolver)

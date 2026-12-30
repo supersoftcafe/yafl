@@ -135,7 +135,7 @@ def union_variants(subj_type: t.CombinationSpec, patterns: list, resolver: g.Res
     enum's, or an interface's), in canonical member order; each entry is
     (printable name, the type an arm must accept). repr_members, not raw
     .types: the canonical member set folds nested unions and variants subsumed
-    by their own enum. None until every member resolves."""
+    by their own enum. None until every member, and each such pattern, resolves."""
     out = {}
     named = [part for pattern in patterns
              for part in (pattern.repr_members() if isinstance(pattern, t.CombinationSpec) else (pattern,))]
@@ -154,5 +154,8 @@ def union_variants(subj_type: t.CombinationSpec, patterns: list, resolver: g.Res
             out[uid] = (name, member)
             for part in named:
                 if union_repr.narrows(part, member, resolver):
-                    out[f"{uid}/{t.scoped_unique_id(part, resolver)}"] = (part.name, part)
+                    part_uid = t.scoped_unique_id(part, resolver)
+                    if part_uid is None:
+                        return None
+                    out[f"{uid}/{part_uid}"] = (part.name, part)
     return out
