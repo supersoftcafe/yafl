@@ -82,9 +82,11 @@ set(YAFL_PACKAGE_STAGING yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
 add_custom_target(installer
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/bin
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/lib/yafl
     COMMAND ${CMAKE_COMMAND} -E copy ${YAFLC_BIN} ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/bin
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            ${YAFL_STAGE_DIR} ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/lib/yafl
+    COMMAND ${CMAKE_COMMAND} -E copy ${YAFL_SYSTEM_YL} ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/lib/yafl
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/compiler/libs/system-test
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/lib/yafl/system-test
     # The YAFL skill travels in the archive for --with-skills, and the VS Code
     # extension for --with-vscode, as a .vsix with YAFL's version (#228);
     # stage_vscode.sh packages it with its npm dependencies, so the target
