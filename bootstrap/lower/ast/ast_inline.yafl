@@ -23,15 +23,13 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
-import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Parse::Builders
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -92,8 +90,8 @@ fun _collectCalledNames(body: Expression): Set<String>
     ret names
 
   fun expression(names: Set<String>, node: Expression): Set<String>
-    ret match(node)
-      (:CallExpression(function = name: NamedExpression)) => add(names, name.name)
+    ret match(calledName(node))
+      (name: NamedExpression) => add(names, name.name)
       () => names
 
   ret foldExpression(body, statement, expression, Set<String>())
@@ -110,14 +108,6 @@ fun _countNameRefs(statement: Statement, name: String): Int
 
   ret foldStatement(statement, nested, expression, 0)
 
-# A name renamed by `renames`.
-fun _renamedName(node: Expression, renames: Dict<String, String>): Expression|None
-  ret match(node)
-    (name: NamedExpression) => match(get(renames, name.name))
-      (renamed: String) => with name(name = renamed)
-      () => None
-    () => None
-
 # A let renamed by `renames`.
 fun _renamedLet(statement: Statement, renames: Dict<String, String>): Statement|None
   ret match(statement)
@@ -126,35 +116,10 @@ fun _renamedLet(statement: Statement, renames: Dict<String, String>): Statement|
       () => None
     () => None
 
-# Every match-arm pattern variable renamed by appending `suffix`, so a pattern
-# name (the `x` in `?>`) is never captured where the inlined body lands beside
-# a binding of the same name. Every pattern binds, at every position and
-# depth: miss one and each inlined copy defines the same stack variable again.
-fun _renameMatchPatterns(expression: Expression, suffix: String): Expression
-  let renames = _patternRenames(foldExpression(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
-  ret isEmpty(renames) ? expression
-      : rewriteExpression(expression, onExpressions((node) => _patternRenamed(node, renames)))
-
-fun _noNames(names: Set<String>, _node: Statement): Set<String>
-  ret names
-
-fun _patternNamesIn(names: Set<String>, node: Expression): Set<String>
-  ret match(node)
-    (matched: MatchExpression) => fold(matched.arms, names, (bound, arm) => union(bound, patternNames(arm.pattern)))
-    () => names
-
-fun _patternRenames(bound: Set<String>, suffix: String): Dict<String, String>
-  ret fold(bound, Dict<String, String>(), (renames, name) => put(renames, name, name + suffix))
-
-fun _patternRenamed(node: Expression, renames: Dict<String, String>): Expression|None
-  ret match(node)
-    (matched: MatchExpression) => with matched(arms = map(matched.arms,
-        (arm) => with arm(pattern = renamedPattern(arm.pattern, renames))))
-    () => _renamedName(node, renames)
-
 # `body` with every name it binds renamed by appending `suffix`, at the
 # binding and at every use: `parameters`, every let at any depth (in blocks,
-# loops and match arms) and every match pattern.
+# loops and match arms) and every match pattern, at every position and depth.
+# Miss a pattern and each inlined copy defines the same stack variable again.
 #
 # Each function counts its own suffixes, so a body arrives carrying names its
 # own inlining made (`value$inl1`), which the host may have made too. Renamed
@@ -166,29 +131,30 @@ fun _renameBoundNames(body: Expression, parameters: Set<String>, suffix: String)
       (variable: LetStatement) => add(names, variable.name)
       () => names
 
-  fun noExpressions(names: Set<String>, _node: Expression): Set<String>
-    ret names
+  fun boundInArms(names: Set<String>, node: Expression): Set<String>
+    ret match(node)
+      (matched: MatchExpression) => fold(matched.binders(), names,
+          (bound, pattern) => bindsName(pattern.name) ? add(bound, pattern.name) : bound)
+      () => names
 
-  let renames = foldExpression(body, boundLet, noExpressions, parameters)
+  let renames = foldExpression(body, boundLet, boundInArms, parameters)
       |> (bound) => fold(bound, Dict<String, String>(), (renaming, name) => put(renaming, name, name + suffix))
-  ret rewriteExpression(body,
-      Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
-      |> (expression) => _renameMatchPatterns(expression, suffix)
+
+  # Renames the uses of names, and the names in patterns, but not everything
+  # that `renamed` can: the fields of a NewEnumExpression have the same names as
+  # the parameters of its constructor, and have to keep them.
+  fun renamed(node: Expression): Expression|None
+    ret match(node)
+      (name: NamedExpression) => name.renamed(renames)
+      (matched: MatchExpression) => matched.renamedBinders(renames)
+      () => None
+
+  ret rewriteExpression(body, Rewrite(renamed, keepSpec, (statement) => _renamedLet(statement, renames)))
 
 
 # ══ inlinability ════════════════════════════════════════════════════════════
 
-# A trivial argument: a name, a literal, or a dotted name. Inlining a lambda
-# whose argument is a computed call would cascade into the recursive stdlib
-# combinators and blow up the fixpoint.
-fun [tail] _isCheap(expression: Expression): Bool
-  ret match(expression)
-    (:NamedExpression) => true
-    (:IntegerExpression) => true
-    (:StringExpression) => true
-    (:NothingExpression) => true
-    (dotted: DotExpression) => _isCheap(dotted.base)
-    () => false
+class Opened(statements: List<Statement>, value: Expression)
 
 fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>): Bool
   # A [future] body is the unit a worker runs (lower/ir/future_functions.yafl);
@@ -198,7 +164,7 @@ fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>)
       || hasAttr(function.attributes, "future")
       || !isEmpty(function.typeParameters)
     ret false
-  ret match(function.body)
+  ret match(bodyBlock(function))
     (body: BlockExpression) => match(funInlineMode(function))
       (:InlineNever) => false
       # Bare `[inline]`: a structural hint, taken at every level.
@@ -238,7 +204,7 @@ fun _buildCatalog(files: List<SourceFile>): Dict<String, FunctionStatement>
 
   fun callees(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
     ret match(get(candidates, name))
-      (:FunctionStatement(body = body: BlockExpression)) => put(acc, name,
+      (:FunctionStatement(body = body: Expression)) => put(acc, name,
           sort(filter(_collectCalledNames(body), (callee) => contains(names, callee))))
       () => acc
 
@@ -297,11 +263,12 @@ fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: L
         (lets, parameter, argument) => append(lets,
             LetStatement(line, stmtName(parameter) + fresh.suffix, List<Statement>(), List(), List(), List(),
                 argument.value, _declaredType(parameter), false, "", inventedAt(line))))
+
     ret match(_renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix))
       (renamed: BlockExpression) => _Expansion(fresh.counter, concat(prologue, renamed.statements), renamed.value)
       () => None
 
-  ret match(target.body, call.parameter)
+  ret match(bodyBlock(target), call.parameter)
     (body: BlockExpression, arguments: TupleExpression) if sameLen(arguments.expressions, parameters) => expanded(body,
         arguments.expressions)
     () => None
@@ -338,11 +305,12 @@ fun _tryInlineCallAtStmt(statement: Statement, catalog: Dict<String, FunctionSta
               : BlockExpression(statement.lineRef, expansion.statements, expansion.value, ""))))
       () => None
 
-  ret match(value)
-    (call: CallExpression(function = name: NamedExpression)) if name.name != currentlyInlining => match(get(catalog,
-        name.name))
-      (target: FunctionStatement) => inlined(call, target)
-      () => None
+  let target = value
+      ?> (present: Expression) => calledName(present)
+      ?> (name: NamedExpression) => name.name == currentlyInlining ? None : get(catalog, name.name)
+
+  ret match(value, target)
+    (call: CallExpression, function: FunctionStatement) => inlined(call, function)
     () => None
 
 
@@ -375,14 +343,14 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
     ret match(_declaredType(parameter))
       (declared: TypeSpec) => declared
       () => match(resolver)
-        (scope: Resolver) => exprType(argument, scope)
+        (scope: Resolver) => argument.getType(scope)
         () => None
 
   fun parameterLet(acc: List<Statement>|None, parameter: Statement, argument: Expression): List<Statement>|None
     ret match(acc, bindType(parameter, argument))
       (lets: List<Statement>, bound: TypeSpec) => append(lets,
-          LetStatement(argument.lineRef, stmtName(parameter) + fresh.suffix, None, List(), List(), List(), argument,
-              bound, false, "", inventedAt(argument.lineRef)))
+          LetStatement(argument.position(), stmtName(parameter) + fresh.suffix, None, List(), List(), List(), argument,
+              bound, false, "", inventedAt(argument.position())))
       () => None
 
   fun converted(statements: List<Statement>, value: Expression, line: LineRef): Expression
@@ -394,7 +362,7 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
   fun assembled(prologue: List<Statement>): Expression
     ret match(renamed)
       (block: BlockExpression) => converted(concat(prologue, block.statements), block.value, block.lineRef)
-      () => converted(prologue, renamed, renamed.lineRef)
+      () => converted(prologue, renamed, renamed.position())
 
   ret match(zipFold<Statement, Expression, List<Statement>|None>(parameters, arguments, List<Statement>(),
       parameterLet))
@@ -404,7 +372,7 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
 # An applied lambda inlined (see _inlineLetBound). A lambda taking a callable,
 # tuple or union parameter is left alone — the recursive combinators, whose
 # unbounded inlining would not terminate — and so is one applied to an
-# argument that is not cheap.
+# argument that is not cheap: a computed call would lead into them again.
 fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, counter: Int): _Bound|None
   let parameters = flattenParams(lambda.parameters)
 
@@ -415,7 +383,9 @@ fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, cou
       (:CallableSpec) => true
       () => false
 
-  if !sameLen(parameters, arguments) || any(parameters, higherOrder) || !all(arguments, _isCheap)
+  if !sameLen(parameters, arguments)
+      || any(parameters, higherOrder)
+      || !all(arguments, (argument) => argument.isCheap())
     ret None
   let result = match(lambda.returnType)
     (callable: CallableSpec) => callable.result
@@ -425,24 +395,25 @@ fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, cou
 # `target` inlined at expression position (see _inlineLetBound).
 fun _exprInlineFunction(target: FunctionStatement, arguments: List<Expression>, resolver: Resolver|None,
     counter: Int): _Bound|None
-  ret match(target.body)
+  ret match(bodyBlock(target))
     (body: BlockExpression) => _inlineLetBound(body, flattenParams(target.parameters), arguments, target.returnType,
         resolver, counter)
     () => None
 
-# `let f = <lambda>`: the only binding _betaReduceExpressions acts on.
-fun _bindsLambda(statement: Statement): Bool
+# Returns the lambda of a `let f = <lambda>`, the only binding
+# _betaReduceExpressions acts on.
+fun _boundLambda(statement: Statement): LambdaExpression|None
   ret match(statement)
-    (:LetStatement(defaultValue = :LambdaExpression)) => true
-    () => false
+    (:LetStatement(defaultValue = lambda: LambdaExpression)) => lambda
+    () => None
 
 # A block as a statement list: its value becomes a trailing `ret`, so the
 # whole body is rewritten as statements and the value read back off the end.
 fun _blockAsStatements(block: BlockExpression): List<Statement>
-  ret append(block.statements, ReturnStatement(block.value.lineRef, block.value))
+  ret append(block.statements, ReturnStatement(block.value.position(), block.value))
 
 # The inverse of _blockAsStatements; None when the trailing `ret` is gone.
-fun _blockFromStatements(block: BlockExpression, statements: List<Statement>): Expression|None
+fun _blockFromStatements(block: BlockExpression, statements: List<Statement>): BlockExpression|None
   ret match(head(takeLastOne(statements)))
     (last: ReturnStatement) => with block(statements = dropLastOne(statements), value = last.value)
     () => None
@@ -456,7 +427,7 @@ fun _blockFromStatements(block: BlockExpression, statements: List<Statement>): E
 fun _singleUseLambdas(statements: List<Statement>): Dict<String, LambdaExpression>
   fun bound(acc: Dict<String, LetStatement>, statement: Statement): Dict<String, LetStatement>
     ret match(statement)
-      (variable: LetStatement(defaultValue = :LambdaExpression)) => put(acc, variable.name, variable)
+      (variable: LetStatement) if _boundLambda(variable) is LambdaExpression => put(acc, variable.name, variable)
       () => acc
 
   let lambdas = fold(statements, Dict<String, LetStatement>(), bound)
@@ -473,9 +444,8 @@ fun _singleUseLambdas(statements: List<Statement>): Dict<String, LambdaExpressio
     ret fold(statements, 0, (count, other) => count + _countNameRefs(other, name))
 
   fun single(acc: Dict<String, LambdaExpression>, name: String): Dict<String, LambdaExpression>
-    ret match(get(lambdas, name))
-      (:LetStatement(defaultValue = lambda: LambdaExpression)) if uses(name) == 1 && !_reachesSelf(name, edges) =>
-          put(acc, name, lambda)
+    ret match(get(lambdas, name) ?> (variable: LetStatement) => _boundLambda(variable))
+      (lambda: LambdaExpression) if uses(name) == 1 && !_reachesSelf(name, edges) => put(acc, name, lambda)
       () => acc
 
   ret fold(names, Dict<String, LambdaExpression>(), single)
@@ -514,13 +484,18 @@ fun _betaReduceExpressions(statements: List<Statement>, catalog: Dict<String, Fu
   # pipeline makes one block per stage (#119).
   fun reduced(counter: Int, scope: Resolver, node: Expression): (state: Int, replacement: Expression|None)
     ret match(node)
-      (block: BlockExpression) if any(block.statements, _bindsLambda) =>
+      (block: BlockExpression) if any(block.statements, (statement) => _boundLambda(statement) is LambdaExpression) =>
           _betaReduceExpressions(_blockAsStatements(block), catalog, resolver, counter)
               |> (out) => (state = out.counter, replacement = _blockFromStatements(block, out.statements))
-      (:CallExpression(function = lambda: LambdaExpression, parameter = arguments: TupleExpression)) => applied(counter,
+      (call: CallExpression) => reducedCall(counter, scope, call)
+      () => (state = counter, replacement = None)
+
+  fun reducedCall(counter: Int, scope: Resolver, call: CallExpression): (state: Int, replacement: Expression|None)
+    ret match(call.function, call.parameter)
+      (lambda: LambdaExpression, arguments: TupleExpression) => applied(counter,
           _betaReduceLambda(lambda, map(arguments.expressions, (entry) => entry.value), counter))
-      (:CallExpression(function = name: NamedExpression, parameter = arguments: TupleExpression)) => named(counter,
-          name.name, map(arguments.expressions, (entry) => entry.value), scope)
+      (name: NamedExpression, arguments: TupleExpression) => named(counter, name.name,
+          map(arguments.expressions, (entry) => entry.value), scope)
       () => (state = counter, replacement = None)
 
   let walked = walkStatements(statements, resolver, counter,
@@ -559,10 +534,8 @@ fun _flattenBlockValues(statements: List<Statement>): List<Statement>
 
 fun [tail] _mergedBlock(block: BlockExpression, merged: List<Statement>, value: Expression,
     changed: Bool): Expression|None
-  ret match(value)
-    (inner: BlockExpression) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
-    (conversion: ConvertExpression(inner = inner: BlockExpression)) => _mergedBlock(block,
-        concat(merged, inner.statements), with conversion(inner = inner.value), true)
+  ret match(value.opened())
+    (inner: Opened) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
     () if changed => with block(statements = merged, value = value)
     () => None
 
@@ -595,6 +568,6 @@ fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, Function
       (block: BlockExpression) => _Rewritten(with function(body = block, inlineSuffixes = second.counter), true)
       () => _Rewritten(function, false)
 
-  ret match(function.body)
+  ret match(bodyBlock(function))
     (body: BlockExpression) => rewritten(body)
     () => _Rewritten(function, false)

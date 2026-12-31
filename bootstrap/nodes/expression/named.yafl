@@ -1,0 +1,387 @@
+# The Python compiler's version is in pyast/expression/access.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Inference
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
+
+# A name stands for what it was declared as. `compile` looks that up, and from then on `name` is the unique name of that
+# declaration, such as `width@x3f9`. `written` keeps what the author wrote, because the choice between overloads is made
+# again if a later pass finds something that goes against it. `resolvedTraitScope` is the interface that the name
+# belongs to, if it is a function of an instance. `equals` ignores these two.
+class NamedExpression(lineRef: LineRef, name: String, typeParameters: List<TypeSpec>,
+    resolvedTraitScope: TypeSpec|None = None, written: String|None = None): Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Name"
+
+  # `resolvedTraitScope` takes no part: it is worked out from the rest.
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (named: NamedExpression) =>
+          name == named.name && eqSpecs(typeParameters, named.typeParameters) && samePlace(lineRef, named.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret match(resolvedTraitScope)
+      (scope: TypeSpec) => prepend(TypeChild(false, scope), typeChildren(typeParameters))
+      () => typeChildren(typeParameters)
+
+  # A trait scope replaced by anything but a class becomes None (access.py).
+  fun withChildren(replacements: List<Child>): Expression
+    let specs = typesOf(replacements)
+
+    if resolvedTraitScope is None
+      ret with this(typeParameters = specs)
+
+    let scope = match(head(specs))
+      (declared: ClassSpec) => declared
+      () => None
+
+    ret with this(resolvedTraitScope = scope, typeParameters = dropOne(specs))
+
+  # A name's type is its DECLARATION's type — so a name that resolves to exactly
+  # one statement has a type, and one that is ambiguous or unresolved does not
+  # (yet). An INCOMPLETE search proves nothing.
+  fun getType(resolver: Resolver): TypeSpec|None
+    let bag = findData(resolver, name)
+
+    if !bag.complete
+      ret None
+
+    fun byTrait(found: Found): List<Binding>
+      ret match(traitMapping(found))
+        (mapping: List<Binding>) => mapping
+        () => List()
+
+    fun byOwner(found: Found, solved: ClassSpec): List<Binding>
+      ret match(ownerMapping(found.ownerClass, solved))
+        (mapping: List<Binding>) => mapping
+        () => List()
+
+    # A generic ambient instance's candidate carries the pattern scope; the
+    # SOLVED scope compile committed takes precedence when present.
+    fun instanceMapping(found: Found): List<Binding>
+      ret match(found.instanceParameters, resolvedTraitScope)
+        (parameters: List<String>, solved: ClassSpec) if !isEmpty(parameters) => byOwner(found, solved)
+        (parameters, solved) => byTrait(found)
+
+    # Explicit call-site type args and a trait-scoped find's interface
+    # instantiation both map the declaration's placeholders to concrete types.
+    fun instantiated(found: Found, raw: TypeSpec): TypeSpec|None
+      let explicit = isEmpty(typeParameters) ? List<Binding>() : paramMapping(stmtGens(found.statement), typeParameters)
+      ret substitute(raw, concat(explicit, instanceMapping(found)))
+
+    fun typed(found: Found): TypeSpec|None
+      ret match(stmtType(found.statement))
+        (raw: TypeSpec) => instantiated(found, raw)
+        () => None
+
+    ret match(soleOf(Bag(_traitFiltered(bag.items, resolvedTraitScope, resolver))))
+      (found: Found) => typed(found)
+      () => None
+
+  # A name RESOLVES: once its declaration is known the node carries the unique
+  # (hashed) name. Never commit against an INCOMPLETE search — the candidate
+  # that should win may not be visible yet; overloads disambiguate by the
+  # EXPECTED SHAPE (resolveOverloads); a MEMBER-scoped hit rewrites to
+  # `this.field`; a TRAIT hit records which interface instantiation won (the
+  # disambiguation cache — excluded from identity). An unresolved name returns
+  # UNTOUCHED: no type-param compile, no conversion.
+  #
+  # Nothing is DECIDED from an expected type that still holds an unresolved name
+  # (a signature not compiled yet), any more than from an incomplete search:
+  # overload selection would read the name as "undecided" and could commit to a
+  # candidate the resolved type then rejects, and inference could bind type
+  # arguments the resolved type would not (#136: a program converged above a
+  # settled stdlib met typed candidates while its own argument types were still
+  # names). Only the decisions wait: a sole candidate commits, and the type
+  # arguments written on the use compile — they are what resolves the names its
+  # neighbours' expected types are waiting on.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    let bag = findData(resolver, name)
+
+    let uncertain = match(expected)
+      (spec: TypeSpec) => containsNamedSpec(spec)
+      () => false
+
+    fun waiting(): ExprOut
+      ret ExprOut(this, List(), unsettled())
+
+    # Fill or refresh this use's type arguments from the enclosing call's expected
+    # type — runs while any supplied argument still carries a hole, keeping a
+    # partial result's placeholders for a later pass — then compile them like any
+    # that were written.
+    fun finish(found: Found, newName: String, traitScope: TypeSpec|None): ExprOut
+      let inferred = uncertain ? typeParameters : useSiteTypeParams(found.statement, typeParameters, expected, resolver)
+      let parameters = compileParams(inferred, resolver)
+      let written = contains(name, "@") ? this.written : name
+
+      let out = with this(name = newName, typeParameters = parameters.psSpecs, resolvedTraitScope = traitScope,
+          written = written)
+
+      let hints = nameHint(found, newName, expected)
+
+      ret ExprOut(converted(out, expected, resolver), parameters.psGlobals,
+          uncertain ? mergeHints(hints, unsettled()) : hints)
+
+    fun classScope(scope: TypeSpec|None): TypeSpec|None
+      ret match(scope)
+        (declared: ClassSpec) => declared
+        (other) => None
+
+    # A generic ambient instance's member commits only once the use site binds
+    # every instance placeholder (the SOLVED scope is what the node records);
+    # until then the use stays unresolved for a later pass.
+    fun solved(found: Found, own: List<String>): ExprOut
+      ret match(solveInstanceScope(found, own, expected, resolver))
+        (scope: TypeSpec) => finish(found, found.uniqueName, classScope(scope))
+        () => noGlobals(this)
+
+    fun won(found: Found): ExprOut
+      fun scope(): TypeSpec|None
+        ret match(found.scope)
+          (:ScTrait) => classScope(found.traitScope)
+          (other: RScope) => None
+
+      ret finish(found, found.uniqueName, scope())
+
+    fun commit(found: Found): ExprOut
+      ret match(found.instanceParameters)
+        (own: List<String>) if !isEmpty(own) => uncertain ? waiting() : solved(found, own)
+        (own) => won(found)
+
+    # A MEMBER hit becomes `this.field`, returned BARE: the dot compiles in full
+    # on the next visit.
+    fun member(found: Found): ExprOut
+      ret noGlobals(DotExpression(lineRef, with this(name = "this", typeParameters = List()), found.uniqueName))
+
+    fun chosen(found: Found): ExprOut
+      ret match(found.scope)
+        (:ScMember) => member(found)
+        (other: RScope) => commit(found)
+
+    # The choice is the unique name and, for a trait member, the scope: does
+    # what the use knows now reject it?
+    fun rejected(written: String): Bool
+      let chosen = _traitFiltered(bag.items, resolvedTraitScope, resolver)
+
+      ret match(head(chosen))
+        (found: Found) => exactly(chosen, 1) && rejectedChoice(resolver, expected, written, found)
+        () => false
+
+    fun again(written: String): ExprOut
+      let afresh = with this(name = written, resolvedTraitScope = None, written = None)
+      ret afresh.compile(resolver, expected)
+
+    fun kept(): ExprOut
+      ret match(soleItem(bag))
+        (found: Found) => finish(found, name, resolvedTraitScope)
+        () => noGlobals(this)
+
+    # Already committed: the ambiguity check is skipped, but the type-param step
+    # still reruns (inference may only ground on a later pass), and a choice the
+    # use's evidence now rejects is made again. The search can still be blocked
+    # for a pass, and a use that says nothing YET must say so.
+    fun hashed(): ExprOut
+      if !bag.complete
+        ret waiting()
+
+      ret match(this.written)
+        (written: String) if rejected(written) => again(written)
+        (other) => kept()
+
+    fun unhashed(): ExprOut
+      if !bag.complete || uncertain && sizeAtLeast(bag.items, 2)
+        ret waiting()
+
+      ret match(soleOf(resolveOverloads(resolver, expected, bag.items)))
+        (found: Found) => chosen(found)
+        () => noGlobals(this)
+
+    ret contains(name, "@") ? hashed() : unhashed()
+
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    let parameterErrors = checkSpecs(typeParameters, resolver, noErrs())
+
+    # Several ROUTES to one statement are one candidate.
+    fun distinct(found: List<Found>): List<Found>
+      ret fold(found, (kept = List<Found>(), seen = List<String>()),
+          (sofar, candidate) => contains(sofar.seen, candidate.uniqueName) ? sofar
+              : (kept = append(sofar.kept, candidate), seen = prepend(candidate.uniqueName, sofar.seen))).kept
+
+    let candidates = distinct(findData(resolver, name).items)
+        |> (found) => _traitFiltered(found, resolvedTraitScope, resolver)
+
+    # A written name that resolved to nothing: private to a namespace the code
+    # cannot see, or not there at all.
+    fun unresolved(): Set<Diagnostic>
+      ret match(head(findHiddenData(resolver, name)))
+        (found: Found) => oneErr(lineRef, privateMessage(name, namespaceOf(found.uniqueName)))
+        () => oneErr(lineRef, $"Failed to resolve {name}")
+
+    # A generic AMBIENT instance member that never committed a solved scope: the
+    # use site could not bind the instance's placeholders. Ambience applies to
+    # concrete types only, so a name match alone is NOT a resolution.
+    fun ambient(found: Found): Bool
+      ret match(found.instanceParameters)
+        (parameters: List<String>) => !isEmpty(parameters) && resolvedTraitScope is None
+        () => false
+
+    fun sole(found: Found): Set<Diagnostic>
+      if !ambient(found)
+        ret callerTypeParamErrs(found.statement, typeParameters, lineRef, resolver)
+
+      ret oneErr(lineRef,
+          $"Failed to resolve {bareOfUnique(name)}: the ambient instance applies to concrete types only — generic code needs its own `where` clause")
+
+    # Several candidates are left. An argument without a type cannot tell them
+    # apart: UNDECIDED, and the argument's own error is the cause. Otherwise there
+    # is no precedence rule: the user must qualify, and every candidate's fully
+    # qualified name says which reading each one selects.
+    fun several(fitting: Bag<Found>): Set<Diagnostic>
+      if !shapeKnown(expected)
+        ret noErrs()
+
+      let names = map(fitting, (candidate) => candidate.uniqueName)
+          |> (all) => sort(all)
+          |> (sorted) => dedupeStrs(sorted)
+
+      ret oneErr(lineRef, $"Ambiguous reference '{name}' — qualify it. Candidates: {join(names, ", ")}")
+
+    fun narrowed(fitting: Bag<Found>): Set<Diagnostic>
+      ret match(soleOf(fitting))
+        (found: Found) => sole(found)
+        () => several(fitting)
+
+    fun found(): Set<Diagnostic>
+      let fitting = narrowedByCall(candidates, expected, resolver)
+      ret isEmpty(fitting) ? noMatchErrs(lineRef, name, expected, candidates) : narrowed(fitting)
+
+    ret union(isEmpty(candidates) ? unresolved() : found(), parameterErrors)
+
+  fun generate(resolver: Resolver): OperationBundle
+    fun storage(binding: LetStatement): CType
+      ret isDeferredInit(binding) ? DataPointerType(false) : specGenerateOpt(binding.declaredType, resolver)
+
+    fun global(statement: Statement): OperationBundle
+      ret match(statement)
+        (function: FunctionStatement) => bundleValue(GlobalFunction(name, None, false, foreignSymbol(function),
+            isImpureFn(function), isSyncFn(function)))
+        (binding: LetStatement) => bundleValue(GlobalVariable(storage(binding), name))
+        (other: Statement) => emptyBundle() # unreachable
+
+    fun local(statement: Statement): OperationBundle
+      ret match(statement)
+        (binding: LetStatement) => bundleValue(StackVariable(storage(binding), name))
+        (other: Statement) => emptyBundle() # unreachable
+
+    fun scoped(found: Found): OperationBundle
+      ret match(found.scope)
+        (:ScGlobal) => global(found.statement)
+        (:ScLocal) => local(found.statement)
+        # compile already rewrote a MEMBER hit to `this.field`
+        (other: RScope) => emptyBundle() # unreachable
+
+    ret match(head(findData(resolver, name).items))
+      (found: Found) => scoped(found)
+      () => emptyBundle() # unreachable: compile already resolved this name
+
+  fun label(): String
+    ret $"{name}|{typeLabels(typeParameters)}"
+
+  fun layout(): Doc
+    ret cat(text(name), typeArgumentsDoc(typeParameters))
+
+  fun truth(): Bool|None
+    if !isEmpty(typeParameters)
+      ret None
+
+    ret match(name)
+      (*"true") => true
+      (*"false") => false
+      () => None
+
+  fun usedName(): String|None
+    ret name
+
+  fun renamed(names: Dict<String, String>): Expression|None
+    ret match(get(names, name))
+      (other: String) => with this(name = other)
+      () => None
+
+  # Anything but calling a [linear] function could run it zero or many times.
+  fun countUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret Uses(countPath(this, owed, resolver),
+        isLinearFunction(owed, name)
+            ? add(errors, Diagnostic(lineRef, $"[linear] function '{bareOfUnique(name)}' may only be called"))
+            : errors)
+
+  fun isCheap(): Bool
+    ret true
+
+  fun instantiation(): Instantiation|None
+    ret Instantiation(name, typeParameters)
+
+  fun specialised(): Expression|None
+    ret with this(name = specialisedName(name, typeParameters), typeParameters = List())
+
+# compile() already disambiguated via the trait-scope cache: filter to it while
+# the raw bag is still plural. An exact match first (where-clause and concrete
+# candidates); a generic ambient instance's candidate carries the PATTERN scope,
+# so it matches when the pattern unifies with the committed (solved) scope
+# through the instance's own placeholders.
+fun _traitFiltered(candidates: List<Found>, cache: TypeSpec|None, resolver: Resolver): List<Found>
+  fun same(scope: TypeSpec|None, wanted: TypeSpec): Bool
+    ret match(scope)
+      (own: TypeSpec) => eqSpec(own, wanted)
+      () => false
+
+  # Every instance placeholder must bind: one left open says the scope never
+  # named this instance.
+  fun unifies(pattern: TypeSpec, wanted: TypeSpec, parameters: List<String>): Bool
+    ret match(patternBinding(pattern, wanted, parameters, resolver))
+      (mapping: List<Binding>) => bindsAll(parameters, mapping)
+      () => false
+
+  fun matches(found: Found, wanted: TypeSpec): Bool
+    ret match(found.instanceParameters, found.traitScope)
+      (parameters: List<String>, pattern: TypeSpec) => !isEmpty(parameters) && unifies(pattern, wanted, parameters)
+      (parameters, pattern) => false
+
+  fun scoped(wanted: TypeSpec): List<Found>
+    let exact = filter(candidates, (candidate) => same(candidate.traitScope, wanted))
+    let matched = exactly(exact, 1) ? exact : filter(candidates, (candidate) => matches(candidate, wanted))
+    ret exactly(matched, 1) ? matched : candidates
+
+  ret match(cache)
+    (committed: TypeSpec) if !sizeAtMost(candidates, 1) => scoped(committed)
+    (committed) => candidates

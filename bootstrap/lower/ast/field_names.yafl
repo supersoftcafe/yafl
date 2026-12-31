@@ -27,6 +27,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Function
 import Bootstrap::Parse::Builders
@@ -48,13 +49,12 @@ fun eraseFieldNames(files: List<SourceFile>): List<SourceFile>
   # 1 and 2: names become positions, while the names can still be read.
   fun byPosition(state: Bool, resolver: Resolver, expression: Expression): (state: Bool, replacement: Expression|None)
     let rewritten: Expression|None = match(expression)
-      (dot: DotExpression(index = :None)) => match(exprType(dot.base, resolver))
+      (dot: DotExpression(index = :None)) => match(dot.base.getType(resolver))
         (tuple: TupleSpec) => with dot(index = positionOf(dot, tuple.entries))
         () => None
-      (convert: ConvertExpression) => match(exprType(convert.inner, resolver))
-        (source: TypeSpec) => match(_boundByPosition(convert.inner, source, convert.target, resolver, ""))
-          (rebuilt: Expression) => with convert(inner = rebuilt)
-          () => None
+      (conversion: ConvertExpression) => match(conversion.inner.getType(resolver))
+        (source: TypeSpec) => _boundByPosition(conversion.inner, source, conversion.target, resolver, "")
+            ?> (rebuilt: Expression) => with conversion(inner = rebuilt)
         () => None
       () => None
     ret (state = state, replacement = rewritten)
@@ -127,7 +127,7 @@ fun _boundByPosition(expression: Expression, source: TypeSpec, target: TypeSpec,
 
   # Any other value is held once and read field by field.
   fun held(fields: List<TupleEntrySpec>, binding: List<Int>): Expression|None
-    let line = expression.lineRef
+    let line = expression.position()
     let name = $"$fn{path}"
 
     fun nameAt(bound: Int): String

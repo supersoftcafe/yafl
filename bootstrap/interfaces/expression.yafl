@@ -1,0 +1,90 @@
+namespace Bootstrap::Interfaces
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# An expression is a piece of code that has a value, such as `1`, `a + b`, a call or a `match`. Each kind is a class in
+# a file of its own in bootstrap/nodes/expression/.
+interface Expression: Printed|Checked|Lowered
+  # Returns the place an error message points to. For `a + b` that is the `+`.
+  fun position(): LineRef
+
+  # Returns the place its text begins. For `a + b` that is the `a`.
+  fun start(): LineRef
+    ret position()
+
+  # Returns true if `other` is the same code in the same place. The compiler uses this to see when compiling has changed
+  # nothing.
+  fun equals(other: Expression): Bool
+
+  # Returns the expressions, statements and types directly inside it. With these a pass can go through all the code
+  # without knowing every kind of expression.
+  fun children(): List<Child>
+    ret List()
+
+  # Returns a copy with `replacements` as its children, in the order that `children` lists them.
+  fun withChildren(replacements: List<Child>): Expression
+    ret this
+
+  # Returns the resolver that the code inside it uses to find names. A block adds its `let`s to the names around it, and
+  # a lambda its parameters.
+  fun innerScope(resolver: Resolver): Resolver
+    ret resolver
+
+  # Returns its type, or None if that is not known yet.
+  fun getType(resolver: Resolver): TypeSpec|None
+
+  # Works out its names and types, as far as it can. The compiler repeats this until nothing changes. `expected` is the
+  # type wanted where it is used, if known: in `let names: List<String> = List()`, it says what the list holds.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+
+  # Returns the errors in it. The compiler calls this once, when compiling has finished.
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+
+  # Generates the instructions that work out its value.
+  fun generate(resolver: Resolver): OperationBundle
+
+  # Generates the same for a value that goes into a variable of type `expected`. A ternary has to know that type,
+  # because both its sides go into the one variable.
+  fun generateTo(resolver: Resolver, expected: TypeSpec|None): OperationBundle
+    ret generate(resolver)
+
+  # Generates the instructions that create an object already pinned, so that the garbage collector cannot move it.
+  fun generatePinned(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable: only asked of an expression that creates an object
+
+  # The last four belong with the functions of `Printed`, `Checked` and `Lowered`. They are here because their defaults
+  # use the expression itself, and in those three `this` is not known to be an expression.
+
+  # Returns the parts of it that the AST dump lists below its line. That is all its children, unless a class says
+  # otherwise.
+  fun dumpedChildren(): List<Child>
+    ret children()
+
+  # Returns the form that the formatter prints it in, such as `left + right` or `x is Int`, or `ShOther` if it has none.
+  # The parser turns `a + b` into a call and `x is Int` into a `match`, and the formatter needs this to print them as
+  # they were.
+  fun shape(): Shape
+    ret ShOther(this)
+
+  # Counts how many times it uses each of the linear values in `owed`. A linear value, such as an open file, has to be
+  # used exactly once. The count is what its children use, unless a class says otherwise.
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret fold(expressionsOf(children()), Uses(Dict(), errors),
+        (counted, child) => usesAfter(counted, child, owed, scope, resolver))
+
+  # Turns every call of `name` that comes last into a jump back to the start of that function, which is how a [tail]
+  # function becomes a loop. The jumps are numbered from `count`, in the order the code is written, and the next number
+  # comes back with the copy.
+  fun withTailJumps(_name: String, count: Int): (expression: Expression, count: Int)
+    ret (expression = this, count = count)

@@ -1,0 +1,52 @@
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
+import Bootstrap::StdlibCandidates
+
+# A child is something directly inside an expression, as `Expression.children` lists it. `isInner` is true if it can use
+# the names that `innerScope` adds, such as the parameters of a lambda, which its body can use.
+#
+# TODO: remove it when every node is an interface, statements, types, tuple
+# entries and match arms included: a common parent above them can do this job.
+enum Child(isInner: Bool)
+  enum ExpressionChild(expression: Expression)
+  enum StatementChild(statement: Statement)
+  enum TypeChild(spec: TypeSpec)
+  enum EntryChild(entry: TupleEntryExpression)
+  enum ArmChild(arm: MatchArm)
+
+# Makes children of expressions, or of types, in the scope their parent is in.
+fun expressionChildren(expressions: List<Expression>): List<Child>
+  ret map<Expression, Child>(expressions, (expression) => ExpressionChild(false, expression))
+
+fun typeChildren(specs: List<TypeSpec>): List<Child>
+  ret map<TypeSpec, Child>(specs, (spec) => TypeChild(false, spec))
+
+# Returns the children of one sort, in order: a walk replaces each by another of
+# its sort.
+fun expressionsOf(children: List<Child>): List<Expression>
+  ret flatMap(children, (child) => match(child)
+    (one: ExpressionChild) => listOf(one.expression)
+    () => List())
+
+fun statementsOf(children: List<Child>): List<Statement>
+  ret flatMap(children, (child) => match(child)
+    (one: StatementChild) => listOf(one.statement)
+    () => List())
+
+fun typesOf(children: List<Child>): List<TypeSpec>
+  ret flatMap(children, (child) => match(child)
+    (one: TypeChild) => listOf(one.spec)
+    () => List())
+
+# Returns the only expression, or type, among the children.
+fun expressionOf(children: List<Child>): Expression
+  ret forceNth(expressionsOf(children), 0)
+
+fun typeOf(children: List<Child>): TypeSpec
+  ret forceNth(typesOf(children), 0)

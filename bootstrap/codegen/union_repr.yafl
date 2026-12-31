@@ -17,8 +17,8 @@
 #                vtable.discriminator. Complex EnumSpec.
 #
 # A match arm tests a value's type through `reprEntries` (the ways the value
-# matches a pattern) and binds it at `reprBoundType`; nodes/match.yafl's
-# patternSteps builds its steps from them, as match.py's _pattern_steps does.
+# matches a pattern) and binds it at `reprBoundType`; nodes/expression/match.yafl's
+# _patternSteps builds its steps from them, as match.py's _pattern_steps does.
 namespace Bootstrap::Codegen::UnionRepr
 
 import System
@@ -28,13 +28,12 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Expression::Block
-import Bootstrap::Nodes::Expression::New
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -546,8 +545,8 @@ fun reprReadField(rep: UnionRepresentation, baseValue: RValue, fieldName: String
 
 # pinned: the variant's heap object is born pinned (`new_pinned`; only a
 # heap-held variant has one to pin).
-fun reprConstructEnumValue(rep: UnionRepresentation, leafName: String, fieldArgs: List<PunArg>, resolver: Resolver,
-    pinned: Bool): OperationBundle
+fun reprConstructEnumValue(rep: UnionRepresentation, leafName: String, fieldArgs: List<FieldArgument>,
+    resolver: Resolver, pinned: Bool): OperationBundle
   ret match(rep)
     (gt: TaggedRepresentation) => _taggedConstructEnumValue(gt, leafName, fieldArgs, resolver, pinned)
     (gc: ComplexEnumRepresentation) => _complexConstructEnumValue(gc, leafName, fieldArgs, resolver, pinned)
@@ -921,21 +920,21 @@ fun _taggedReadField(gt: TaggedRepresentation, baseValue: RValue, fieldName: Str
 # field stores after `start`, in program order, and the argument bundles in the
 # order they are emitted. A field with no argument is zero-filled in place, so
 # that all-constant constructions can become static.
-fun _constructFields(fields: List<Statement>, objName: String, resultVar: RValue, fieldArgs: List<PunArg>,
+fun _constructFields(fields: List<Statement>, objName: String, resultVar: RValue, fieldArgs: List<FieldArgument>,
     resolver: Resolver, start: Array<Operation>,
     generate: (:Expression, :TypeSpec|None): OperationBundle): (ops: Array<Operation>, bundles: List<OperationBundle>)
   fun add(st: (ops: Array<Operation>, bundles: List<OperationBundle>),
       l: LetStatement): (ops: Array<Operation>, bundles: List<OperationBundle>)
     let target = ObjectField(specGenerateOpt(l.declaredType, resolver), resultVar, objName, l.name, None, true, false)
-    fun given(arg: PunArg): (ops: Array<Operation>, bundles: List<OperationBundle>)
-      let value = generate(arg.paExpr, l.declaredType) |> (b) => withPrefix(b, $"arg_{bareName(l.name)}")
+    fun given(arg: FieldArgument): (ops: Array<Operation>, bundles: List<OperationBundle>)
+      let value = generate(arg.value, l.declaredType) |> (b) => withPrefix(b, $"arg_{bareName(l.name)}")
       ret (ops = push<Operation>(st.ops, MoveOperation(Dict(), target, mustResult(value), false)),
           bundles = append(st.bundles, value))
     fun zeroed(): (ops: Array<Operation>, bundles: List<OperationBundle>)
       let zero = ZeroOf(specGenerateOpt(l.declaredType, resolver))
       ret (ops = push<Operation>(st.ops, MoveOperation(Dict(), target, zero, false)), bundles = st.bundles)
-    ret match(firstWhere(fieldArgs, (a) => a.paName == l.name))
-      (arg: PunArg) => given(arg)
+    ret match(firstWhere(fieldArgs, (a) => a.name == l.name))
+      (arg: FieldArgument) => given(arg)
       () => zeroed()
 
   fun each(st: (ops: Array<Operation>, bundles: List<OperationBundle>),
@@ -946,8 +945,9 @@ fun _constructFields(fields: List<Statement>, objName: String, resultVar: RValue
 
   ret fold(fields, (ops = start, bundles = List<OperationBundle>()), each)
 
-fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldArgs: List<PunArg>, resolver: Resolver,
-    pinned: Bool): OperationBundle
+
+fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldArgs: List<FieldArgument>,
+    resolver: Resolver, pinned: Bool): OperationBundle
   let container = gt.container
   let slotFields = _containerFields(container)
 
@@ -979,7 +979,7 @@ fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldA
       let object2 = StackVariable(DataPointerType(false), "boxed")
       let fields = _constructFields(leafFields, objName, object2, fieldArgs, resolver,
           arrayOf<Operation>(NewObjectOperation(Dict(), objName, object2, None, pinned)),
-          (x, t) => genExprTo(x, resolver, t))
+          (x, t) => x.generateTo(resolver, t))
       let allocation = bundleFull(listOf(object2), fields.ops, object2)
       fun carried(slot: SlotEntry): OperationBundle
         let filled = _setNamedValueAt(blank, _fieldNameAt(slotFields, slot.slotIndex), object2)
@@ -999,11 +999,11 @@ fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldA
       ret foldWhile(leafFields, (offset = 0, found = false), step, (st) => !st.found).offset
 
     fun argument(st: (values: List<NamedValue>, bundles: List<OperationBundle>),
-        arg: PunArg): (values: List<NamedValue>, bundles: List<OperationBundle>)
-      let fieldType = letTypeOf(letNamed(leafFields, arg.paName))
-      let value = genExprTo(arg.paExpr, resolver, fieldType) |> (b) => withPrefix(b, $"arg_{bareName(arg.paName)}")
+        arg: FieldArgument): (values: List<NamedValue>, bundles: List<OperationBundle>)
+      let fieldType = letTypeOf(letNamed(leafFields, arg.name))
+      let value = arg.value.generateTo(resolver, fieldType) |> (b) => withPrefix(b, $"arg_{bareName(arg.name)}")
       let written = _intoSlots(mustResult(value), specGenerateOpt(fieldType, resolver), slots, slotFields,
-          startOf(arg.paName), st.values)
+          startOf(arg.name), st.values)
       ret (values = written.swValues, bundles = append(st.bundles, value))
 
     fun inline2(): OperationBundle
@@ -1309,7 +1309,7 @@ fun _complexReadField(gc: ComplexEnumRepresentation, baseValue: RValue, fieldNam
     (e: EnumSpec) => ofEnum(e)
     (o: TypeSpec) => NullPointer() # unreachable: only ever classified from an enum
 
-fun _complexConstructEnumValue(gc: ComplexEnumRepresentation, leafName: String, fieldArgs: List<PunArg>,
+fun _complexConstructEnumValue(gc: ComplexEnumRepresentation, leafName: String, fieldArgs: List<FieldArgument>,
     resolver: Resolver, pinned: Bool): OperationBundle
   fun built(e: EnumSpec, root: EnumStatement): OperationBundle
     let index = indexOfString(e.allLeafNames, leafName)
@@ -1317,7 +1317,7 @@ fun _complexConstructEnumValue(gc: ComplexEnumRepresentation, leafName: String, 
     let objName = enumLeafObjectName(e.rootName, leafName)
     let result = StackVariable(DataPointerType(false), "result")
     let fields = _constructFields(leafFields, objName, result, fieldArgs, resolver,
-        arrayOf<Operation>(NewObjectOperation(Dict(), objName, result, None, pinned)), (x, t) => genExpr(x, resolver))
+        arrayOf<Operation>(NewObjectOperation(Dict(), objName, result, None, pinned)), (x, t) => x.generate(resolver))
     ret bundleJoin(bundleJoinAll(fields.bundles), bundleFull(listOf(result), fields.ops, result))
 
   fun ofEnum(e: EnumSpec): OperationBundle

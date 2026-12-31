@@ -1,0 +1,40 @@
+namespace Bootstrap::Interfaces
+
+import System
+
+import Bootstrap::Ast::Nodes
+import Bootstrap::Lower::Ast::AstInline
+import Bootstrap::Lower::Ast::Drops
+import Bootstrap::Lower::Ast::Generics
+
+# Lowers an expression: rewrites it in simpler terms, so that code is easier to generate.
+interface Lowered
+  # Returns the calls that `x |> f` or `$"{x}"` stands for, or None if it is neither. Only the formatter sees those two
+  # as they were written.
+  fun lowered(): Expression|None
+    ret None
+
+  # Returns true if it is as simple as a name or a number. A lambda is inlined only if its arguments are. With a call
+  # for an argument, inlining would go on into the library's recursive functions and never stop.
+  fun isCheap(): Bool
+    ret false
+
+  # Returns the statements and the value of a block, or None if it is not one. This is how a block whose value is
+  # another block is made into one.
+  fun opened(): Opened|None
+    ret None
+
+  # Adds a drop of the linear value `variable` to the paths that do not use it. In `ready ? send(file) : 0`, that is the
+  # `0` side.
+  fun withBranchDrops(_variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
+    ret (state = state, replacement = None)
+
+  # Returns the generic it names and the types given, as in `first<Int>`, or None if it names nothing. The compiler
+  # makes a copy of the generic for each set of types.
+  fun instantiation(): Instantiation|None
+    ret None
+
+  # Returns a copy that names the function or type made for those types, instead of the generic, or None if it names
+  # nothing.
+  fun specialised(): Expression|None
+    ret None

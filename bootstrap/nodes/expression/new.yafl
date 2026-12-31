@@ -1,113 +1,124 @@
-# bootstrap/nodes/expression/new.yafl — NewExpression, NewEnumExpression: every question the
-# compiler asks of this node kind, in one place (Python's pyast/expression/new.py).
-namespace Bootstrap::Nodes::Expression::New
+# The Python compiler's version is in pyast/expression/new.py.
+namespace Bootstrap::Nodes::Expression
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::EnumTree
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
-import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::ClassDef
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
-import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Generate
 
-# A construction compiles its ARGUMENT, against the tuple the class takes.
-fun compileNew(nw: NewExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
-  fun paramsTuple(sp: TypeSpec): None|TupleSpec
-    ret match(sp)
-      (t: TupleSpec) => t
-      (o: TypeSpec) => None
-  let ty = compileSpec(nw.type, resolver)
-  let arg = compileExpr(nw.parameter, resolver, paramsTuple(ty.soSpec))
-  ret with arg(expression = converted(with nw(type = ty.soSpec, parameter = arg.expression), expected, resolver),
-      globals = concat(ty.soGlobals, arg.globals))
+# This makes an object of a class. A program can't write one: it calls `Box(2)`, a function that the compiler makes for
+# `class Box(width: Int)`, and this is what that function returns.
+class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Expression
+  fun position(): LineRef
+    ret lineRef
 
-fun checkNew(nw: NewExpression, resolver: Resolver): Set<Diagnostic>
-  let sub = union(checkSpec(nw.type, resolver), checkExpr(nw.parameter, resolver, None))
-  if !isEmpty(sub)
-    ret sub
-  ret match(exprType(nw.parameter, resolver), nw.type)
-    (:TupleSpec, :ClassSpec) => noErrs()
-    (:TupleSpec, o) => oneErr(nw.lineRef, "type must be ClassSpec")
-    (o, t) => oneErr(nw.lineRef, "parameter expression must be of TupleType")
+  fun kind(): String
+    ret "New"
 
-# Each construction argument is compiled against its declared FIELD type: the
-# argument node owns any boxing toward it, and the constructed value owns its
-# own conversion to the receiver.
-fun compileNewEnum(ne: NewEnumExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
-  fun fieldsOfLeaf(root: EnumStatement): List<Statement>
-    ret match(asEnumVariant(root.enumSpec))
-      (sp: EnumSpec) if contains(sp.allLeafNames, ne.leafName) => forceNth(collectLeafFieldSets(root, List()),
-          indexOfString(sp.allLeafNames, ne.leafName))
-      () => List()
-  let leafFields = match(soleItem(findType(resolver, ne.rootName)))
-    (f: Found) => match(f.statement)
-      (root: EnumStatement) => fieldsOfLeaf(root)
-      (o: Statement) => List<Statement>()
-    () => List<Statement>()
-  let out = fold(ne.fieldArguments, (args = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
-      (st, fa) => compileExpr(fa.value, resolver, letTypeOf(letNamed(leafFields, fa.name)))
-          |> (o) => (args = append(st.args, with fa(value = o.expression)), globals = concat(st.globals, o.globals),
-              hints = mergeHints(st.hints, o.hints)))
-  ret ExprOut(converted(with ne(fieldArguments = out.args), expected, resolver), out.globals, out.hints)
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (new: NewExpression) =>
+          eqSpec(type, new.type) && parameter.equals(new.parameter) && samePlace(lineRef, new.lineRef)
+      () => false
 
-# A construction builds exactly one variant, so its type is the LEAF — read
-# from the declaration, never from a spec instance in hand (which may be a
-# stale copy).
-fun typeOfNewEnum(ne: NewEnumExpression, resolver: Resolver): None|TypeSpec
-  ret match(findEnum(resolver, ne.rootName))
-    (root: EnumStatement) => match(findVariant(root, ne.leafName))
-      (found: VariantAt) => found.vaNode.enumSpec
-      () => root.enumSpec
-    () => None
+  fun children(): List<Child>
+    ret listOf<Child>(TypeChild(false, type), ExpressionChild(false, parameter))
 
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(type = typeOf(replacements), parameter = expressionOf(replacements))
 
-# ── generate ────────────────────────────────────────────────────────────────
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret type
 
-# pinned: the object is born pinned (`new_pinned`).
-fun genNew(nw: NewExpression, resolver: Resolver, pinned: Bool): OperationBundle
-  fun construct(xtype: TypeSpec, ctype: ClassSpec, cs: ClassStatement): OperationBundle
-    let paramsBundle = genExpr(nw.parameter, resolver) |> (b) => withPrefix(b, "args")
-    let paramsVar = StackVariable(specGenerate(xtype, resolver), "params")
-    let resultVar = StackVariable(specGenerate(ctype, resolver), "result")
-    fun fieldMove(field: Statement, index: Int): Operation
-      ret _fieldMoveOp(field, ctype.name, resultVar, paramsVar, index, resolver)
+  # A construction compiles its ARGUMENT, against the tuple the class takes.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    fun tupleOf(spec: TypeSpec): None|TupleSpec
+      ret match(spec)
+        (tuple: TupleSpec) => tuple
+        (other: TypeSpec) => None
 
-    fun plain(): OperationBundle
-      let start = arrayOf<Operation>(MoveOperation(Dict(), paramsVar, mustResult(paramsBundle), false),
-          NewObjectOperation(Dict(), ctype.name, resultVar, None, pinned))
-      let ops = fold(classFields(cs), (ops = start, index = 0),
-          (st, field) => (ops = push<Operation>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
-      ret bundleJoin(paramsBundle, bundleFull(listOf(paramsVar, resultVar), ops, resultVar))
+    let declared = compileSpec(type, resolver)
+    let argument = parameter.compile(resolver, tupleOf(declared.soSpec))
 
-    # An array class pins itself for its fill (Python rejects new_pinned on one).
-    ret match(asPsLetVariant(classArrayField(cs)))
-      (af: LetStatement) => _genNewArray(cs, af, ctype.name, paramsVar, mustResult(paramsBundle), resultVar, resolver)
-          |> (filled) => bundleJoin(paramsBundle, filled)
-      () => plain()
+    ret with argument(expression = converted(with this(type = declared.soSpec, parameter = argument.expression),
+        expected, resolver), globals = concat(declared.soGlobals, argument.globals))
 
-  ret match(exprType(nw.parameter, resolver), nw.type)
-    (xtype: TypeSpec, ctype: ClassSpec) => match(soleItem(findType(resolver, ctype.name)))
-      (found: Found) => match(found.statement)
-        (cs: ClassStatement) => construct(xtype, ctype, cs)
-        (o: Statement) => emptyBundle() # unreachable
-      () => emptyBundle() # unreachable
-    (x, t) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
+  fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    let errors = union(checkSpec(type, resolver), parameter.check(resolver, None))
+
+    if !isEmpty(errors)
+      ret errors
+
+    ret match(parameter.getType(resolver), type)
+      (:TupleSpec, :ClassSpec) => noErrs()
+      (:TupleSpec, other) => oneErr(lineRef, "type must be ClassSpec")
+      (other, declared) => oneErr(lineRef, "parameter expression must be of TupleType")
+
+  fun generate(resolver: Resolver): OperationBundle
+    ret _generate(resolver, false)
+
+  fun generatePinned(resolver: Resolver): OperationBundle
+    ret _generate(resolver, true)
+
+  fun label(): String
+    ret typeLabel(type)
+
+  fun layout(): Doc
+    ret argumentsDoc(parameter)
+
+  # Generates the object, already pinned if `pinned`.
+  fun _generate(resolver: Resolver, pinned: Bool): OperationBundle
+    fun construct(argumentType: TypeSpec, classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
+      let arguments = parameter.generate(resolver) |> (bundle) => withPrefix(bundle, "args")
+      let held = StackVariable(specGenerate(argumentType, resolver), "params")
+      let result = StackVariable(specGenerate(classSpec, resolver), "result")
+
+      fun fieldMove(field: Statement, index: Int): Operation
+        ret _fieldMoveOp(field, classSpec.name, result, held, index, resolver)
+
+      fun plain(): OperationBundle
+        let start = arrayOf<Operation>(MoveOperation(Dict(), held, mustResult(arguments), false),
+            NewObjectOperation(Dict(), classSpec.name, result, None, pinned))
+
+        let operations = fold(classFields(declaration), (operations = start, index = 0),
+            (sofar, field) => (operations = push<Operation>(sofar.operations, fieldMove(field, sofar.index)),
+                index = sofar.index + 1)).operations
+
+        ret bundleJoin(arguments, bundleFull(listOf(held, result), operations, result))
+
+      # An array class pins itself for its fill (Python rejects new_pinned on one).
+      ret match(asPsLetVariant(classArrayField(declaration)))
+        (arrayField: LetStatement) => _genNewArray(declaration, arrayField, classSpec.name, held, mustResult(arguments),
+            result, resolver)
+            |> (filled) => bundleJoin(arguments, filled)
+        () => plain()
+
+    ret match(parameter.getType(resolver), type)
+      (argumentType: TypeSpec, classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
+        (found: Found) => match(found.statement)
+          (declaration: ClassStatement) => construct(argumentType, classSpec, declaration)
+          (other: Statement) => emptyBundle() # unreachable
+        () => emptyBundle() # unreachable
+      (other, spec) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
 
 fun _fieldMoveOp(field: Statement, cname: String, resultVar: RValue, paramsVar: RValue, index: Int,
     resolver: Resolver): Operation
@@ -180,17 +191,3 @@ fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar:
   ret match(asArrayFieldVariant(af.declaredType))
     (afSpec: ArrayFieldSpec) => fill(afSpec)
     () => emptyBundle() # unreachable
-
-fun genNewEnum(ne: NewEnumExpression, resolver: Resolver, pinned: Bool): OperationBundle
-  fun construct(rootSpec: TypeSpec): OperationBundle
-    let arguments = map(ne.fieldArguments, (fa) => PunArg(fa.name, fa.value))
-    ret classifyRepr(rootSpec, resolver)
-        |> (repr) => reprConstructEnumValue(repr, ne.leafName, arguments, resolver, pinned)
-  ret match(findEnum(resolver, ne.rootName))
-    (root: EnumStatement) => match(root.enumSpec)
-      (rootSpec: TypeSpec) => construct(rootSpec)
-      () => emptyBundle() # unreachable: compile always fills enumSpec before generate
-    () => emptyBundle() # unreachable
-
-# A construction argument as (declared field name, value expression).
-class [final] PunArg(paName: String, paExpr: Expression)

@@ -27,6 +27,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
@@ -281,7 +282,7 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, files: List<SourceFile>, r
   let methods = _methodsOf(candidates.classes)
 
   fun ownerOf(dot: DotExpression, scope: Resolver): String|None
-    ret match(exprType(dot.base, scope))
+    ret match(dot.base.getType(scope))
       (base: ClassSpec) if contains(get(methods, base.name) ?? Set<String>(), dot.member) => base.name
       () => None
 
@@ -398,7 +399,7 @@ fun _fieldsByPosition(statements: List<Statement>, classes: Dict<String, ClassSt
   let positions = fold(sort(keys(classes)), Dict<String, Dict<String, Int>>(), position)
 
   fun positioned(dot: DotExpression, scope: Resolver): Expression|None
-    let index = match(exprType(dot.base, scope))
+    let index = match(dot.base.getType(scope))
       (base: ClassSpec) => get(positions, base.name) ?> (fields: Dict<String, Int>) => get(fields, dot.member)
       () => None
     ret index ?> (at: Int) => with dot(index = at)
@@ -422,7 +423,7 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
   # `Beta(b: Int)` share one and the shape map holds only the last. The shape
   # map still answers if a method name is somehow shared.
   fun receiverClass(dot: DotExpression, scope: Resolver): String|None
-    ret match(exprType(dot.base, scope))
+    ret match(dot.base.getType(scope))
       (base: ClassSpec) if contains(simple.classes, base.name) => base.name
       (base: TupleSpec) => get(owners, dot.member) ?? (uid(base) == "" ? None : get(byShape, uid(base)))
       () => None
@@ -435,11 +436,14 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
   fun expressions(state: Bool, scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     ret match(node)
       (created: NewExpression(type = :TupleSpec)) => (state = state, replacement = created.parameter)
-      (call: CallExpression(function = constructor: NamedExpression)) if contains(simple.classes, constructor.name) =>
-          (state = state, replacement = call.parameter)
-      (call: CallExpression(function = dot: DotExpression)) => (state = state,
-          replacement = methodCall(call, dot, scope))
+      (call: CallExpression) => (state = state, replacement = called(call, scope))
       () => (state = state, replacement = None)
+
+  fun called(call: CallExpression, scope: Resolver): Expression|None
+    ret match(call.function)
+      (constructor: NamedExpression) if contains(simple.classes, constructor.name) => call.parameter
+      (dot: DotExpression) => methodCall(call, dot, scope)
+      () => None
 
   # An enum needs nothing: its fields are DERIVED from statements, and every
   # spec position in a statement is visited directly by this walk.
@@ -454,6 +458,7 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
 # `receiver.method(arguments)` as `Class__method(receiver, arguments)`.
 fun _liftedCall(call: CallExpression, dot: DotExpression, owner: String): Expression
   let line = call.lineRef
+
   let arguments = match(call.parameter)
     (tuple: TupleExpression) => tuple.expressions
     () => List()

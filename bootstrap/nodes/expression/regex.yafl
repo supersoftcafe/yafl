@@ -1,0 +1,48 @@
+# The Python compiler's version is in pyast/expression/literal.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A regex literal is a pattern such as `re"[0-9]+"`. lower/ast/regexes.yafl makes a global of each pattern, and puts its
+# name here instead, before anything is compiled.
+class RegexExpression(lineRef: LineRef, pattern: String): Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Regex"
+
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (regex: RegexExpression) => pattern == regex.pattern && samePlace(lineRef, regex.lineRef)
+      () => false
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret BuiltinSpec(lineRef, "str")
+
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    ret noGlobals(converted(this, expected, resolver))
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret oneErr(lineRef, "internal: regex literal was not lowered (lowering/regexes.py)")
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable: every one is a global by now
+
+  fun label(): String
+    ret pyRepr(pattern)
+
+  fun layout(): Doc
+    ret text($"re\"{pattern}\"")

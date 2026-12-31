@@ -1,0 +1,110 @@
+# The Python compiler's version is in pyast/expression/access.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
+
+# This is the use of a `let [lazy]` or `let [future]`. lower/ast/lower_lazy_lets.yafl puts one in place of each use of
+# its name. `stubName` is that name, which now stands for an object that works out the value once and keeps it. With
+# `stubOnly`, this is the object itself, because a lambda captures that and not the value. Inside a lambda,
+# `capturedClass` is the class that holds what the lambda captured.
+class LazyExpression(lineRef: LineRef, stubName: String, targetType: TypeSpec, capturedClass: String|None,
+    stubOnly: Bool): Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Lazy"
+
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (lazy: LazyExpression) => stubName == lazy.stubName
+          && eqSpec(targetType, lazy.targetType)
+          && sameText(capturedClass, lazy.capturedClass)
+          && stubOnly == lazy.stubOnly
+          && samePlace(lineRef, lazy.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret listOf<Child>(TypeChild(false, targetType))
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(targetType = typeOf(replacements))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret stubOnly ? LazyStubSpec(lineRef, targetType) : targetType
+
+  fun compile(_resolver: Resolver, _expected: TypeSpec|None): ExprOut
+    ret noGlobals(this)
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs()
+
+  fun generate(resolver: Resolver): OperationBundle
+    let representation = specGenerate(targetType, resolver)
+    let pointer = DataPointerType(false)
+
+    fun isGlobal(found: Findings): Bool
+      ret exactly(found.items, 1) && match(head(found.items))
+            (:Found(scope = :ScGlobal)) => true
+            (other) => false
+
+    fun named(): RValue
+      ret isGlobal(findData(resolver, stubName)) ? GlobalVariable(pointer, stubName) : StackVariable(pointer, stubName)
+
+    fun stub(): RValue
+      ret match(capturedClass)
+        (holder: String) => ObjectField(pointer, StackVariable(pointer, "this"), holder, stubName, None, false, false)
+        () => named()
+
+    fun force(from: RValue): OperationBundle
+      let result = StackVariable(representation, "$force_result")
+      let fetch = GlobalFunction(fetchFunctionName(representation), from, false, None, false, false)
+      let call = CallOperation(Dict(), fetch, NewStruct(List()), result, false, false, None)
+      ret bundleFull(listOf(result), arrayOf<Operation>(call), result)
+
+    ret stubOnly ? bundleValue(stub()) : force(stub())
+
+  fun label(): String
+    let holder = match(capturedClass)
+      (named: String) => $"!cap={named}"
+      () => ""
+
+    ret $"{stubName}:{typeLabel(targetType)}{holder}{stubOnly ? "!stub" : ""}"
+
+  fun layout(): Doc
+    ret nothing()
+
+fun irMangle(representation: CType): String
+  fun signature(fields: List<StructMember>): String
+    ret join(map(fields, (member) => $"{member.name}:{irMangle(member.type)}"), "|")
+
+  ret match(representation)
+    (:DataPointerType) => "ptr"
+    (integer: IntType) => $"i{integer.precision}"
+    (member: FloatType) => $"f{member.precision}"
+    (:FunctionPointerType) => "fun"
+    (:StringType) => "str"
+    # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]).
+    (struct: StructType) => $"s_{slice(sha1Hex(signature(struct.fields)), 0, 16)}"
+    (other: CType) => "unsupported"
+
+fun fetchFunctionName(representation: CType): String
+  ret $"lazy_fetch${irMangle(representation)}"

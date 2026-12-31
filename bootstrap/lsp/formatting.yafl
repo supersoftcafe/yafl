@@ -15,12 +15,14 @@ import System
 import System::Containers
 import System::Json
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Format::Printer
 import Bootstrap::Lsp::Documents
 import Bootstrap::Lsp::Positions
 import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
+import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
 import Bootstrap::Parse::Parser
 import Bootstrap::StdlibCandidates
@@ -92,8 +94,9 @@ fun _items(statements: List<Statement>): List<_Item>
 
 fun _item(statement: Statement): _Item
   ret match(statement)
-    (function: FunctionStatement(body = body: BlockExpression)) => _Item(statement.lineRef.line,
-        listOf(_bodyItems(body)))
+    (function: FunctionStatement) => match(bodyBlock(function))
+      (block: BlockExpression) => _Item(statement.lineRef.line, listOf(_bodyItems(block)))
+      () => _Item(statement.lineRef.line, List())
     (branch: IfStatement) => _Item(statement.lineRef.line,
         filter(listOf(_items(branch.trueBlock), _items(branch.falseBlock)), (block) => !isEmpty(block)))
     () => _Item(statement.lineRef.line, List())
@@ -101,7 +104,7 @@ fun _item(statement: Statement): _Item
 # A body's statements, and its `ret` when it has one after them.
 fun _bodyItems(body: BlockExpression): List<_Item>
   let statements = _items(body.statements)
-  let value = expressionStart(body.value).line
+  let value = body.value.start().line
   let after = match(head(takeLastOne(statements)))
     (lastItem: _Item) => value > lastItem.line
     () => value > 0

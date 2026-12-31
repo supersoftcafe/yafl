@@ -1,0 +1,126 @@
+# The Python compiler's version is in pyast/expression/pipe.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Parse::Builders
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# `subject |> stage` passes a value to a function. Only the formatter sees one, because `lowered` turns them all into
+# calls before anything is compiled. `lineRef` is where the stage is written, and the call has the same.
+class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): Expression
+  fun position(): LineRef
+    ret lineRef
+
+  # Returns the place its lowering starts: the piped value when the stage binds
+  # it (a lambda, or a call with one `_` placeholder), else the stage it calls.
+  fun start(): LineRef
+    let bindsSubject = stage is LambdaExpression || placeholderCount(stage) == 1
+    ret (bindsSubject ? subject : stage).start()
+
+  fun kind(): String
+    ret "Pipe"
+
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (pipe: PipeExpression) =>
+          subject.equals(pipe.subject) && stage.equals(pipe.stage) && samePlace(lineRef, pipe.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret expressionChildren(listOf(subject, stage))
+
+  fun withChildren(replacements: List<Child>): Expression
+    let expressions = expressionsOf(replacements)
+    ret with this(subject = forceNth(expressions, 0), stage = forceNth(expressions, 1))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret None # unreachable: lowered before anything asks
+
+  fun compile(_resolver: Resolver, _expected: TypeSpec|None): ExprOut
+    ret noGlobals(this) # unreachable
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs() # unreachable
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret emptyBundle() # unreachable
+
+  # A lambda stage beta-reduces to a Block binding its parameters from the
+  # subject; a call stage with one `_` placeholder binds the subject to
+  # $pipe@hash and substitutes; any other stage becomes stage(subject), the
+  # subject wrapped in a tuple unless it is one.
+  fun lowered(): Expression|None
+    let place = stage.position()
+    let temporary = _pipeTemporaryPrefix + hash6(place.filename, place.line, place.offset)
+
+    let binding = LetStatement(place, temporary, None, List(), List(), List(), subject, None, false, "",
+        inventedAt(place))
+
+    # Replaces the stage's `_` placeholder by the intermediate.
+    fun filled(): Expression
+      fun entry(argument: TupleEntryExpression): TupleEntryExpression
+        ret _isHole(argument.value) ? with argument(value = NamedExpression(place, temporary, List())) : argument
+
+      ret match(stage)
+        (call: CallExpression(parameter = tuple: TupleExpression)) =>
+            with call(parameter = with tuple(expressions = map(tuple.expressions, entry)))
+        () => stage
+
+    # Beta-reduces without capturing a name, as parser.py does: the outer block
+    # binds the subject to the intermediate, and an inner block binds the
+    # lambda's parameters from that name: one target binds it directly, several
+    # destructure it.
+    fun betaReduced(stageLambda: LambdaExpression): Expression
+      let reference = NamedExpression(stageLambda.lineRef, temporary, List())
+
+      let binder = match(stageLambda.parameters)
+        (parameters: DestructureStatement) if isEmpty(dropOne(parameters.targets)) => match(head(parameters.targets))
+          (only: LetStatement) => with only(defaultValue = reference)
+          (only: Statement) => only
+          () => with parameters(defaultValue = reference)
+        (parameters: DestructureStatement) => with parameters(defaultValue = reference)
+        (other: Statement) => other
+
+      ret BlockExpression(stageLambda.lineRef, listOf(binder), stageLambda.expression, "")
+
+    if placeholderCount(stage) == 1
+      ret BlockExpression(place, listOf(binding), filled(), "")
+
+    ret match(stage)
+      (stageLambda: LambdaExpression) => BlockExpression(place, listOf(binding), betaReduced(stageLambda), "")
+      () => CallExpression(place, stage,
+          subject is TupleExpression ? subject : oneEntryTuple(subject, subject.position()), None)
+
+  fun shape(): Shape
+    ret withStage(subject, "|>", stage)
+
+  fun layout(): Doc
+    ret shapeDoc(shape())
+
+# The name of a pipeline's intermediate is `$pipe@<position hash>`, which no
+# source can write, so nothing in the piped value can resolve to it.
+let _pipeTemporaryPrefix = "$pipe@"
+
+# How many `_` placeholders a call stage's arguments hold.
+fun placeholderCount(stage: Expression): Int
+  ret match(stage)
+    (:CallExpression(parameter = tuple: TupleExpression)) => fold(tuple.expressions, 0,
+        (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
+    () => 0
+
+fun _isHole(expression: Expression): Bool
+  ret match(expression)
+    (:NamedExpression(name = *"_")) => true
+    () => false

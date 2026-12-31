@@ -440,12 +440,6 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
     fun baselineName(name: String): String
       ret get(names, name) ?? name
 
-    fun entry(item: TupleEntryExpression): TupleEntryExpression
-      ret with item(name = baselineName(item.name))
-
-    fun argument(item: FieldArgument): FieldArgument
-      ret with item(name = baselineName(item.name))
-
     fun statement(found: Statement): Statement|None
       ret match(found)
         (named: NamedStatement) if contains(names, named.name) => with named(name = baselineName(named.name))
@@ -457,18 +451,8 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
         (classType: ClassSpec) if contains(names, classType.name) => with classType(name = baselineName(classType.name))
         () => None
 
-    fun expression(found: Expression): Expression|None
-      ret match(found)
-        (named: NamedExpression) if contains(names, named.name) => with named(name = baselineName(named.name))
-        (tuple: TupleExpression) if any(tuple.expressions, (item) => contains(names, item.name)) =>
-            with tuple(expressions = map(tuple.expressions, entry))
-        (made: NewEnumExpression) if contains(names, made.rootName) || contains(names, made.leafName)
-            || any(made.fieldArguments, (item) => contains(names, item.name)) =>
-            with made(rootName = baselineName(made.rootName), leafName = baselineName(made.leafName),
-                fieldArguments = map(made.fieldArguments, argument))
-        () => None
-
-    ret isEmpty(names) ? latest : rewriteStatements(latest, Rewrite(expression, spec, statement))
+    ret isEmpty(names) ? latest
+        : rewriteStatements(latest, Rewrite((expression) => expression.renamed(names), spec, statement))
 
   ret renamed(renames(declared(earlier), declared(latest)))
 

@@ -1,0 +1,58 @@
+# The Python compiler's version is in pyast/expression/literal.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A Bool literal is `true` or `false`. Only the compiler makes one, because in a program those two are names, which the
+# library declares.
+class BoolExpression(lineRef: LineRef, value: Bool): Expression|LiteralValue
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Bool"
+
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (bool: BoolExpression) => value == bool.value && samePlace(lineRef, bool.lineRef)
+      () => false
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret BuiltinSpec(lineRef, "bool")
+
+  # A literal's only conversion is boxing into a union slot.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    ret noGlobals(converted(this, expected, resolver))
+
+  fun check(_resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret noErrs()
+
+  fun generate(_resolver: Resolver): OperationBundle
+    ret bundleValue(IntegerConstant(value ? 1 : 0, 8))
+
+  fun label(): String
+    ret value ? "True" : "False"
+
+  fun layout(): Doc
+    ret text(value ? "true" : "false")
+
+  fun truth(): Bool|None
+    ret value
+
+  fun isLiteral(): Bool
+    ret true
+
+  fun literalAt(line: LineRef): Expression
+    ret with this(lineRef = line)

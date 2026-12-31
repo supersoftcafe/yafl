@@ -12,13 +12,12 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Expression::Access
-import Bootstrap::Nodes::Expression::Conversion
 import Bootstrap::Nodes::Statement::ClassDef
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
@@ -56,7 +55,7 @@ fun compileLet(binding: LetStatement, resolver: Resolver): StmtOut
 
 fun _initType(init: ExprOut|None, resolver: Resolver): TypeSpec|None
   ret match(init)
-    (compiled: ExprOut) => exprType(compiled.expression, resolver)
+    (compiled: ExprOut) => compiled.expression.getType(resolver)
     () => None
 
 # A destructure propagates the parent tuple's entry types onto its targets: a
@@ -122,14 +121,14 @@ fun _isLetAttribute(name: String): Bool
 fun _mismatchErrors(init: Expression|None, written: TypeSpec|None, lineRef: LineRef,
     resolver: Resolver): Set<Diagnostic>
   ret match(init, written)
-    (value: Expression, want: TypeSpec) => match(exprType(value, resolver))
+    (value: Expression, want: TypeSpec) => match(value.getType(resolver))
       (actual: TypeSpec) if triFalse(assignableInScope(resolver, want, actual)) => oneErr(lineRef, "Incorrect type")
       () => noErrs()
     () => noErrs()
 
 fun _valueErrors(init: Expression|None, written: TypeSpec|None, resolver: Resolver): Set<Diagnostic>
   ret match(init)
-    (value: Expression) => checkExpr(value, resolver, written)
+    (value: Expression) => value.check(resolver, written)
     () => noErrs()
 
 # The rules every binding shares, a let and a destructure alike (Python's
@@ -237,7 +236,7 @@ fun letGlobalCodegen(l: BindingStatement, resolver: Resolver): LetCodegenOut
   fun lazy(): Global
     let xtype = specGenerateOpt(l.declaredType, resolver)
     let closure = match(l.defaultValue)
-      (value: Expression) => mustResult(genExpr(value, resolver))
+      (value: Expression) => mustResult(value.generate(resolver))
       () => NullPointer() # unreachable: [lazy] requires an initialiser
     let init = NewStruct(listOf(NamedValue("flag", NullPointer()), NamedValue("closure", closure),
         NamedValue("value", ZeroOf(xtype))))
@@ -248,7 +247,7 @@ fun letGlobalCodegen(l: BindingStatement, resolver: Resolver): LetCodegenOut
   fun plain(): Global
     let xtype = specGenerateOpt(l.declaredType, resolver)
     ret match(l.defaultValue)
-      (value: Expression) => Global(l.name, xtype, mustResult(genExprTo(value, resolver, l.declaredType)), None)
+      (value: Expression) => Global(l.name, xtype, mustResult(value.generateTo(resolver, l.declaredType)), None)
       () => Global(l.name, xtype, None, None)
 
   if isDeferredInit(l)
@@ -310,17 +309,18 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
 
   # Literals, tuples of constants, unit references.
   fun generated(): StaticInitialiser
-    let b = genExpr(x, resolver)
+    let b = x.generate(resolver)
     ret pure(b) ? StaticInitialiser(b.resultVariable, List()) : _notStatic
 
-  fun converted2(cv: ConvertExpression, inner: StaticInitialiser, value: RValue): StaticInitialiser
-    let b = emitConversion(value, exprType(cv.inner, resolver), cv.target, resolver)
+  # Returns the initialiser of `x`, a conversion of `source`.
+  fun converted2(source: Expression, inner: StaticInitialiser, value: RValue): StaticInitialiser
+    let b = emitConversion(value, source.getType(resolver), x.getType(resolver), resolver)
     ret pure(b) ? with inner(value = b.resultVariable) : _notStatic
 
-  fun conversion(cv: ConvertExpression): StaticInitialiser
-    let inner = _staticValue(cv.inner, resolver, chasing, hint)
+  fun conversion(source: Expression): StaticInitialiser
+    let inner = _staticValue(source, resolver, chasing, hint)
     ret match(inner.value)
-      (value: RValue) => converted2(cv, inner, value)
+      (value: RValue) => converted2(source, inner, value)
       () => _notStatic
 
   fun field(st: (ok: Bool, i: Int, pairs: List<NamedValue>, globals: List<Global>), argument: TupleEntryExpression,
@@ -384,15 +384,15 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
     ret borrowed2.value is None ? generated() : borrowed2
 
   ret match(x)
-    (c: CallExpression) => match(c.function, c.parameter)
-      (nm: NamedExpression, arguments: TupleExpression) => construction(nm.name, arguments)
-      (f, a) => _notStatic
-    (nw: NewExpression) => match(nw.type, nw.parameter)
-      (ct: ClassSpec, arguments: TupleExpression) => construction(ct.name, arguments)
-      (t, a) => _notStatic
-    (cv: ConvertExpression) => conversion(cv)
-    (nm: NamedExpression) => reference(nm.name)
-    (o: Expression) => generated()
+    (call: CallExpression) => match(call.function, call.parameter)
+      (constructor: NamedExpression, arguments: TupleExpression) => construction(constructor.name, arguments)
+      () => _notStatic
+    (created: NewExpression) => match(created.type, created.parameter)
+      (cls: ClassSpec, arguments: TupleExpression) => construction(cls.name, arguments)
+      () => _notStatic
+    (converted: ConvertExpression) => conversion(converted.inner)
+    (name: NamedExpression) => reference(name.name)
+    () => generated()
 
 # The two halves of a deferred-init let. The stub is allocated at block entry,
 # so forward references inside other lazies see its slot pointing at a real
@@ -437,7 +437,7 @@ fun genLazyPopulate(st: Statement, resolver: Resolver): OperationBundle
 
 fun _genExprToOpt(x: Expression|None, resolver: Resolver, expected: None|TypeSpec): OperationBundle
   ret match(x)
-    (e: Expression) => genExprTo(e, resolver, expected)
+    (e: Expression) => e.generateTo(resolver, expected)
     () => emptyBundle()
 
 fun stubClassName(t: CType): String

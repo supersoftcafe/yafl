@@ -1,73 +1,24 @@
-# bootstrap/check_expr.yafl — Expression.check per kind, ported from the
-# check() methods in compiler/pyast/expression/. Message strings VERBATIM.
-#
-# LAYOUT: each node kind's own check lives with the rest of that node in
-# bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
-# helpers several node kinds share.
+# bootstrap/check_expr.yafl — what the check of several kinds of expression
+# uses: types as an error message shows them, and the names that a statement
+# declares, uses and needs. Message strings VERBATIM, from
+# compiler/pyast/expression/.
 namespace Bootstrap::Frontend::CheckExpr
 
 import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Expression::Access
-import Bootstrap::Nodes::Expression::Call
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
-import Bootstrap::Types::CheckTypes
 
-
-# ── NamedExpression ─────────────────────────────────────────────────────────
-
-# Duplicate-route resolutions of one statement are ONE candidate here (only in
-# check; compile and get_type keep the raw multiplicity as an unresolved
-# signal).
+# Returns `names` in the same order, each of them once.
 fun dedupeStrs(names: List<String>): List<String>
   ret fold(names, List<String>(), addNameOnce)
-
-
-# ── DotExpression ───────────────────────────────────────────────────────────
-
-fun checkDot(dot: DotExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  # A member's namespace is its class's or enum's (#17).
-  fun privacy(owner: String): Set<Diagnostic>
-    let ownerNs = namespaceOf(owner)
-    ret canSee(viewerNamespace(resolver), ownerNs, dot.member) ? noErrs()
-        : oneErr(dot.lineRef, privateMessage(dot.member, ownerNs))
-
-  fun classMember(cls: ClassSpec): Set<Diagnostic>
-    fun among(datas: List<Found>): Set<Diagnostic>
-      if isEmpty(datas)
-        ret oneErr(dot.lineRef, $"Could not find a field named {dot.member}")
-      let narrowed = narrowedByCall(datas, expected, resolver)
-      if isEmpty(narrowed)
-        ret noMatchErrs(dot.lineRef, dot.member, expected, datas)
-      if isMoreThanOne(narrowed)
-        ret shapeKnown(expected) ? oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}") : noErrs()
-      ret privacy(cls.name)
-
-    ret match(soleItem(findType(resolver, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => among(classFindData(declared, resolver, dot.member).items)
-      () => noErrs()
-
-  fun enumField(enumeration: EnumSpec): Set<Diagnostic>
-    ret match(enumMember(resolver, enumeration, dot.member))
-      (:NfHit) => privacy(enumeration.rootName)
-      (:NfAmbiguous) => oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}")
-      (:NfMiss) => oneErr(dot.lineRef, $"Could not find field {dot.member}")
-
-  ret match(exprType(dot.base, resolver))
-    (tuple: TupleSpec) =>
-        dotTupleEntry(dot, tuple.entries) is Int ? noErrs() : oneErr(dot.lineRef, $"Could not find field {dot.member}")
-    (cls: ClassSpec) => classMember(cls)
-    (enumeration: EnumSpec) => enumField(enumeration)
-    () => noErrs()
 
 
 # ── types as the author writes them (_type_str) ─────────────────────────────
@@ -199,15 +150,6 @@ fun namesAlwaysRead(statement: Statement): Set<String>
 # `conditional` every part that runs only on some paths. Every other node is
 # kept, so its references count.
 fun _withoutParts(statement: Statement, conditional: Bool): Statement
-  fun expression(x: Expression): Expression|None
-    ret match(x)
-      (closure: LambdaExpression) => NothingExpression(closure.lineRef)
-      (choice: TernaryExpression) if conditional => with choice(trueResult = NothingExpression(choice.lineRef),
-          falseResult = NothingExpression(choice.lineRef))
-      (coalesce: CoalesceExpression) if conditional => with coalesce(fallback = NothingExpression(coalesce.lineRef))
-      (matched: MatchExpression) if conditional => with matched(arms = List<MatchArm>())
-      () => None
-
   fun branches(st: Statement): Statement|None
     ret match(st)
       (nested: FunctionStatement) => with nested(body = NothingExpression(nested.lineRef))
@@ -215,4 +157,4 @@ fun _withoutParts(statement: Statement, conditional: Bool): Statement
           falseBlock = List<Statement>())
       () => None
 
-  ret rewriteStatement(statement, Rewrite(expression, keepSpec, branches))
+  ret rewriteStatement(statement, Rewrite((expression) => expression.withoutParts(conditional), keepSpec, branches))

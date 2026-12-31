@@ -6,8 +6,6 @@
 # structural equality of the AST as its termination test (see equality.yafl):
 # the tree is the whole state, and every type is a function of it.
 #
-# The expression half (get_type over Expression) lands with the expression pass.
-#
 # LAYOUT: each node kind's own get_type lives with the rest of that node in
 # bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
 # helpers several node kinds share.
@@ -20,12 +18,9 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileExpr
-import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Access
-import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types::Algebra
 
 # A destructure IS a tuple type, a nested destructure an entry of its own, and
 # this is where a parameter's `= literal` default surfaces, into the
@@ -84,41 +79,9 @@ fun intBuiltin(precision: Int): String
 fun floatBuiltin(precision: Int): String
   ret precision == 32 ? "float32" : "float64"
 
-# Every arm is a branch: the same rule as a ternary. Each body types under its
-# arm's OWN bindings (get_body_type): position 0's name, a local of the arm's
-# type_spec, then each extra position's name at its declared type. An else arm
-# binds nothing here; only compile, which knows the subject type, can bind it.
-fun typeOfMatch(matched: MatchExpression, resolver: Resolver): TypeSpec|None
-  ret branchType(map(matched.arms, (arm) => exprType(arm.body, armBodyScope(arm, resolver))), resolver)
 
 fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
   ret listOf<TypeSpec|None>(a, b)
-
-# A generic callee whose result IS one of its own placeholders (bare, or a
-# member of the result union, as `head`'s `T|None`) has no result type until
-# its arguments are typed and bind it: reported now, that hole reaches a
-# receiver's inferred type as a union member no later answer can fill. A
-# placeholder INSIDE a named type (`put`'s `Dict<K,V>`) is a shape, and
-# inference fills it from siblings (call.py get_type).
-fun callResultType(call: CallExpression, result: TypeSpec|None, resolver: Resolver): TypeSpec|None
-  fun freeHole(sp: TypeSpec): Bool
-    ret match(sp)
-      (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.name, resolver)
-      () => false
-
-  fun holeMember(sp: TypeSpec): Bool
-    ret match(sp)
-      (combination: CombinationSpec) => any(reprMembers(combination), freeHole)
-      () => freeHole(sp)
-
-  fun argumentsConcrete(): Bool
-    ret match(exprType(call.parameter, resolver))
-      (arguments: TypeSpec) => isConcrete(arguments)
-      () => false
-
-  ret match(result)
-    (sp: TypeSpec) => holeMember(sp) && !argumentsConcrete() ? None : sp
-    () => None
 
 fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|None
   fun entry(entries: List<TupleEntrySpec>): TypeSpec|None

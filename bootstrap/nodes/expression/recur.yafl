@@ -1,0 +1,102 @@
+# The Python compiler's version is in pyast/expression/loop.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::GenFrame
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# This goes back to the start of the `LoopExpression` it is in, with new values for its parameters, and so has no value
+# itself. `index` is its number in the function, which makes the names of its labels unique.
+class RecurExpression(lineRef: LineRef, arguments: List<Expression>, index: Int): Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Recur"
+
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (recur: RecurExpression) => index == recur.index
+          && eqBy(arguments, recur.arguments, (mine, its) => mine.equals(its))
+          && samePlace(lineRef, recur.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret expressionChildren(arguments)
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(arguments = expressionsOf(replacements))
+
+  fun getType(_resolver: Resolver): TypeSpec|None
+    ret None
+
+  fun compile(_resolver: Resolver, _expected: TypeSpec|None): ExprOut
+    ret noGlobals(this)
+
+  fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
+    ret fold(arguments, noErrs(), (errors, argument) => union(errors, argument.check(resolver, None)))
+
+  fun generate(resolver: Resolver): OperationBundle
+    fun [tail] loopFrame(scope: Resolver): FrLoop|None
+      ret match(scope)
+        (generated: RGen) => match(generated.rgFrame)
+          (loop: FrLoop) => loop
+          (:FrBlock) => loopFrame(generated.rlParent)
+        (:RRoot) => None
+        (layer: RLayer) => loopFrame(layer.rlParent)
+
+    fun jumpBack(loop: FrLoop): OperationBundle
+      # Read the frame's lists ONCE here (a FrLoop lives in the GenFrame union;
+      # re-reading its List fields per argument re-narrows through the union each
+      # time, which mis-reads the packed slot).
+      let representations = loop.flParamCTypes
+      let specs = loop.flParamSpecs
+      let tag = loop.flTag
+      let number = index
+
+      fun argument(sofar: (position: Int, bundle: OperationBundle, inputs: List<RValue>),
+          value: Expression): (position: Int, bundle: OperationBundle, inputs: List<RValue>)
+        let generated = value.generateTo(resolver, forceNth<TypeSpec>(specs, sofar.position))
+            |> (bundle) => withPrefix(bundle, $"recur{sofar.position}")
+
+        let input = StackVariable(forceNth(representations, sofar.position), $"phiin${tag}${number}${sofar.position}")
+        let move = arrayOf<Operation>(MoveOperation(Dict(), input, mustResult(generated), false))
+
+        ret (position = sofar.position + 1,
+            bundle = bundleJoin(sofar.bundle, bundleJoin(generated, bundleFull(listOf(input), move, None))),
+            inputs = append(sofar.inputs, input))
+
+      # The phi inputs are POSITIONAL — one per recur argument, in argument order.
+      let arguments = fold(this.arguments, (position = 0, bundle = emptyBundle(), inputs = List<RValue>()), argument)
+      let exitLabel = $"recurexit{number}${tag}"
+      let leave = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), $"loophead${tag}"))
+
+      # Python's return omits exit_sources (OperationBundle default: empty), even
+      # though generating an argument could carry one forward; ported exactly.
+      ret with arguments.bundle(operations = pushAll<Operation>(arguments.bundle.operations, leave),
+          resultVariable = None,
+          recurSources = append(arguments.bundle.recurSources, RecurSource(exitLabel, arguments.inputs)),
+          exitSources = List())
+
+    ret match(loopFrame(resolver))
+      (loop: FrLoop) => jumpBack(loop)
+      () => emptyBundle() # unreachable: RecurExpression only ever appears inside its LoopExpression
+
+  fun label(): String
+    ret String(index)
+
+  fun layout(): Doc
+    ret nothing()

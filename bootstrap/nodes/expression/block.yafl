@@ -1,24 +1,25 @@
-# bootstrap/nodes/expression/block.yafl — BlockExpression: every question the
-# compiler asks of this node kind, in one place (Python's pyast/expression/block.py).
-namespace Bootstrap::Nodes::Expression::Block
+# The Python compiler's version is in pyast/expression/block.py.
+namespace Bootstrap::Nodes::Expression
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::GenFrame
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
-import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Expression::BuiltinOp
+import Bootstrap::Lower::Ast::AstInline
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Statement::Control
-import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -29,121 +30,198 @@ import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
-# A block defers to its VALUE: the receiver's type threads through to it, and
-# the block's own type is the value's. Its lets are in scope for its
-# statements and for its value.
-fun compileBlock(bk: BlockExpression, outer: Resolver, expected: None|TypeSpec): ExprOut
-  # Its functions are marked inner, then any else-if chains among the
-  # statements fold (each if's branches fold their own).
-  # Every statement receives the block's expected type: that is how a `ret`
-  # inside an if branch sees the function's return type. The statements compile
-  # in order, each seeing its earlier siblings as compiled this pass (#188); the
-  # value sees the whole new block.
-  let ss = innerFunctionsMarked(bk.statements)
-      |> (marked) => collapseElseIf(marked)
-      |> (stmts) => compileScoped(stmts, outer, expected)
-  let value = compileExpr(bk.value, blockScope(ss.statements, outer), expected)
-  ret ExprOut(with bk(statements = ss.statements, value = value.expression), concat(ss.globals, value.globals),
-      withoutLocals(mergeHints(ss.hints, value.hints), ss.statements))
+# A block is some statements and then a value, as in the body of a function. A `ret` inside it, say in an `if`, ends the
+# block early with a value of its own. `tag` makes the names of its labels unique, and lower/ast/block_exits.yafl sets
+# it.
+class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expression, tag: String): Expression
+  fun position(): LineRef
+    ret lineRef
 
-fun checkBlock(bk: BlockExpression, outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  let r = blockScope(bk.statements, outer)
-  let stmtErrs = fold(bk.statements, noErrs(), (errors, st) => union(errors, checkStmtKind(st, r, expected)))
-  let valueErrs = checkExpr(bk.value, r, expected)
+  fun kind(): String
+    ret "Block"
 
-  fun typeErrs(): Set<Diagnostic>
-    ret match(expected, exprType(bk.value, r))
-      (want: TypeSpec, got: TypeSpec) if isEmpty(valueErrs) && triFalse(assignableInScope(r, want, got)) =>
-          oneErr(bk.value.lineRef, "Incorrect type")
-      (want, got) => noErrs()
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (block: BlockExpression) => tag == block.tag
+          && eqStmts(statements, block.statements)
+          && value.equals(block.value)
+          && samePlace(lineRef, block.lineRef)
+      () => false
 
-  ret union(stmtErrs,
-      union(valueErrs,
-          union(typeErrs(),
-              union(localLetErrors(bk.statements),
-                  union(unevaluableLetErrors(bk.statements, List(), listOf(bk.value)),
-                      unusedBindingWarnings(bk.statements, bk.statements, listOf(bk.value)))))))
+  # Its statements and its value both see its own lets.
+  fun children(): List<Child>
+    ret append(map<Statement, Child>(statements, (statement) => StatementChild(true, statement)),
+        ExpressionChild(true, value))
 
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(statements = statementsOf(replacements), value = expressionOf(replacements))
 
-# ── generate ────────────────────────────────────────────────────────────────
+  fun innerScope(resolver: Resolver): Resolver
+    ret blockScope(statements, resolver)
 
-fun _blockTag(bk: BlockExpression): String
-  ret length(bk.tag) == 0 ? $"blk@{hash6(bk.lineRef.filename, bk.lineRef.line, bk.lineRef.offset)}" : bk.tag
+  # The value is typed in the block's own scope: a value reading one of its lets
+  # must see it.
+  fun getType(resolver: Resolver): TypeSpec|None
+    ret value.getType(innerScope(resolver))
 
-# With no expected type, the slot is the BLOCK's type — its value typed inside
-# the block's own scope. Typing the value in the outer scope loses the block's
-# locals.
-fun genBlockTo(bk: BlockExpression, resolver: Resolver, expected: None|TypeSpec): OperationBundle
-  let slotType = match(expected)
-    (e2: TypeSpec) => expected
-    () => exprType(bk, resolver)
-  let tag = _blockTag(bk)
-  let nested = localScope(bk.statements, RGen(resolver, FrBlock(tag, slotType)))
-  let stmts = generateStatements(bk.statements, nested, None, "")
-  # The value is named apart from the statements, as each statement is from
-  # the others: a block nested in it numbers its own statements from s0 too.
-  fun value(): OperationBundle
-    ret genExprTo(bk.value, nested, slotType) |> (b) => withPrefix(b, "value")
-  let endLabel = $"blockend${tag}"
-  let ftExit = $"blockftexit${tag}"
+  # A block defers to its VALUE: the receiver's type threads through to it, and
+  # the block's own type is the value's. Its lets are in scope for its
+  # statements and for its value.
+  fun compile(outer: Resolver, expected: TypeSpec|None): ExprOut
+    # Its functions are marked inner, then any else-if chains among the
+    # statements fold (each if's branches fold their own).
+    # Every statement receives the block's expected type: that is how a `ret`
+    # inside an if branch sees the function's return type. The statements compile
+    # in order, each seeing its earlier siblings as compiled this pass (#188); the
+    # value sees the whole new block.
+    let scoped = innerFunctionsMarked(statements)
+        |> (marked) => collapseElseIf(marked)
+        |> (folded) => compileScoped(folded, outer, expected)
 
-  # `body` is all the block emitted, its result the value on falling through.
-  # A block is where `return` terminates, so no exit sources go further up;
-  # recur sources do (a [tail] recur inside an if inside the block).
-  fun assemble(body: OperationBundle, reachesEnd: Bool): OperationBundle
-    let ops = reachesEnd ? push<Operation>(body.operations, LabelOperation(Dict(), ftExit)) : body.operations
+    let value = this.value.compile(blockScope(scoped.statements, outer), expected)
 
-    fun valued(slot: TypeSpec): OperationBundle
-      let resultVar = StackVariable(specGenerate(slot, resolver), $"blockresult${tag}")
-      # The fall-through edge is the LAST phi source, matching the label order.
-      let sources = reachesEnd
-          ? append(body.exitSources, ExitSource(ftExit, body.resultVariable ?? ZeroOf(getType(resultVar))))
-          : body.exitSources
-      # Every source supplies a value in a block with a slot.
-      let incoming = map(sources, (e) => PhiSource(e.esLabel, e.esValue ?? NullPointer()))
-      ret with body(stackVariables = append(body.stackVariables, resultVar),
-          operations = pushAll<Operation>(ops,
-              arrayOf<Operation>(LabelOperation(Dict(), endLabel), PhiOperation(Dict(), resultVar, incoming))),
-          resultVariable = resultVar, exitSources = List())
+    ret ExprOut(with this(statements = scoped.statements, value = value.expression),
+        concat(scoped.globals, value.globals), withoutLocals(mergeHints(scoped.hints, value.hints), scoped.statements))
 
-    ret match(slotType)
-      (slot: TypeSpec) => valued(slot)
-      () => with body(operations = push<Operation>(ops, LabelOperation(Dict(), endLabel)), resultVariable = None,
-          exitSources = List())
+  fun check(outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    let scope = blockScope(statements, outer)
 
-  fun fallsThrough(): OperationBundle
-    let last = value()
-    let bottom = bundleBottom(last)
-    ret OperationBundle(concat(stmts.stackVariables, last.stackVariables),
-        pushAll<Operation>(stmts.operations, last.operations), bottom ? None : last.resultVariable,
-        concat(stmts.recurSources, last.recurSources), concat(stmts.exitSources, last.exitSources))
-        |> (body) => assemble(body, !bottom)
+    let statementErrors = fold(statements, noErrs(),
+        (errors, statement) => union(errors, checkStmtKind(statement, scope, expected)))
 
-  fun returnsOnly(): OperationBundle
-    let abort = AbortOperation(Dict(), "unreachable: every path through the block returned")
-    ret assemble(with stmts(operations = push<Operation>(stmts.operations, abort), resultVariable = None), false)
+    let valueErrors = value.check(scope, expected)
 
-  if isEmpty(stmts.exitSources)
-    ret bundleJoin(stmts, value())
-  ret _stmtsFallThrough(bk.statements) ? fallsThrough() : returnsOnly()
+    fun typeErrors(): Set<Diagnostic>
+      ret match(expected, value.getType(scope))
+        (want: TypeSpec, got: TypeSpec) if isEmpty(valueErrors) && triFalse(assignableInScope(scope, want, got)) =>
+            oneErr(value.position(), "Incorrect type")
+        (want, got) => noErrs()
 
-# new_pinned through an inlined construction (block.py generate_pinned): the
-# statements, then the trailing construction born pinned — only the plain
-# statements-then-value shape.
-fun genBlockPinned(bk: BlockExpression, resolver: Resolver): OperationBundle
-  let frame = FrBlock(_blockTag(bk), exprType(bk.value, resolver))
-  let nested = localScope(bk.statements, RGen(resolver, frame))
-  let stmts = generateStatements(bk.statements, nested, None, "")
-  if !isEmpty(stmts.exitSources)
-    ret emptyBundle() # unreachable: Python asserts
-  ret genPinned(bk.value, nested) |> (b) => withPrefix(b, "value") |> (b) => bundleJoin(stmts, b)
+    ret union(statementErrors,
+        union(valueErrors,
+            union(typeErrors(),
+                union(localLetErrors(statements),
+                    union(unevaluableLetErrors(statements, List(), listOf(value)),
+                        unusedBindingWarnings(statements, statements, listOf(value)))))))
+
+  fun generate(resolver: Resolver): OperationBundle
+    ret generateTo(resolver, None)
+
+  # With no expected type, the slot is the BLOCK's type — its value typed inside
+  # the block's own scope. Typing the value in the outer scope loses the block's
+  # locals.
+  fun generateTo(resolver: Resolver, expected: TypeSpec|None): OperationBundle
+    let slotType = match(expected)
+      (wanted: TypeSpec) => expected
+      () => getType(resolver)
+
+    let tag = _exitTag()
+    let nested = localScope(statements, RGen(resolver, FrBlock(tag, slotType)))
+    let before = generateStatements(statements, nested, None, "")
+
+    # The value is named apart from the statements, as each statement is from
+    # the others: a block nested in it numbers its own statements from s0 too.
+    fun value(): OperationBundle
+      ret this.value.generateTo(nested, slotType) |> (bundle) => withPrefix(bundle, "value")
+
+    let endLabel = $"blockend${tag}"
+    let fallThroughExit = $"blockftexit${tag}"
+
+    # `body` is all the block emitted, its result the value on falling through.
+    # A block is where `return` terminates, so no exit sources go further up;
+    # recur sources do (a [tail] recur inside an if inside the block).
+    fun assemble(body: OperationBundle, reachesEnd: Bool): OperationBundle
+      let operations = reachesEnd ? push<Operation>(body.operations, LabelOperation(Dict(), fallThroughExit))
+          : body.operations
+
+      fun valued(slot: TypeSpec): OperationBundle
+        let result = StackVariable(specGenerate(slot, resolver), $"blockresult${tag}")
+
+        # The fall-through edge is the LAST phi source, matching the label order.
+        let sources = reachesEnd
+            ? append(body.exitSources,
+                ExitSource(fallThroughExit, body.resultVariable ?? ZeroOf(Bootstrap::Ir::Param::getType(result))))
+            : body.exitSources
+
+        # Every source supplies a value in a block with a slot.
+        let incoming = map(sources, (source) => PhiSource(source.esLabel, source.esValue ?? NullPointer()))
+
+        ret with body(stackVariables = append(body.stackVariables, result),
+            operations = pushAll<Operation>(operations,
+                arrayOf<Operation>(LabelOperation(Dict(), endLabel), PhiOperation(Dict(), result, incoming))),
+            resultVariable = result, exitSources = List())
+
+      ret match(slotType)
+        (slot: TypeSpec) => valued(slot)
+        () => with body(operations = push<Operation>(operations, LabelOperation(Dict(), endLabel)),
+            resultVariable = None, exitSources = List())
+
+    fun fallsThrough(): OperationBundle
+      let last = value()
+      let bottom = bundleBottom(last)
+
+      ret OperationBundle(concat(before.stackVariables, last.stackVariables),
+          pushAll<Operation>(before.operations, last.operations), bottom ? None : last.resultVariable,
+          concat(before.recurSources, last.recurSources), concat(before.exitSources, last.exitSources))
+          |> (body) => assemble(body, !bottom)
+
+    fun returnsOnly(): OperationBundle
+      let abort = AbortOperation(Dict(), "unreachable: every path through the block returned")
+      ret assemble(with before(operations = push<Operation>(before.operations, abort), resultVariable = None), false)
+
+    if isEmpty(before.exitSources)
+      ret bundleJoin(before, value())
+
+    ret _fallsThrough(statements) ? fallsThrough() : returnsOnly()
+
+  # new_pinned through an inlined construction (block.py generate_pinned): the
+  # statements, then the trailing construction born pinned — only the plain
+  # statements-then-value shape.
+  fun generatePinned(resolver: Resolver): OperationBundle
+    let frame = FrBlock(_exitTag(), value.getType(resolver))
+    let nested = localScope(statements, RGen(resolver, frame))
+    let before = generateStatements(statements, nested, None, "")
+
+    if !isEmpty(before.exitSources)
+      ret emptyBundle() # unreachable: Python asserts
+
+    ret value.generatePinned(nested)
+        |> (bundle) => withPrefix(bundle, "value")
+        |> (bundle) => bundleJoin(before, bundle)
+
+  fun label(): String
+    ret tag
+
+  # Sets out a body that opens with lets: a lambda's, a match arm's or a
+  # one-line function's.
+  fun layout(): Doc
+    ret letsThenDoc(statements, value)
+
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret countStatementList(statements, value, owed, innerScope(scope), resolver, errors)
+
+  fun opened(): Opened|None
+    ret Opened(statements, value)
+
+  # Its value is in tail position, and so is every `ret` of its statements that
+  # ends this block.
+  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
+    let before = withReturnJumps(statements, name, count)
+    let last = value.withTailJumps(name, before.count)
+    ret (expression = with this(statements = before.statements, value = last.expression), count = last.count)
+
+  # Returns `tag`, or a name made from the block's place if it has none yet.
+  fun _exitTag(): String
+    ret length(tag) == 0 ? $"blk@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}" : tag
 
 # Can control reach the end of these statements, or does every path through
 # them `return`?
-fun _stmtsFallThrough(statements: List<Statement>): Bool
-  fun diverges(st: Statement): Bool
-    ret match(st)
+fun _fallsThrough(statements: List<Statement>): Bool
+  fun diverges(statement: Statement): Bool
+    ret match(statement)
       (:ReturnStatement) => true
-      (i: IfStatement) => !isEmpty(i.falseBlock) && !_stmtsFallThrough(i.trueBlock) && !_stmtsFallThrough(i.falseBlock)
-      (o: Statement) => false
+      (branch: IfStatement) =>
+          !isEmpty(branch.falseBlock) && !_fallsThrough(branch.trueBlock) && !_fallsThrough(branch.falseBlock)
+      (other: Statement) => false
+
   ret !any(statements, diverges)

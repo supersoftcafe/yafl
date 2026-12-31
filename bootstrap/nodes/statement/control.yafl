@@ -14,6 +14,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -36,11 +37,11 @@ import Bootstrap::Types::Generate
 # A return converges on the FUNCTION's return type: that is how the expected
 # type reaches every tail of the body.
 fun compileRet(returned: ReturnStatement, resolver: Resolver, retType: TypeSpec|None): StmtOut
-  let value = compileExpr(returned.value, resolver, retType)
+  let value = returned.value.compile(resolver, retType)
   ret StmtOut(with returned(value = value.expression), value.globals, value.hints)
 
 fun compileAction(action: ActionStatement, resolver: Resolver): StmtOut
-  let value = compileExpr(action.action, resolver, None)
+  let value = action.action.compile(resolver, None)
   ret StmtOut(with action(action = value.expression), value.globals, value.hints)
 
 # The value is received by the FIELD's type, so a narrower value converts into a
@@ -51,8 +52,8 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
   # the call itself) until the subject's class is known to have that array
   # field; then it is the element's ArrayReadExpression (control.py __compile_target).
   fun element(target: _ElementTarget): StmtOut
-    let base = compileExpr(target.dot.base, resolver, None)
-    let index = compileExpr(target.index, resolver, BuiltinSpec(assign.lineRef, "int32"))
+    let base = target.dot.base.compile(resolver, None)
+    let index = target.index.compile(resolver, BuiltinSpec(assign.lineRef, "int32"))
 
     fun call(): Expression
       ret match(target.call.parameter)
@@ -64,14 +65,14 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
       (cls: ClassStatement) if _isArrayFieldNamed(cls, target.dot.member) => ArrayReadExpression(target.call.lineRef,
           base.expression, index.expression)
       () => call()
-    let value = compileExpr(assign.value, resolver, exprType(compiled, resolver))
+    let value = assign.value.compile(resolver, compiled.getType(resolver))
     ret StmtOut(with assign(target = compiled, value = value.expression),
         concat(base.globals, index.globals) |> (globals) => concat(globals, value.globals),
         mergeHints(base.hints, index.hints) |> (hints) => mergeHints(hints, value.hints))
 
   fun field(): StmtOut
-    let target = compileExpr(assign.target, resolver, None)
-    let value = compileExpr(assign.value, resolver, exprType(target.expression, resolver))
+    let target = assign.target.compile(resolver, None)
+    let value = assign.value.compile(resolver, target.expression.getType(resolver))
     ret StmtOut(with assign(target = target.expression, value = value.expression), concat(target.globals, value.globals),
         mergeHints(target.hints, value.hints))
 
@@ -90,7 +91,7 @@ fun compileIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|No
   fun branch(statements: List<Statement>): StmtsOut
     ret compileScoped(collapseElseIf(innerFunctionsMarked(statements)), scope, retType)
 
-  let condition = compileExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool"))
+  let condition = conditional.condition.compile(scope, BuiltinSpec(conditional.lineRef, "bool"))
   let whenTrue = branch(conditional.trueBlock)
   let whenFalse = branch(conditional.falseBlock)
   ret StmtOut(with conditional(lets = lets.statements, condition = condition.expression, trueBlock = whenTrue.statements,
@@ -121,14 +122,14 @@ fun _elementTarget(target: Expression): _ElementTarget|None
       () => None
 
   ret match(target)
-    (call: CallExpression(function = dot: DotExpression)) => match(soleIndex(call.parameter))
-      (index: Expression) => _ElementTarget(call, dot, index)
-      () => None
+    (call: CallExpression(function = dot: DotExpression)) => soleIndex(call.parameter)
+        ?> (index: Expression) => _ElementTarget(call, dot, index)
     () => None
+
 
 # The class of `subject`'s type when it is an array class (_array_class).
 fun _arrayClassOf(subject: Expression, resolver: Resolver): ClassStatement|None
-  ret match(exprType(subject, resolver))
+  ret match(subject.getType(resolver))
     (cls: ClassSpec) => match(soleItem(findType(resolver, cls.name)))
       (:Found(statement = declared: ClassStatement)) =>
           isEmpty(arrayFieldsOf(classFields(declared), List())) ? None : declared
@@ -148,16 +149,16 @@ fun _isArrayFieldNamed(cls: ClassStatement, name: String): Bool
 # ── check ───────────────────────────────────────────────────────────────────
 
 fun checkRet(returned: ReturnStatement, resolver: Resolver, retType: TypeSpec|None): Set<Diagnostic>
-  ret match(exprType(returned.value, resolver))
+  ret match(returned.value.getType(resolver))
     (actual: TypeSpec) if triFalse(assignableInScope(resolver, retType, actual)) => oneErr(returned.lineRef,
         "Incorrect return type")
-    () => checkExpr(returned.value, resolver, retType)
+    () => returned.value.check(resolver, retType)
 
 # No value vanishes silently: a statement-position expression discards its
 # result. Unit carries nothing and is fine; anything else warns.
 fun checkAction(action: ActionStatement, resolver: Resolver): Set<Diagnostic>
-  let errors = checkExpr(action.action, resolver, None)
-  ret match(exprType(action.action, resolver))
+  let errors = action.action.check(resolver, None)
+  ret match(action.action.getType(resolver))
     (actual: TypeSpec) if !isUnitType(actual) => add(errors,
         Diagnostic(action.lineRef, "statement value is discarded — bind it to '_' to discard explicitly", true,
             "discarded-value"))
@@ -168,9 +169,10 @@ fun checkAction(action: ActionStatement, resolver: Resolver): Set<Diagnostic>
 # field's type. The compiler does not check that a pin is held.
 fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diagnostic>
   fun valueFits(): Set<Diagnostic>
-    ret match(exprType(assign.target, resolver), exprType(assign.value, resolver))
-      (field: TypeSpec, value: TypeSpec) if triFalse(assignableInScope(resolver, field, value)) => oneErr(assign.lineRef,
-          $"Incorrect type assigned to the {assign.target is ArrayReadExpression ? "element" : "field"}")
+    ret match(assign.target.getType(resolver), assign.value.getType(resolver))
+      (field: TypeSpec, value: TypeSpec) if triFalse(assignableInScope(resolver, field, value)) =>
+          oneErr(assign.lineRef,
+              $"Incorrect type assigned to the {assign.target is ArrayReadExpression ? "element" : "field"}")
       () => noErrs()
 
   fun written(cls: ClassStatement): Set<Diagnostic>
@@ -181,7 +183,7 @@ fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diag
   fun notAnArrayField(target: _ElementTarget): String
     ret match(_arrayClassOf(target.dot.base, resolver))
       (cls: ClassStatement) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.name)}'"
-      () => match(exprType(target.dot.base, resolver))
+      () => match(target.dot.base.getType(resolver))
         (cls: ClassSpec) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.name)}'"
         () => "':=' writes an element of an array field of a class instance"
 
@@ -192,7 +194,7 @@ fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diag
 
   fun target(): Set<Diagnostic>
     ret match(assign.target)
-      (dot: DotExpression) => match(writtenField(dot, "':='", resolver))
+      (dot: DotExpression) => match(dot.writtenField("':='", resolver))
         (cls: ClassStatement) => written(cls)
         (message: String) => oneErr(assign.lineRef, message)
       (read: ArrayReadExpression) => match(_arrayClassOf(read.object, resolver))
@@ -200,21 +202,21 @@ fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diag
         () => oneErr(assign.lineRef, "':=' writes an element of an array field of a class instance")
       () => other()
 
-  ret checkExpr(assign.target, resolver, None)
-      |> (errors) => union(errors, checkExpr(assign.value, resolver, None))
+  ret assign.target.check(resolver, None)
+      |> (errors) => union(errors, assign.value.check(resolver, None))
       |> (errors) => union(errors, target())
 
 fun checkIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None): Set<Diagnostic>
   let scope = ifScope(conditional, resolver)
 
   fun boolean(): Set<Diagnostic>
-    ret match(exprType(conditional.condition, scope))
+    ret match(conditional.condition.getType(scope))
       (actual: TypeSpec) if !triTrue(assignableEq(scope, BuiltinSpec(conditional.lineRef, "bool"), actual)) =>
-          oneErr(conditional.condition.lineRef, "if condition must be Bool")
+          oneErr(conditional.condition.position(), "if condition must be Bool")
       () => noErrs()
 
   ret branchChecks(conditional.lets, scope, retType, noErrs())
-      |> (errors) => union(errors, checkExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool")))
+      |> (errors) => union(errors, conditional.condition.check(scope, BuiltinSpec(conditional.lineRef, "bool")))
       |> (errors) => union(errors, boolean())
       |> (errors) => branchChecks(conditional.trueBlock, blockScope(conditional.trueBlock, scope), retType, errors)
       |> (errors) => union(errors, unevaluableLetErrors(conditional.trueBlock, List(), List()))
@@ -240,8 +242,8 @@ fun checkIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None
 # it, or an element of its array field, so the other arms are unreachable.
 fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): OperationBundle
   fun field(dot: DotExpression, declared: ClassStatement, binding: LetStatement): OperationBundle
-    let base = genExpr(dot.base, resolver)
-    let value = withPrefix(genExprTo(assign.value, resolver, exprType(assign.target, resolver)), "fas")
+    let base = dot.base.generate(resolver)
+    let value = withPrefix(assign.value.generateTo(resolver, assign.target.getType(resolver)), "fas")
     let place = ObjectField(specGenerateOpt(binding.declaredType, resolver), mustResult(base), declared.name,
         dot.member, None, false, false)
     ret bundleJoin(base, value)
@@ -259,9 +261,9 @@ fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): OperationB
   # barriers any late store owes (control.py __generate_element).
   fun element(read: ArrayReadExpression, declared: ClassStatement, elementType: TypeSpec,
       bound: String): OperationBundle
-    let base = withPrefix(genExpr(read.object, resolver), "eab")
-    let index = withPrefix(genExpr(read.index, resolver), "eai")
-    let value = withPrefix(genExprTo(assign.value, resolver, elementType), "eav")
+    let base = withPrefix(read.object.generate(resolver), "eab")
+    let index = withPrefix(read.index.generate(resolver), "eai")
+    let value = withPrefix(assign.value.generateTo(resolver, elementType), "eav")
     let baseVar = StackVariable(DataPointerType(false), "eabase")
     let indexVar = StackVariable(IntType(32), "eaindex")
     let boundField = ObjectField(IntType(32), baseVar, declared.name, bound, None, false, false)
@@ -296,7 +298,7 @@ fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): OperationB
       () => emptyBundle()
 
   ret match(assign.target)
-    (dot: DotExpression) => match(exprType(dot.base, resolver))
+    (dot: DotExpression) => match(dot.base.getType(resolver))
       (cls: ClassSpec) => fieldOf(dot, cls)
       () => emptyBundle()
     (read: ArrayReadExpression) => match(_arrayClassOf(read.object, resolver))
@@ -319,7 +321,7 @@ fun [tail] _blockFrame(resolver: Resolver): FrBlock|None
 # (exit-label, value) pair flows up via exit_sources.
 fun genRet(returned: ReturnStatement, resolver: Resolver): OperationBundle
   fun exit(frame: FrBlock): OperationBundle
-    let value = genExprTo(returned.value, resolver, frame.fbResultType)
+    let value = returned.value.generateTo(resolver, frame.fbResultType)
     # The value itself transferred control away (a [tail] recur, an inner
     # return): no fall-through to jump from, and the block Phi must not receive
     # a source for this dead edge.
@@ -355,7 +357,7 @@ fun genIf(conditional: IfStatement, resolver: Resolver, expected: TypeSpec|None)
     ret generateStatements(statements, localScope(statements, scope), expected, prefix)
 
   let lets = generateStatements(conditional.lets, scope, expected, "L")
-  let condition = withPrefix(genExpr(conditional.condition, scope), "cond")
+  let condition = withPrefix(conditional.condition.generate(scope), "cond")
   let whenTrue = branch(conditional.trueBlock, "T")
   let whenFalse = branch(conditional.falseBlock, "F")
   let dispatch = arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condition), false),

@@ -1,88 +1,185 @@
-# bootstrap/nodes/expression/ternary.yafl — TernaryExpression: every question the
-# compiler asks of this node kind, in one place (Python's pyast/expression/ternary.py).
-namespace Bootstrap::Nodes::Expression::Ternary
+# The Python compiler's version is in pyast/expression/ternary.py.
+namespace Bootstrap::Nodes::Expression
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
-import Bootstrap::Nodes::Expression
+import Bootstrap::Lower::Ast::Drops
+import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
-# A branch threads the receiver's type into BOTH sides — each arm owns its own
-# conversion. A ternary is a two-arm match: the same rules apply.
-# With no receiver (a match subject, say) the ternary is its own: its arms land
-# in its branch type, so it owns their conversion into it — the result slot
-# generate sizes from that type would otherwise meet an unconverted arm.
-# Conversion only: its own, still-settling type is no evidence about the arms.
-fun compileTernary(te: TernaryExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
-  let cond = compileExpr(te.condition, resolver, BuiltinSpec(te.lineRef, "bool"))
-  let own = match(expected)
-    (e2: TypeSpec) => None
-    () => exprType(te, resolver)
-  let t2 = convertedOut(compileExpr(te.trueResult, resolver, expected), own, resolver)
-  let f = convertedOut(compileExpr(te.falseResult, resolver, expected), own, resolver)
-  ret ExprOut(with te(condition = cond.expression, trueResult = t2.expression, falseResult = f.expression),
-      concat(cond.globals, concat(t2.globals, f.globals)),
-      mergeHints(cond.hints, mergeHints(t2.hints, f.hints)))
+# A ternary is `condition ? trueResult : falseResult`. The parser also makes `a && b` into `a ? b : false`, and `a || b`
+# into `a ? true : b`.
+class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Expression,
+    falseResult: Expression): Expression
+  fun position(): LineRef
+    ret lineRef
 
-fun checkTernary(te: TernaryExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  let condErr = checkExpr(te.condition, resolver, BuiltinSpec(syntheticLine("none", 0, 0), "bool"))
-  let trueErr = checkExpr(te.trueResult, resolver, expected)
-  let falseErr = checkExpr(te.falseResult, resolver, expected)
-  let selfErr = match(exprType(te, resolver))
-    (t2: TypeSpec) => noErrs()
-    () => oneErr(te.lineRef, "Failed to resolve type of ternery expression")
-  ret union(condErr, union(trueErr, union(falseErr, selfErr)))
+  fun start(): LineRef
+    ret condition.start()
 
+  fun kind(): String
+    ret "Ternary"
 
-# ── generate ────────────────────────────────────────────────────────────────
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (ternary: TernaryExpression) => condition.equals(ternary.condition)
+          && trueResult.equals(ternary.trueResult)
+          && falseResult.equals(ternary.falseResult)
+          && samePlace(lineRef, ternary.lineRef)
+      () => false
 
-fun genTernary(te: TernaryExpression, resolver: Resolver, expected: None|TypeSpec): OperationBundle
-  let slotType = match(expected)
-    (e2: TypeSpec) => expected
-    () => exprType(te, resolver)
-  fun part(b: OperationBundle, prefix: String): OperationBundle
-    ret withPrefix(b, prefix)
-  let condBundle = genExpr(te.condition, resolver) |> (b) => part(b, "cond")
-  let falseBundle = genExprTo(te.falseResult, resolver, slotType) |> (b) => part(b, "F")
-  let trueBundle = genExprTo(te.trueResult, resolver, slotType) |> (b) => part(b, "T")
-  let fBottom = bundleBottom(falseBundle)
-  let branch = bundleOps(arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condBundle), false),
-      LabelOperation(Dict(), "F_branch")))
-  let falseArm = bundleJoin(condBundle, branch) |> (b) => bundleJoin(b, falseBundle)
+  fun children(): List<Child>
+    ret expressionChildren(listOf(condition, trueResult, falseResult))
 
-  # One arm never falls through: the other's value is the result, with no Phi.
-  fun oneArm(): OperationBundle
-    let enter = bundleOp1(LabelOperation(Dict(), "T_branch"))
-    if fBottom
-      ret falseArm |> (b) => bundleJoin(b, enter) |> (b) => bundleJoin(b, trueBundle)
-    ret falseArm
-        |> (b) => bundleJoin(b,
-            bundleOps(arrayOf<Operation>(JumpOperation(Dict(), "join"), LabelOperation(Dict(), "T_branch"))))
-        |> (b) => bundleJoin(b, trueBundle)
-        |> (b) => bundleJoin(b,
-            bundleFull(List(), arrayOf<Operation>(LabelOperation(Dict(), "join")), falseBundle.resultVariable))
+  fun withChildren(replacements: List<Child>): Expression
+    let expressions = expressionsOf(replacements)
 
-  fun bothArms(): OperationBundle
-    let resultVar = StackVariable(specGenerateOpt(slotType, resolver), "result")
-    let phi = PhiOperation(Dict(), resultVar,
-        listOf(PhiSource("F_exit", mustResult(falseBundle)), PhiSource("T_exit", mustResult(trueBundle))))
-    let between = arrayOf<Operation>(LabelOperation(Dict(), "F_exit"), JumpOperation(Dict(), "join"),
-        LabelOperation(Dict(), "T_branch"))
-    let join2 = arrayOf<Operation>(LabelOperation(Dict(), "T_exit"), LabelOperation(Dict(), "join"), phi)
-    ret falseArm
-        |> (b) => bundleJoin(b, bundleOps(between))
-        |> (b) => bundleJoin(b, trueBundle)
-        |> (b) => bundleJoin(b, bundleFull(listOf(resultVar), join2, resultVar))
+    ret with this(condition = forceNth(expressions, 0), trueResult = forceNth(expressions, 1),
+        falseResult = forceNth(expressions, 2))
 
-  ret fBottom || bundleBottom(trueBundle) ? oneArm() : bothArms()
+  fun getType(resolver: Resolver): TypeSpec|None
+    ret branchType(twoTypes(trueResult.getType(resolver), falseResult.getType(resolver)), resolver)
+
+  # A branch threads the receiver's type into BOTH sides — each arm owns its own
+  # conversion. A ternary is a two-arm match: the same rules apply.
+  # With no receiver (a match subject, say) the ternary is its own: its arms land
+  # in its branch type, so it owns their conversion into it — the result slot
+  # generate sizes from that type would otherwise meet an unconverted arm.
+  # Conversion only: its own, still-settling type is no evidence about the arms.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    let first = condition.compile(resolver, BuiltinSpec(lineRef, "bool"))
+
+    let own = match(expected)
+      (wanted: TypeSpec) => None
+      () => getType(resolver)
+
+    let whenTrue = convertedOut(trueResult.compile(resolver, expected), own, resolver)
+    let whenFalse = convertedOut(falseResult.compile(resolver, expected), own, resolver)
+
+    ret ExprOut(with this(condition = first.expression, trueResult = whenTrue.expression,
+        falseResult = whenFalse.expression), concat(first.globals, concat(whenTrue.globals, whenFalse.globals)),
+        mergeHints(first.hints, mergeHints(whenTrue.hints, whenFalse.hints)))
+
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    let conditionErrors = condition.check(resolver, BuiltinSpec(syntheticLine("none", 0, 0), "bool"))
+    let trueErrors = trueResult.check(resolver, expected)
+    let falseErrors = falseResult.check(resolver, expected)
+
+    let ownErrors = match(getType(resolver))
+      (own: TypeSpec) => noErrs()
+      () => oneErr(lineRef, "Failed to resolve type of ternery expression")
+
+    ret union(conditionErrors, union(trueErrors, union(falseErrors, ownErrors)))
+
+  fun generate(resolver: Resolver): OperationBundle
+    ret generateTo(resolver, None)
+
+  fun generateTo(resolver: Resolver, expected: TypeSpec|None): OperationBundle
+    let slotType = match(expected)
+      (wanted: TypeSpec) => expected
+      () => getType(resolver)
+
+    fun part(bundle: OperationBundle, prefix: String): OperationBundle
+      ret withPrefix(bundle, prefix)
+
+    let first = condition.generate(resolver) |> (bundle) => part(bundle, "cond")
+    let whenFalse = falseResult.generateTo(resolver, slotType) |> (bundle) => part(bundle, "F")
+    let whenTrue = trueResult.generateTo(resolver, slotType) |> (bundle) => part(bundle, "T")
+    let falseLeaves = bundleBottom(whenFalse)
+
+    let branch = bundleOps(arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(first), false),
+        LabelOperation(Dict(), "F_branch")))
+
+    let falseArm = bundleJoin(first, branch) |> (bundle) => bundleJoin(bundle, whenFalse)
+
+    # One arm never falls through: the other's value is the result, with no Phi.
+    fun oneArm(): OperationBundle
+      let enter = bundleOp1(LabelOperation(Dict(), "T_branch"))
+
+      if falseLeaves
+        ret falseArm |> (bundle) => bundleJoin(bundle, enter) |> (bundle) => bundleJoin(bundle, whenTrue)
+
+      ret falseArm
+          |> (bundle) => bundleJoin(bundle,
+              bundleOps(arrayOf<Operation>(JumpOperation(Dict(), "join"), LabelOperation(Dict(), "T_branch"))))
+          |> (bundle) => bundleJoin(bundle, whenTrue)
+          |> (bundle) => bundleJoin(bundle,
+              bundleFull(List(), arrayOf<Operation>(LabelOperation(Dict(), "join")), whenFalse.resultVariable))
+
+    fun bothArms(): OperationBundle
+      let result = StackVariable(specGenerateOpt(slotType, resolver), "result")
+
+      let phi = PhiOperation(Dict(), result,
+          listOf(PhiSource("F_exit", mustResult(whenFalse)), PhiSource("T_exit", mustResult(whenTrue))))
+
+      let between = arrayOf<Operation>(LabelOperation(Dict(), "F_exit"), JumpOperation(Dict(), "join"),
+          LabelOperation(Dict(), "T_branch"))
+
+      let together = arrayOf<Operation>(LabelOperation(Dict(), "T_exit"), LabelOperation(Dict(), "join"), phi)
+
+      ret falseArm
+          |> (bundle) => bundleJoin(bundle, bundleOps(between))
+          |> (bundle) => bundleJoin(bundle, whenTrue)
+          |> (bundle) => bundleJoin(bundle, bundleFull(listOf(result), together, result))
+
+    ret falseLeaves || bundleBottom(whenTrue) ? oneArm() : bothArms()
+
+  # Returns `a || b` or `a && b` if one side is the literal that the parser puts there for them.
+  fun shape(): Shape
+    ret trueResult.truth() ?? false ? ShBinary("||", condition, falseResult, precedenceOr)
+        : !(falseResult.truth() ?? true) ? ShBinary("&&", condition, trueResult, precedenceAnd)
+        : ShTernary(condition, trueResult, falseResult)
+
+  fun layout(): Doc
+    ret shapeDoc(shape())
+
+  fun withoutParts(conditional: Bool): Expression|None
+    ret conditional ? with this(trueResult = NothingExpression(lineRef), falseResult = NothingExpression(lineRef))
+        : None
+
+  # Counts the condition, then the two results as alternative paths.
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    let first = condition.countUses(owed, scope, resolver, errors)
+    let whenTrue = trueResult.countUses(owed, scope, resolver, first.errors)
+    let whenFalse = falseResult.countUses(owed, scope, resolver, whenTrue.errors)
+    let merged = mergedUses(whenTrue.counts, whenFalse.counts, lineRef, whenFalse.errors)
+    ret with merged(counts = addedCounts(first.counts, merged.counts))
+
+  # A drop goes in the result that does not consume it when the other does. The
+  # condition runs either way, so a result using it again is the checker's error.
+  fun withBranchDrops(variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
+    let whenTrue = mentions(trueResult, variable.name)
+    let whenFalse = mentions(falseResult, variable.name)
+
+    if mentions(condition, variable.name)
+      ret (state = whenTrue || whenFalse ? misfit : state, replacement = None)
+
+    if whenTrue == whenFalse
+      ret (state = state, replacement = None)
+
+    ret (state = with state(did = true),
+        replacement = whenTrue ? with this(falseResult = withDrops(falseResult, listOf(variable)))
+            : with this(trueResult = withDrops(trueResult, listOf(variable))))
+
+  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
+    let whenTrue = trueResult.withTailJumps(name, count)
+    let whenFalse = falseResult.withTailJumps(name, whenTrue.count)
+
+    ret (expression = with this(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
+        count = whenFalse.count)

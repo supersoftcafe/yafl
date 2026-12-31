@@ -1,0 +1,273 @@
+# The Python compiler's version is in pyast/expression/access.py.
+namespace Bootstrap::Nodes::Expression
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Narrowed
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
+
+# `base.member` reads a field of an object, a tuple or an enum, or names a function of an object. For a tuple,
+# lower/ast/field_names.yafl sets `index`, the position of the field. From then on that says which field it is, and
+# `member` is only what the author wrote.
+class DotExpression(lineRef: LineRef, base: Expression, member: String, index: Int|None = None): Expression
+  fun position(): LineRef
+    ret lineRef
+
+  fun start(): LineRef
+    ret base.start()
+
+  fun kind(): String
+    ret "Dot"
+
+  fun equals(other: Expression): Bool
+    fun sameIndex(its: Int|None): Bool
+      ret match(index, its)
+        (mine: Int, theirs: Int) => mine == theirs
+        (:None, :None) => true
+        () => false
+
+    ret match(other)
+      (dot: DotExpression) =>
+          member == dot.member && base.equals(dot.base) && samePlace(lineRef, dot.lineRef) && sameIndex(dot.index)
+      () => false
+
+  fun children(): List<Child>
+    ret listOf<Child>(ExpressionChild(false, base))
+
+  fun withChildren(replacements: List<Child>): Expression
+    ret with this(base = expressionOf(replacements))
+
+  # A field read: through a tuple by POSITION once names are erased (index)
+  # and by entry NAME before, through a class or enum by looking the member up on
+  # the DECLARATION.
+  fun getType(resolver: Resolver): TypeSpec|None
+    fun entryAt(entries: List<TupleEntrySpec>, position: Int): TypeSpec|None
+      ret match(listAt(entries, position))
+        (entry: TupleEntrySpec) => entry.type
+        () => None
+
+    fun entry(entries: List<TupleEntrySpec>): TypeSpec|None
+      ret match(_positionIn(entries))
+        (position: Int) => entryAt(entries, position)
+        () => None
+
+    ret match(base.getType(resolver))
+      (tuple: TupleSpec) => entry(tuple.entries)
+      (baseType: TypeSpec) => memberType(baseType, member, resolver)
+      () => None
+
+  # A field read: the base compiles with NO expectation (it is not the value the
+  # receiver wants), then the read owns its own conversion.
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    let base = this.base.compile(resolver, None)
+
+    # None while the class cannot say yet which of its members have the name.
+    fun declared(declaration: ClassStatement): String|None
+      let found = classFindData(declaration, resolver, this.member)
+
+      if !found.complete
+        ret None
+
+      ret match(soleOf(resolveOverloads(resolver, expected, found.items)))
+        (member: Found) => member.uniqueName
+        () => this.member
+
+    # A CLASS member resolves on the DECLARATION — constructor params and body
+    # statements, then implemented interfaces — disambiguated by the expected
+    # shape.
+    fun ofClass(name: String): String|None
+      ret match(soleItem(findType(resolver, name)))
+        (:Found(statement = declaration: ClassStatement)) => declared(declaration)
+        () => this.member
+
+    fun ofEnum(enumeration: EnumSpec): String
+      ret match(enumMember(resolver, enumeration, this.member))
+        (hit: NfHit) => hit.nfName
+        () => this.member
+
+    # An ENUM-typed base resolves a bare member through the enum's narrowing.
+    fun memberName(): String|None
+      ret match(base.expression.getType(resolver))
+        (enumeration: EnumSpec) => contains(this.member, "@") ? this.member : ofEnum(enumeration)
+        (classSpec: ClassSpec) => ofClass(classSpec.name)
+        () => this.member
+
+    let member = memberName()
+    let read = with this(base = base.expression, member = member ?? this.member)
+
+    ret with base(expression = converted(read, expected, resolver),
+        hints = member is None ? mergeHints(base.hints, unsettled()) : base.hints)
+
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    # A member's namespace is its class's or enum's (#17).
+    fun privacy(owner: String): Set<Diagnostic>
+      let ownerNamespace = namespaceOf(owner)
+
+      ret canSee(viewerNamespace(resolver), ownerNamespace, member) ? noErrs()
+          : oneErr(lineRef, privateMessage(member, ownerNamespace))
+
+    fun classMember(classSpec: ClassSpec): Set<Diagnostic>
+      fun among(candidates: List<Found>): Set<Diagnostic>
+        if isEmpty(candidates)
+          ret oneErr(lineRef, $"Could not find a field named {member}")
+
+        let narrowed = narrowedByCall(candidates, expected, resolver)
+
+        if isEmpty(narrowed)
+          ret noMatchErrs(lineRef, member, expected, candidates)
+
+        if isMoreThanOne(narrowed)
+          ret shapeKnown(expected) ? oneErr(lineRef, $"Ambiguous reference to field named {member}") : noErrs()
+
+        ret privacy(classSpec.name)
+
+      ret match(soleItem(findType(resolver, classSpec.name)))
+        (:Found(statement = declaration: ClassStatement)) => among(classFindData(declaration, resolver, member).items)
+        () => noErrs()
+
+    fun enumField(enumeration: EnumSpec): Set<Diagnostic>
+      ret match(enumMember(resolver, enumeration, member))
+        (:NfHit) => privacy(enumeration.rootName)
+        (:NfAmbiguous) => oneErr(lineRef, $"Ambiguous reference to field named {member}")
+        (:NfMiss) => oneErr(lineRef, $"Could not find field {member}")
+
+    fun memberErrors(): Set<Diagnostic>
+      ret match(base.getType(resolver))
+        (tuple: TupleSpec) =>
+            _positionIn(tuple.entries) is Int ? noErrs() : oneErr(lineRef, $"Could not find field {member}")
+        (classSpec: ClassSpec) => classMember(classSpec)
+        (enumeration: EnumSpec) => enumField(enumeration)
+        () => noErrs()
+
+    ret union(base.check(resolver, None), memberErrors())
+
+  # The class of the field this names, for a write after construction (`what` is
+  # the form, for the message), or the error (control.py written_field). Only a
+  # field of a class-typed subject can be written.
+  fun writtenField(what: String, resolver: Resolver): ClassStatement|String
+    let notAField = $"{what} assigns a field of a class instance"
+
+    fun among(declaration: ClassStatement, candidates: List<Found>): ClassStatement|String
+      if isEmpty(candidates)
+        ret $"Could not find a field named {member}"
+
+      if sizeAtLeast(candidates, 2)
+        ret $"Ambiguous reference to field named {member}"
+
+      ret match(head(candidates))
+        (:Found(statement = :FunctionStatement)) => $"'{member}' is a method, not a field"
+        () => declaration
+
+    ret match(base.getType(resolver))
+      (classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
+        (:Found(statement = declaration: ClassStatement)) => among(declaration,
+            classFindData(declaration, resolver, member).items)
+        () => notAField
+      () => notAField
+
+  fun generate(resolver: Resolver): OperationBundle
+    let base = this.base.generate(resolver)
+
+    # A field read that reaches here without a field to read. The checks passed,
+    # so an earlier stage of THIS compiler broke the program: say which read and
+    # stop. Emitting it as anything else turns a compiler bug into a wrong
+    # program.
+    fun broken(what: String): OperationBundle
+      let line = lineRef
+      let at = $"{line.filename}[{line.line}:{line.offset}]"
+      ret abort<OperationBundle>($"compiler bug: field read `.{this.member}` at {at}: {what}")
+
+    fun read(value: RValue): OperationBundle
+      ret bundleJoin(base, bundleValue(value))
+
+    # By position only: a read that still has just a name here was missed by
+    # lower/ast/field_names.yafl.
+    fun ofTuple(): OperationBundle
+      ret match(index)
+        (position: Int) => read(StructField(mustResult(base), $"_{position}"))
+        () => broken("it reached code generation with no position")
+
+    fun method(declaration: ClassStatement, function: FunctionStatement): OperationBundle
+      let direct = hasAttr(declaration.attributes, "final") || !occupiesSlot(declaration, this.member)
+
+      ret direct
+          ? read(GlobalFunction(this.member, mustResult(base), false, foreignSymbol(function), isImpureFn(function),
+              isSyncFn(function)))
+          : read(VirtualFunction(this.member, mustResult(base), false, false))
+
+    fun field(declaration: ClassStatement, binding: LetStatement): OperationBundle
+      ret read(ObjectField(specGenerateOpt(binding.declaredType, resolver), mustResult(base), declaration.name,
+          this.member, None, false, false))
+
+    fun member(declaration: ClassStatement, data: Statement): OperationBundle
+      ret match(data)
+        (function: FunctionStatement) => method(declaration, function)
+        (binding: LetStatement) => field(declaration, binding)
+        (other: Statement) => broken($"the member of class {declaration.name} is neither a function nor a field")
+
+    fun declared(declaration: ClassStatement): OperationBundle
+      ret match(head(classFindData(declaration, resolver, this.member).items))
+        (found: Found) => member(declaration, found.statement)
+        () => broken($"class {declaration.name} has no member of that name")
+
+    fun ofClass(classSpec: ClassSpec): OperationBundle
+      ret match(soleItem(findType(resolver, classSpec.name)))
+        (found: Found) => match(found.statement)
+          (declaration: ClassStatement) => declared(declaration)
+          (other: Statement) => broken($"its base's type {classSpec.name} is not a class")
+        () => broken($"its base's class {classSpec.name} does not resolve to one declaration")
+
+    fun ofEnum(enumeration: EnumSpec): OperationBundle
+      ret read(reprReadField(classifyRepr(enumeration, resolver), mustResult(base), this.member, resolver))
+
+    ret match(this.base.getType(resolver))
+      (:TupleSpec) => ofTuple()
+      (classSpec: ClassSpec) => ofClass(classSpec)
+      (enumeration: EnumSpec) => ofEnum(enumeration)
+      (other: TypeSpec) => broken("its base is not a tuple, a class or an enum")
+      () => broken("its base has no type")
+
+  # Shows the member, and its position once names are erased.
+  fun label(): String
+    ret match(index)
+      (at: Int) => $"{member}#{at}"
+      () => member
+
+  fun layout(): Doc
+    ret cat(operandDoc(base, precedencePostfix, true), text($".{member}"))
+
+  fun usedName(): String|None
+    ret member
+
+  fun countUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret Uses(countPath(this, owed, resolver), errors)
+
+  fun isCheap(): Bool
+    ret base.isCheap()
+
+  # Returns the position of the entry it reads: `index` once names are erased, and before that the one called `member`.
+  # Returns None if there is no such entry.
+  fun _positionIn(entries: List<TupleEntrySpec>): Int|None
+    ret match(index)
+      (position: Int) => position >= 0 && sizeAtLeast(entries, position + 1) ? position : None
+      () => findIndex(entries, (entry) => entry.name == member)

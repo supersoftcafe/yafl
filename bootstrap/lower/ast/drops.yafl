@@ -21,7 +21,9 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
@@ -205,7 +207,7 @@ fun _rewriteScope(inserter: _Inserter, bindings: List<Statement>, body: Expressi
   let candidates = _candidates(inserter, bindings, wheres)
   let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
   let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
-  let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(_withDrops(body, unused), true)
+  let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(withDrops(body, unused), true)
   ret fold(partlyUsed, dropped, _balance)
 
 # The bindings that may drop.
@@ -248,8 +250,8 @@ fun _blockParts(body: Expression): (statements: List<Statement>, value: Expressi
 # `body` extended so each drop releases at scope exit: the value computed
 # FIRST (a derived view of a dropped handle drains before the close), then
 # the drops, then the saved value is the result.
-fun _withDrops(body: Expression, drops: List<LetStatement>): Expression
-  let line = body.lineRef
+fun withDrops(body: Expression, drops: List<LetStatement>): Expression
+  let line = body.position()
   let keep = $"$drop_keep@{hash6(line.filename, line.line, line.offset)}"
   let parts = _blockParts(body)
   let saved = LetStatement(line, keep, None, List(), List(), List(), parts.value, None, false, "", inventedAt(line))
@@ -272,18 +274,18 @@ fun _dropCall(variable: LetStatement): Statement
 # rule). A shape outside that rule answers None (Python raises _Bail) and the
 # body is kept, with the checker's error.
 
-fun _refers(node: Expression, name: String): Bool
+fun mentions(node: Expression, name: String): Bool
   ret contains(referencedNames(node, List()), name)
 
-fun _refersOption(node: Expression|None, name: String): Bool
+fun mentionsOption(node: Expression|None, name: String): Bool
   ret match(node)
-    (present: Expression) => _refers(present, name)
+    (present: Expression) => mentions(present, name)
     () => false
 
 fun _refersStatement(node: Statement, name: String): Bool
   ret contains(referencedInStmt(node, List()), name)
 
-fun _refersAny(statements: List<Statement>, name: String): Bool
+fun mentionsAny(statements: List<Statement>, name: String): Bool
   ret any(statements, (statement) => _refersStatement(statement, name))
 
 # One path's statements so far, whether it has consumed the binding, and
@@ -307,7 +309,7 @@ fun _balance(body: _Expression, variable: LetStatement): _Expression
     () => 0
   let path = _Path(take(parts.statements, start), false, false)
   ret match(_ensureStatements(drop(parts.statements, start), parts.value, false, variable, path))
-    (balanced: _Balanced(did = *true, value = result: Expression)) => _Expression(BlockExpression(body.value.lineRef,
+    (balanced: _Balanced(did = *true, value = result: Expression)) => _Expression(BlockExpression(body.value.position(),
         balanced.statements, result, ""), true)
     () => body
 
@@ -336,13 +338,13 @@ fun _ensurePlain(statement: Statement, rest: List<Statement>, value: Expression|
 # after the `ret` is unreachable and kept as it is.
 fun _ensureReturn(returned: ReturnStatement, rest: List<Statement>, value: Expression|None, variable: LetStatement,
     path: _Path): _Balanced|None
-  let refers = _refers(returned.value, variable.name)
+  let refers = mentions(returned.value, variable.name)
   let need = 1 - (path.consumed ? 1 : 0) - (refers ? 1 : 0)
   if need < 0
     ret None
 
   fun ended(fixed: _FixedExpression): _Balanced
-    let result = need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value
+    let result = need == 1 ? withDrops(fixed.value, listOf(variable)) : fixed.value
     ret _Balanced(concat(append(path.done, with returned(value = result)), rest), value,
         path.did || fixed.did || need == 1)
 
@@ -352,7 +354,7 @@ fun _ensureReturn(returned: ReturnStatement, rest: List<Statement>, value: Expre
 
 fun _ensureIfStatement(branch: IfStatement, rest: List<Statement>, value: Expression|None, continues: Bool,
     variable: LetStatement, path: _Path): _Balanced|None
-  let later = _refersAny(rest, variable.name) || _refersOption(value, variable.name) || continues
+  let later = mentionsAny(rest, variable.name) || mentionsOption(value, variable.name) || continues
   # Falling branches were made to consume exactly when nothing before or after
   # this `if` does; an `if` whose branches both terminate never falls through.
   let returns = terminates(branch.trueBlock) && terminates(branch.falseBlock)
@@ -370,16 +372,16 @@ fun _ensureIf(branch: IfStatement, consumed: Bool, later: Bool, variable: LetSta
     if need < 0
       ret None
     if need == 0
-      ret _refersAny(block, name) ? None : _Balanced(block, None, false)
+      ret mentionsAny(block, name) ? None : _Balanced(block, None, false)
     ret _ensureStatements(block, None, false, variable, _Path(List(), false, false))
 
   # The leading lets and the condition run on every path through the `if`. One
   # of them consumed it; any other use is the checker's error.
   let inLets = filter(branch.lets, (statement) => _refersStatement(statement, name))
-  let inCondition = _refers(branch.condition, name)
+  let inCondition = mentions(branch.condition, name)
   if inCondition || !isEmpty(inLets)
     let several = sizeAtLeast(inLets, inCondition ? 1 : 2)
-    if several || consumed || later || _refersAny(branch.trueBlock, name) || _refersAny(branch.falseBlock, name)
+    if several || consumed || later || mentionsAny(branch.trueBlock, name) || mentionsAny(branch.falseBlock, name)
       ret None
     ret _fixHead(branch, variable)
   ret match(ensured(branch.trueBlock), ensured(branch.falseBlock))
@@ -397,7 +399,7 @@ fun _fixHead(branch: IfStatement, variable: LetStatement): _FixedStatement|None
               prepend(fixed.value, drop(branch.lets, at + 1)))), fixed.did)
       () => None
 
-  if _refers(branch.condition, variable.name)
+  if mentions(branch.condition, variable.name)
     ret _fixExpression(branch.condition, variable)
         ?> (fixed: _FixedExpression) => _FixedStatement(with branch(condition = fixed.value), fixed.did)
   ret match(findIndex(branch.lets, (statement) => _refersStatement(statement, variable.name)))
@@ -405,14 +407,14 @@ fun _fixHead(branch: IfStatement, variable: LetStatement): _FixedStatement|None
     () => None
 
 fun _ensureEnd(value: Expression|None, continues: Bool, variable: LetStatement, path: _Path): _Balanced|None
-  let refers = _refersOption(value, variable.name)
+  let refers = mentionsOption(value, variable.name)
   let need = 1 - (path.consumed ? 1 : 0) - (refers ? 1 : 0) - (continues ? 1 : 0)
   if need < 0
     ret None
 
   # Scope-exit timing: the value is computed FIRST, then the drop.
   fun ended(fixed: _FixedExpression): _Balanced
-    ret _Balanced(path.done, need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value,
+    ret _Balanced(path.done, need == 1 ? withDrops(fixed.value, listOf(variable)) : fixed.value,
         path.did || fixed.did || need == 1)
 
   ret match(value)
@@ -431,70 +433,26 @@ fun _ensureEnd(value: Expression|None, continues: Bool, variable: LetStatement, 
 class [final] _FixedExpression(value: Expression, did: Bool)
 class [final] _FixedStatement(value: Statement, did: Bool)
 # The walk's state: whether a drop went in, and whether the shape still fits.
-class [final] _Fixing(did: Bool, fits: Bool)
+class Fixing(did: Bool, fits: Bool)
+let misfit = Fixing(false, false)
+
 
 fun _fixExpression(expression: Expression, variable: LetStatement): _FixedExpression|None
-  let walked = walkExpression(expression, emptyResolver, _Fixing(false, true), _fixing(variable))
+  let walked = walkExpression(expression, emptyResolver, Fixing(false, true), _fixing(variable))
   ret walked.state.fits ? _FixedExpression(walked.result, walked.state.did) : None
 
 fun _fixStatement(statement: Statement, variable: LetStatement): _FixedStatement|None
-  let walked = walkStatement(statement, emptyResolver, _Fixing(false, true), _fixing(variable))
+  let walked = walkStatement(statement, emptyResolver, Fixing(false, true), _fixing(variable))
   ret walked.state.fits ? _FixedStatement(walked.result, walked.state.did) : None
 
-fun _fixing(variable: LetStatement): Walk<_Fixing>
-  let name = variable.name
+fun _fixing(variable: LetStatement): Walk<Fixing>
+  fun expressions(state: Fixing, _scope: Resolver, node: Expression): (state: Fixing, replacement: Expression|None)
+    ret state.fits ? node.withBranchDrops(variable, state) : (state = state, replacement = None)
 
-  fun unchanged(state: _Fixing): (state: _Fixing, replacement: Expression|None)
-    ret (state = state, replacement = None)
-
-  fun misfit(): (state: _Fixing, replacement: Expression|None)
-    ret (state = _Fixing(false, false), replacement = None)
-
-  fun dropped(state: _Fixing, node: Expression): (state: _Fixing, replacement: Expression|None)
-    ret (state = with state(did = true), replacement = node)
-
-  fun withDrop(node: Expression): Expression
-    ret _withDrops(node, listOf(variable))
-
-  fun ternary(state: _Fixing, choice: TernaryExpression): (state: _Fixing, replacement: Expression|None)
-    let whenTrue = _refers(choice.trueResult, name)
-    let whenFalse = _refers(choice.falseResult, name)
-    # The condition consumed it; branch re-use is the checker's error.
-    if _refers(choice.condition, name)
-      ret whenTrue || whenFalse ? misfit() : unchanged(state)
-    if whenTrue == whenFalse
-      ret unchanged(state)
-    ret whenTrue ? dropped(state, with choice(falseResult = withDrop(choice.falseResult)))
-        : dropped(state, with choice(trueResult = withDrop(choice.trueResult)))
-
-  fun consuming(arm: MatchArm): Bool
-    ret _refers(arm.body, name)
-
-  fun matched(state: _Fixing, choice: MatchExpression): (state: _Fixing, replacement: Expression|None)
-    # A guard and its lets run on fall-through paths too; keep the checker's
-    # error.
-    if any(choice.arms, (arm) => _refersOption(arm.guard, name) || _refersAny(arm.lets, name))
-      ret misfit()
-    if _refers(choice.subject, name)
-      ret any(choice.arms, consuming) ? misfit() : unchanged(state)
-    if all(choice.arms, consuming) || !any(choice.arms, consuming)
-      ret unchanged(state)
-    ret dropped(state,
-        with choice(arms = map(choice.arms, (arm) => consuming(arm) ? arm : with arm(body = withDrop(arm.body)))))
-
-  fun expressions(state: _Fixing, _scope: Resolver, node: Expression): (state: _Fixing, replacement: Expression|None)
-    if !state.fits
-      ret unchanged(state)
+  fun statements(state: Fixing, _scope: Resolver, node: Statement): (state: Fixing, replacement: Statement|None)
     ret match(node)
-      (literal: LambdaExpression) if _refers(literal, name) => misfit()
-      (choice: TernaryExpression) => ternary(state, choice)
-      (choice: MatchExpression) => matched(state, choice)
-      () => unchanged(state)
-
-  fun statements(state: _Fixing, _scope: Resolver, node: Statement): (state: _Fixing, replacement: Statement|None)
-    ret match(node)
-      (function: FunctionStatement) if state.fits && _refersStatement(function, name) => (state = _Fixing(false, false),
+      (function: FunctionStatement) if state.fits && _refersStatement(function, variable.name) => (state = misfit,
           replacement = None)
       () => (state = state, replacement = None)
 
-  ret Walk<_Fixing>(expressions, statements, unchangedSpec<_Fixing>)
+  ret Walk<Fixing>(expressions, statements, unchangedSpec<Fixing>)

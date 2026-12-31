@@ -1,89 +1,149 @@
-# bootstrap/nodes/expression/coalesce.yafl — CoalesceExpression: every question the
-# compiler asks of this node kind, in one place (Python's pyast/expression/coalesce.py).
-namespace Bootstrap::Nodes::Expression::Coalesce
+# The Python compiler's version is in pyast/expression/coalesce.py.
+namespace Bootstrap::Nodes::Expression
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
-import Bootstrap::Nodes::Expression
+import Bootstrap::Interfaces
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
+import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Conversions
 
-fun compileCoalesce(qq: CoalesceExpression, resolver: Resolver, expected: None|TypeSpec): ExprOut
-  # The subject compiles with NO expected type: pushing the receiver's type
-  # down would land the fallback's type on the option and defeat the
-  # narrowing. This compile is also how the subject's type becomes known,
-  # which is what decides whether the node can dissolve yet.
-  let subject = compileExpr(qq.subject, resolver, None)
-  # A placeholder from outside this scope is a hole, not a type: a partly
-  # bound generic call reads `V|None` until V is bound.
-  fun settled(ty: TypeSpec|None): Bool
-    ret isSettled(ty, resolver)
+# `subject ?? fallback` is the value of `subject`, or that of `fallback` if it is None. `compile` makes a `match` of it
+# once the type of the subject is known. If that is `Int|None`, the match is
+#
+#     match(subject)
+#       (value: Int) => value
+#       () => fallback
+#
+# The parser can't make it, as it does not know the type to write in the first arm.
+class CoalesceExpression(lineRef: LineRef, subject: Expression, fallback: Expression): Expression
+  fun position(): LineRef
+    ret lineRef
 
-  # Not ground yet: keep the node, with both children advanced one pass.
-  fun stay(): ExprOut
-    let fallback = compileExpr(qq.fallback, resolver, expected)
-    ret ExprOut(with qq(subject = subject.expression, fallback = fallback.expression),
-        concat(subject.globals, fallback.globals), mergeHints(subject.hints, fallback.hints))
+  fun kind(): String
+    ret "Coalesce"
 
-  # `match(subject) (v: narrowed) => v ; () => fallback`, built from the
-  # ORIGINAL children: compileMatch compiles its own, and a compile is not
-  # idempotent for anything that LIFTS (a lambda in the subject would become
-  # two globals).
-  fun desugar(narrowed: TypeSpec): ExprOut
-    let line = qq.lineRef
-    let at = qq.fallback.lineRef
-    # Keyed on the FALLBACK's position: `a ?? b ?? c` folds to the left and
-    # every node in the fold carries the left operand's line.
-    let uniq = hash6(at.filename, at.line, at.offset)
-    let binder = $"$qq{uniq}"
-    # The arms MUST be given a target: they converge on the receiver's type,
-    # which makes each wrap itself when they differ (`a ?? b ?? c`: hit arm
-    # `T`, fallback `T|None`).
-    let target = match(expected)
-      (e: TypeSpec) => e
-      () => join(narrowed, exprType(qq.fallback, resolver))
-    # The binder has no type on the pass the node dissolves (an arm's body
-    # compiles before its pattern binds), so the target handed down that pass
-    # converts nothing; and when this match is itself a subject, no later pass
-    # hands one down again. A let declared at the target converts on every
-    # pass, whoever the receiver is. Declared `@`-suffixed and read bare, as
-    # the with-expression's lets are.
-    fun held(value: Expression, want: TypeSpec): Expression
-      let binding = LetStatement(line, $"$qqv{uniq}@{uniq}", None, List(), List(), List(), value, want, false, "",
-          inventedAt(line))
-      ret BlockExpression(line, listOf<Statement>(binding), NamedExpression(line, $"$qqv{uniq}", List()), "")
-    fun hitValue(): Expression
-      let value = NamedExpression(line, binder, List())
-      ret match(target)
-        (want: TypeSpec) if needsConversion(resolver, narrowed, want) => held(value, want)
-        () => value
-    let hit = MatchArm(typedPattern(binder, narrowed, line), hitValue(), None, line, List())
-    let miss = MatchArm(wildcard(line), qq.fallback, None, line, List())
-    ret MatchExpression(line, qq.subject, listOf(hit, miss)) |> (m) => compileMatch(m, resolver, target)
+  fun equals(other: Expression): Bool
+    ret match(other)
+      (coalesce: CoalesceExpression) =>
+          subject.equals(coalesce.subject) && fallback.equals(coalesce.fallback) && samePlace(lineRef, coalesce.lineRef)
+      () => false
 
-  # The fallback's type must be settled too: the arms are converted into the
-  # join of both at the desugar, and only then.
-  ret match(exprType(subject.expression, resolver))
-    (st: TypeSpec) if settled(st) && settled(exprType(qq.fallback, resolver)) => match(withoutNone(st))
-      (narrowed: TypeSpec) => desugar(narrowed)
-      () => stay()
-    (o) => stay()
+  fun children(): List<Child>
+    ret expressionChildren(listOf(subject, fallback))
 
-# `a ?? b` has exactly the type of the match it becomes — the subject's
-# non-None part and the fallback as the arms of a branch — so nothing shifts
-# when the node dissolves. Undecided while the subject has no answerable
-# non-None part: the fixpoint asks again next pass.
-fun typeOfCoalesce(qq: CoalesceExpression, resolver: Resolver): TypeSpec|None
-  ret match(exprType(qq.subject, resolver))
-    (st: TypeSpec) => match(withoutNone(st))
-      (narrowed: TypeSpec) => listOf<TypeSpec|None>(narrowed, exprType(qq.fallback, resolver))
-          |> (arms) => branchType(arms, resolver)
-      () => None
-    () => exprType(qq.fallback, resolver)
+  fun withChildren(replacements: List<Child>): Expression
+    let expressions = expressionsOf(replacements)
+    ret with this(subject = forceNth(expressions, 0), fallback = forceNth(expressions, 1))
+
+  # `a ?? b` has exactly the type of the match it becomes — the subject's
+  # non-None part and the fallback as the arms of a branch — so nothing shifts
+  # when the node dissolves. Undecided while the subject has no answerable
+  # non-None part: the fixpoint asks again next pass.
+  fun getType(resolver: Resolver): TypeSpec|None
+    ret match(subject.getType(resolver))
+      (subjectType: TypeSpec) => match(withoutNone(subjectType))
+        (narrowed: TypeSpec) => branchType(twoTypes(narrowed, fallback.getType(resolver)), resolver)
+        () => None
+      () => fallback.getType(resolver)
+
+  fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    # The subject compiles with NO expected type: pushing the receiver's type
+    # down would land the fallback's type on the option and defeat the
+    # narrowing. This compile is also how the subject's type becomes known,
+    # which is what decides whether the node can dissolve yet.
+    let subject = this.subject.compile(resolver, None)
+
+    # A placeholder from outside this scope is a hole, not a type: a partly
+    # bound generic call reads `V|None` until V is bound.
+    fun settled(spec: TypeSpec|None): Bool
+      ret isSettled(spec, resolver)
+
+    # Not ground yet: keep the node, with both children advanced one pass.
+    fun stay(): ExprOut
+      let fallback = this.fallback.compile(resolver, expected)
+
+      ret ExprOut(with this(subject = subject.expression, fallback = fallback.expression),
+          concat(subject.globals, fallback.globals), mergeHints(subject.hints, fallback.hints))
+
+    # `match(subject) (v: narrowed) => v ; () => fallback`, built from the
+    # ORIGINAL children: the match compiles its own, and a compile is not
+    # idempotent for anything that LIFTS (a lambda in the subject would become
+    # two globals).
+    fun desugar(narrowed: TypeSpec): ExprOut
+      let line = lineRef
+      let at = this.fallback.position()
+      # Keyed on the FALLBACK's position: `a ?? b ?? c` folds to the left and
+      # every node in the fold carries the left operand's line.
+      let tag = hash6(at.filename, at.line, at.offset)
+      let binder = $"$qq{tag}"
+
+      # The arms MUST be given a target: they converge on the receiver's type,
+      # which makes each wrap itself when they differ (`a ?? b ?? c`: hit arm
+      # `T`, fallback `T|None`). With no receiver it is the type getType gives.
+      let target = match(expected)
+        (wanted: TypeSpec) => wanted
+        () => branchType(twoTypes(narrowed, this.fallback.getType(resolver)), resolver)
+
+      # The binder has no type on the pass the node dissolves (an arm's body
+      # compiles before its pattern binds), so the target handed down that pass
+      # converts nothing; and when this match is itself a subject, no later pass
+      # hands one down again. A let declared at the target converts on every
+      # pass, whoever the receiver is. Declared `@`-suffixed and read bare, as
+      # the with-expression's lets are.
+      fun held(value: Expression, want: TypeSpec): Expression
+        let binding = LetStatement(line, $"$qqv{tag}@{tag}", None, List(), List(), List(), value, want, false, "",
+            inventedAt(line))
+
+        ret BlockExpression(line, listOf<Statement>(binding), NamedExpression(line, $"$qqv{tag}", List()), "")
+
+      fun hitValue(): Expression
+        let value = NamedExpression(line, binder, List())
+
+        ret match(target)
+          (want: TypeSpec) if needsConversion(resolver, narrowed, want) => held(value, want)
+          () => value
+
+      let hit = MatchArm(typedPattern(binder, narrowed, line), hitValue(), None, line, List())
+      let miss = MatchArm(wildcard(line), this.fallback, None, line, List())
+      let matched = MatchExpression(line, this.subject, listOf(hit, miss))
+      ret matched.compile(resolver, target)
+
+    # The fallback's type must be settled too: the arms are converted into the
+    # join of both at the desugar, and only then.
+    ret match(subject.expression.getType(resolver))
+      (subjectType: TypeSpec) if settled(subjectType) && settled(this.fallback.getType(resolver)) =>
+          match(withoutNone(subjectType))
+            (narrowed: TypeSpec) => desugar(narrowed)
+            () => stay()
+      (other) => stay()
+
+  fun check(resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+    ret union(subject.check(resolver, None), fallback.check(resolver, expected))
+
+  # Reaching code generation means it never became a match: a compile bug, not a
+  # shape to emit. Python raises here; an empty bundle fails loudly downstream
+  # rather than silently generate a wrong value.
+  fun generate(_resolver: Resolver): OperationBundle
+    ret emptyBundle()
+
+  fun shape(): Shape
+    ret ShBinary("??", subject, fallback, precedenceCoalesce)
+
+  fun layout(): Doc
+    ret shapeDoc(shape())
+
+  fun withoutParts(conditional: Bool): Expression|None
+    ret conditional ? with this(fallback = NothingExpression(lineRef)) : None
