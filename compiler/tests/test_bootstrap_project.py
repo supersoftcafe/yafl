@@ -542,7 +542,7 @@ class TestBootstrapProject(TestCase):
     def test_the_port_builds_a_RUNNING_BINARY_from_the_shipped_system_yl(self):
         """The whole chain, with nothing staged by hand.
 
-        `build/stage/system.yl` is the artefact CMake installs: a ZIP_STORED
+        `build/stage/system.yl` is the artefact that is installed: a ZIP_STORED
         archive holding the stdlib sources, `yafl.h` and `libyafl.a`. The port
         is given only the search path and a program. It has to discover the
         archive, read the sources out of it, emit C, extract yafl.h and
