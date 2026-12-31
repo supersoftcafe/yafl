@@ -178,35 +178,31 @@ Requirements.
 
 The compiler is `yaflc`, written in YAFL. The Python compiler in `compiler/`
 builds it and is for local use only: it is not installed. Installing also lays
-down the `System` library as `${CMAKE_INSTALL_PREFIX}/lib/yafl/system.yl`, which
+down the `System` library as `<prefix>/lib/yafl/system.yl`, which
 `yaflc` finds from its own real path, however it was started. Libraries are
 searched for in the `-L` directories, then those in the `YAFL_PATH` environment
 variable, then the install. A library whose name was found at an earlier entry
 shadows the same-named one at a later entry, so `-L` can put a work-in-progress
 `System` in front of the installed one.
 
-Build and install `yaflc` and the `System` library from the repository root:
+Build `yaflc` and the `System` library from the repository root:
 ```
-cmake -B build -DCMAKE_INSTALL_PREFIX=/usr/local
+cmake -B build
 cmake --build build -j4
 cmake --build build --target yaflc
-sudo cmake --install build
 ```
 The `yaflc` target is the Python compiler building `yaflc`, which takes a while
-the first time. This installs `yaflc` to `<prefix>/bin` and the `System` library
-to `<prefix>/lib/yafl/system.yl`; nothing is written to `<prefix>/include` or the
-`<prefix>/lib` root. The build hasn't been tested on Windows or MacOS yet.
+the first time. The build hasn't been tested on Windows or MacOS yet.
 
-### Install from a self-installing script
+### Install
 
-For Linux users who would rather not build from source, one self-installing
-script holds `yaflc` and the self-contained System library: a shell script with
-the archive embedded inside it. Download one for x86-64 or aarch64 from the
+One shell script installs `yaflc` and the self-contained System library, which
+are embedded in it as an archive. Download one for x86-64 or aarch64 from the
 [Releases page](https://github.com/supersoftcafe/yafl/releases); it runs on any
 Linux with glibc 2.28 or newer.
 
 Or build it from the repository root, for machines whose glibc is no older than
-yours — the `yaflc` target is the ~20-minute build described above:
+yours — this builds `yaflc` first, as described above:
 ```
 cmake -B build
 cmake --build build --target installer  # -> build/package/yafl-<version>-linux-<arch>.sh
@@ -217,6 +213,8 @@ prints the help and does nothing:
 ```
 sh yafl-<version>-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
 ```
+`yaflc` goes to `<prefix>/bin` and the System library to `<prefix>/lib/yafl`.
+
 More options:
 * `--add-path` puts `<prefix>/bin` on the `PATH` in your shell config
   (`~/.bashrc`, `~/.zshrc`, …, detected from `$SHELL`); the script also prints
@@ -238,7 +236,7 @@ More options:
 `yaflc` finds the System library under its own install prefix. Compiling needs
 clang or gcc on `PATH`, which the script warns about if neither is there. The
 script is built for the architecture of the machine that built it, so build it
-on each target architecture — or install from source.
+on each target architecture.
 
 ### Versions
 

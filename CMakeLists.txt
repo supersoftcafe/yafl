@@ -1,21 +1,20 @@
 cmake_minimum_required(VERSION 3.19)
 project(yafl_meta LANGUAGES C)
 
-# Top-level driver.  Build and install with:
-#   cmake -B build -DCMAKE_INSTALL_PREFIX=/usr/local
+# Top-level driver.  Build with:
+#   cmake -B build
 #   cmake --build build -j$(nproc)
 #   cmake --build build --target yaflc
-#   cmake --install build
+# and install with the script the `installer` target makes:
+#   cmake --build build --target installer
+#   sh build/package/yafl-<version>-linux-<arch>.sh --install
 #
 # This builds:
 #   - yafllib       → libyafl.so / libyafl.a / yafl.h
-#   - System lib    → lib/yafl/system.yl  (.yl zip: yafl.toml + stdlib sources + yafl.h + libyafl.a)
+#   - System lib    → stage/system.yl  (.yl zip: yafl.toml + stdlib sources + yafl.h + libyafl.a)
 #   - yaflc         → the YAFL compiler, written in YAFL (on request: see below)
 #   - compiler/     → the Python compiler, which builds yaflc. Local use only:
 #                     it is NOT installed.
-# and installs yaflc, System and System::Test under ${CMAKE_INSTALL_PREFIX}.
-# yaflc finds libraries under ${CMAKE_INSTALL_PREFIX}/lib/yafl (override with
-# the YAFL_PATH env var).
 #
 # `examples/` is deliberately NOT built here: it is a standalone sample project
 # that consumes the *installed* `yaflc`, so build it separately after installing
@@ -24,7 +23,7 @@ project(yafl_meta LANGUAGES C)
 add_subdirectory(yafllib)
 add_subdirectory(compiler)
 
-# ── System library staging & install ──────────────────────────────────────────
+# ── System library staging ────────────────────────────────────────────────────
 # Assemble a self-contained System library: the stdlib YAFL sources, a generated
 # manifest, and copies of yafl.h + libyafl.a beside them. Identical in the build
 # tree and once installed, so the compiler resolves `System` the same way in both.
@@ -40,9 +39,6 @@ add_custom_target(package_system_library ALL
     DEPENDS yafl_static
     COMMENT "Packaging the System library (system.yl)")
 
-# Installed as a single .yl zip: ${prefix}/lib/yafl/system.yl
-install(FILES ${YAFL_SYSTEM_YL} DESTINATION lib/yafl)
-
 # System::Test — the `--test` runner — ships beside System, staged and installed
 # the same way. Before this an installed compiler could not build a test binary
 # at all: only the from-source Python compiler found it, through its dev
@@ -52,7 +48,6 @@ add_custom_target(stage_system_test ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/compiler/libs/system-test ${YAFL_STAGE_DIR}/system-test
     COMMENT "Staging the System::Test library")
-install(DIRECTORY ${CMAKE_SOURCE_DIR}/compiler/libs/system-test DESTINATION lib/yafl)
 
 # ── The compiler ──────────────────────────────────────────────────────────────
 # yaflc, the YAFL compiler, built by the Python compiler exactly as the test
@@ -60,7 +55,6 @@ install(DIRECTORY ${CMAKE_SOURCE_DIR}/compiler/libs/system-test DESTINATION lib/
 # build when it can). Only on request, not part of ALL: a Python build takes
 # ~20 minutes, and the test gate builds its own copy anyway.
 #   cmake --build build --target yaflc
-# `cmake --install` fails, naming the file, if it has not been built.
 set(YAFLC_BIN ${CMAKE_BINARY_DIR}/yaflc)
 add_custom_target(yaflc
     COMMAND ${CMAKE_COMMAND} -E env YAFL_LIBYAFL_A=$<TARGET_FILE:yafl_static> PYTHONHASHSEED=0
@@ -69,7 +63,6 @@ add_custom_target(yaflc
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/compiler
     COMMENT "Building yaflc")
 add_dependencies(yaflc yafl_static package_system_library stage_system_test)
-install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 
 # ── The self-installing script ─────────────────────────────────────────────────
 # One relocatable file for Linux users: a shell script with the tarball —
@@ -88,15 +81,14 @@ set(YAFL_PACKAGE_DIR ${CMAKE_BINARY_DIR}/package)
 set(YAFL_PACKAGE_STAGING yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
 add_custom_target(installer
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
-    COMMAND ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR}
-            --prefix ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
-    # The YAFL skill travels in the archive for --with-skills; it is not part
-    # of the from-source install, so it is staged here rather than by an
-    # install() rule. The VS Code extension travels likewise for
-    # --with-vscode, as a .vsix with YAFL's version (#228); stage_vscode.sh
-    # packages it with its npm dependencies, so the target machine needs no
-    # Node.js.
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/bin
+    COMMAND ${CMAKE_COMMAND} -E copy ${YAFLC_BIN} ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/bin
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${YAFL_STAGE_DIR} ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/lib/yafl
+    # The YAFL skill travels in the archive for --with-skills, and the VS Code
+    # extension for --with-vscode, as a .vsix with YAFL's version (#228);
+    # stage_vscode.sh packages it with its npm dependencies, so the target
+    # machine needs no Node.js.
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/packaging/skills
             ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/share/yafl/skills

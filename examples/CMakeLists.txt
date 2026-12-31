@@ -27,7 +27,6 @@ function(add_yafl_program name)
         VERBATIM)
     # Target name differs from the output file name to avoid a self-dependency.
     add_custom_target(compile_${name} ALL DEPENDS ${BIN})
-    install(PROGRAMS ${BIN} DESTINATION bin)
 endfunction()
 
 add_yafl_program(json_pretty)

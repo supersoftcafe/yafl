@@ -306,7 +306,7 @@ the C, and the port writes C to stdout, so the spec needs its own surface
 rather than being computed and thrown away.
 
 **The end-to-end test is the one that matters.** It takes the shipped
-`build/stage/system.yl` — the artefact CMake installs, holding the stdlib
+`build/stage/system.yl` — the artefact that is installed, holding the stdlib
 sources, `yafl.h` and `libyafl.a` — gives the port nothing but that search path
 and a five-line program, then links the C it emits with the archive the port
 extracted and *runs the binary*, checking its exit code. Discovery, zip
