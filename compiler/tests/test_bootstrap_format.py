@@ -301,7 +301,7 @@ fun [tail] scan(io: IO, path: String, lineNo: Int, found: List<String|FileError>
   let r = readLine(io)
   ret r
 
-class [final] Tally(units: Int, foreign: Int, nonUnit: Int, duplicate: Bool, seen: Set<String>, firstName: String, lastName: String)
+class Tally(units: Int, foreign: Int, nonUnit: Int, duplicate: Bool, seen: Set<String>, firstName: String, lastName: String)
 """,
 """\
 namespace Fmt
@@ -314,7 +314,7 @@ fun [tail] scan(io: IO, path: String, lineNo: Int,
   ret r
 
 
-class [final] Tally(units: Int, foreign: Int, nonUnit: Int, duplicate: Bool, seen: Set<String>, firstName: String,
+class Tally(units: Int, foreign: Int, nonUnit: Int, duplicate: Bool, seen: Set<String>, firstName: String,
     lastName: String)
 """),
 

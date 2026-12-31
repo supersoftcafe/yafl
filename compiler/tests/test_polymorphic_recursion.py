@@ -12,7 +12,7 @@ _SRC = """
 namespace Main
 import System
 
-class [final] Wrap<T>(v: T)
+class Wrap<T>(v: T)
 
 fun depth<T>(x: T, n: System::Int): System::Int
   ret n == 0 ? 0 : depth(Wrap<T>(x), n - 1) + 1

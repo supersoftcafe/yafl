@@ -27,7 +27,7 @@ enum Box<T>
   enum Full(v: T)
   enum Empty()
 
-class [final] Holder<T>(v: T)
+class Holder<T>(v: T)
 
 fun takesBox(b: Box<Shape>): System::Int
   ret 0

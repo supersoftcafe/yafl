@@ -21,7 +21,7 @@ _CHAIN = """namespace Test
 import System
 import System::Containers
 
-class [final] Node(value: Int32, next: Node|None)
+class Node(value: Int32, next: Node|None)
 
 let nodes: Node|None = Node(1i32, Node(2i32, Node(3i32, None)))
 
@@ -54,7 +54,7 @@ _CHAIN_BIGINT = """namespace Test
 import System
 import System::Containers
 
-class [final] Node(value: Int, next: Node|None)
+class Node(value: Int, next: Node|None)
 
 let tail3: Node|None = Node(3, None)
 let nodes: Node|None = Node(1, Node(2, tail3))
@@ -100,7 +100,7 @@ class TestStaticObjectGraphs(TestCase):
         code = _emit_c("""namespace Test
 import System
 
-class [final] Node(value: Int, next: Node|None)
+class Node(value: Int, next: Node|None)
 
 let a: Node|None = Node(1, b)
 let b: Node|None = Node(2, a)

@@ -41,11 +41,11 @@ _TWO_INSTANTIATIONS = """namespace Test
 import System
 import System::Containers
 
-class [final] A2(aname: String)
+class A2(aname: String)
 # A2 holds a pointer and B2 an Int32: the two instantiations must differ in
 # REPRESENTATION, or representation dedup merges the correct lambda classes
 # back into one — and the wrong lambda would run without a visible failure.
-class [final] B2(bnum: Int32)
+class B2(bnum: Int32)
 
 enum Chain<T>
   enum ChainEnd()

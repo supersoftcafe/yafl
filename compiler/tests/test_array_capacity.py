@@ -30,7 +30,7 @@ class [final] B(used: Int32, [capacity] cap: Int, items: Int[used])
 
     def test_capacity_needs_an_array_field(self):
         self.assertIn("a [capacity] field needs an array field to size", _errors("""
-class [final] B(used: Int32, [capacity] cap: Int32)
+class B(used: Int32, [capacity] cap: Int32)
 """))
 
     def test_one_capacity_field(self):

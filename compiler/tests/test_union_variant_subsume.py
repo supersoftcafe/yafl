@@ -12,7 +12,7 @@ _SRC = """
 namespace Main
 import System
 
-class [final] W(wMsg: System::String)
+class W(wMsg: System::String)
 
 enum T2
   enum TA(taN: System::Int)
@@ -22,7 +22,7 @@ enum E3
   enum EA(eaN: System::Int)
   enum EU()
 
-class [final] Decl(dTy: T2|System::None, dLine: System::Int)
+class Decl(dTy: T2|System::None, dLine: System::Int)
 
 fun conv(t: T2, line: System::Int): E3|W
   ret match(t)

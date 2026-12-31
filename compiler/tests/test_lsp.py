@@ -390,7 +390,7 @@ class TestDiagnostics(_Workspace):
         # not analysed again, and nothing fails until the next whole analysis
         # reports them.
         self._write("main.yafl", "namespace Main\nimport System\n"
-                                 "class [final] Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
+                                 "class Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
                                  "fun main(): Int\n  ret Box(1).size() + helper()\n")
         self._write("lib/shapes.yafl", "namespace Main\nimport System\n"
                                        "interface Sized\n  fun size(): Int\n"
@@ -413,14 +413,14 @@ class TestDiagnostics(_Workspace):
         # names the class, the interface and the enum as the whole analysis
         # found them, before the edit moved each of them down a line.
         shapes = ("namespace Main\nimport System\n"
-                  "class [final] Point(x: Int)\n"
+                  "class Point(x: Int)\n"
                   "interface Sized\n  fun size(): Int\n"
                   "enum Colour\n  enum Red()\n  enum Shade(level: Int)\n"
                   "fun measure(item: Sized): Int\n  ret item.size()\n")
         self._write("main.yafl", "namespace Main\nimport System\n"
                                  "fun origin(): Point\n  ret Point(0)\n"
                                  "fun dark(): Colour\n  ret Shade(9)\n"
-                                 "class [final] Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
+                                 "class Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
                                  "fun main(): Int\n  ret origin().x + measure(Box(1))\n")
         self._write("lib/shapes.yafl", shapes)
         moved = shapes.replace("import System\n", "import System\n\n") + (
@@ -564,9 +564,9 @@ class TestDiagnostics(_Workspace):
             "fun main(): Int\n  ret helper(1)\n",
             "fun [inline] helper(n: Int): Int\n", "fun [inline helper(n: Int): Int\n"),
         "a class's keyword": (
-            "class [final] Point(x: Int)\n"
+            "class Point(x: Int)\n"
             "fun main(): Int\n  ret Point(1).x\n",
-            "class [final] Point(x: Int)\n", "clas [final] Point(x: Int)\n"),
+            "class Point(x: Int)\n", "clas Point(x: Int)\n"),
         "a class's parent": (
             "interface Sized\n  fun area(): Int\n"
             "class Square(side: Int): Sized\n  fun area(): Int\n    ret side * side\n"
@@ -574,16 +574,16 @@ class TestDiagnostics(_Workspace):
             "fun main(): Int\n  ret total(Square(2)) + Square(3).area()\n",
             "class Square(side: Int): Sized\n", "class Square(side: Int): System::\n"),
         "a class's fields, reached through a function": (
-            "class [final] Point(x: Int, y: Int)\n"
+            "class Point(x: Int, y: Int)\n"
             "fun origin(): Point\n  ret Point(0, 0)\n"
             "fun main(): Int\n  ret origin().x\n",
-            "class [final] Point(x: Int, y: Int)\n", "class [final] Point(x: Int, y:\n"),
+            "class Point(x: Int, y: Int)\n", "class Point(x: Int, y:\n"),
         "a method": (
-            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n  fun half(): Int\n    ret x / 2\n"
+            "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n  fun half(): Int\n    ret x / 2\n"
             "fun main(): Int\n  ret Point(1).twice() + Point(4).half()\n",
             "  fun twice(): Int\n", "  fun twice(: Int\n"),
         "a method's keyword": (
-            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+            "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
             "fun main(): Int\n  ret Point(1).twice()\n",
             "  fun twice(): Int\n", "  fu twice(): Int\n"),
         "names that a tuple gives the program": (
@@ -615,18 +615,18 @@ class TestDiagnostics(_Workspace):
             "enum Shape(name: String)\n", "enum Shape(name:\n"),
         "a class that an enum compared elsewhere holds": (
             "enum Colour\n  enum Red()\n  enum Blue()\n"
-            "class [final] Point(x: Int)\n"
+            "class Point(x: Int)\n"
             "enum Mark(at: Point, colour: Colour)\n"
             "fun same(a: Colour, b: Colour): Bool\n  ret a == b\n"
             "fun main(): Int\n  ret same(Mark(Point(1), Red()).colour, Blue()) ? 1 : 0\n",
-            "class [final] Point(x: Int)\n", "class [final] Point(x: Int\n"),
+            "class Point(x: Int)\n", "class Point(x: Int\n"),
         "a class that an instance is for, from its name on": (
-            "class [final] Money(pence: Int)\n"
+            "class Money(pence: Int)\n"
             "instance [ambient] BasicEquality<Money>\n"
             "  fun `==`(left: Money, right: Money): Bool\n    ret left.pence == right.pence\n"
             "fun half(text: String): Int\n  ret length(text) / 2\n"
             "fun main(): Int\n  ret half(\"ab\")\n",
-            "class [final] Money(pence: Int)\n", "class\n"),
+            "class Money(pence: Int)\n", "class\n"),
         "a generic enum's fields": (
             "enum Maybe<T>(tag: Int)\n  enum Just(value: T)\n  enum Empty()\n"
             "enum Colour\n  enum Red()\n  enum Blue()\n"
@@ -641,7 +641,7 @@ class TestDiagnostics(_Workspace):
             "enum Maybe<T>(tag: Int)\n", "enum Maybe<T(tag: Int)\n"),
         "a type's name": (
             "typealias Count: Int\n"
-            "class [final] Tally(count: Count)\n"
+            "class Tally(count: Count)\n"
             "fun main(): Int\n  ret Tally(1).count + 1\n",
             "typealias Count: Int\n", "typealias Count:\n"),
         "an interface that an instance makes ambient": (
@@ -650,30 +650,30 @@ class TestDiagnostics(_Workspace):
             "fun main(): Int\n  ret length(nameOf(1))\n",
             "interface Named<T>\n", "interface Named<T\n"),
         "a class that an interface's member returns": (
-            "class [final] Label(text: String)\n"
+            "class Label(text: String)\n"
             "interface Named<T>\n  fun nameOf(value: T): Label\n"
             "instance [ambient] Named<Int>\n  fun nameOf(value: Int): Label\n    ret Label(\"int\")\n"
             "fun main(): Int\n  ret length(nameOf(1).text)\n",
-            "class [final] Label(text: String)\n", "class [final] Label(text: String\n"),
+            "class Label(text: String)\n", "class Label(text: String\n"),
         "a class that only an instance names, given by its member": (
-            "class [final] Label(text: String)\n"
+            "class Label(text: String)\n"
             "interface Convert<A, B>\n  fun convert(value: A): B\n"
             "instance [ambient] Convert<Int, Label>\n  fun convert(value: Int): Label\n    ret Label(\"int\")\n"
             "fun main(): Int\n  ret length(convert(1).text)\n",
-            "class [final] Label(text: String)\n", "class [final] Label(\n"),
+            "class Label(text: String)\n", "class Label(\n"),
         "a class that only an instance names, given by a member that has no result type": (
-            "class [final] Label(text: String)\n"
+            "class Label(text: String)\n"
             "interface Source<T>\n  fun make(n: Int): T\n"
             "instance [ambient] Source<Label>\n  fun make(n: Int) => Label(\"int\")\n"
             "fun main(): Int\n  ret length(make(1).text)\n",
-            "class [final] Label(text: String)\n", "class [final] Label(\n"),
+            "class Label(text: String)\n", "class Label(\n"),
         "a class that only an instance names, given to the caller's function": (
-            "class [final] Label(text: String)\n"
+            "class Label(text: String)\n"
             "interface Source<T>\n  fun using(n: Int, use: (:T): Int): Int\n"
             "instance [ambient] Source<Label>\n  fun using(n: Int, use: (:Label): Int): Int\n"
             "    ret use(Label(\"int\"))\n"
             "fun main(): Int\n  ret using(1, (label) => length(label.text))\n",
-            "class [final] Label(text: String)\n", "class [final] Label(\n"),
+            "class Label(text: String)\n", "class Label(\n"),
         "an interface's member": (
             "interface Named<T>\n  fun nameOf(value: T): String\n  fun sizeOf(value: T): Int\n"
             "instance [ambient] Named<Int>\n  fun nameOf(value: Int): String\n    ret \"int\"\n"
@@ -729,7 +729,7 @@ class TestDiagnostics(_Workspace):
             "fun main(): Int\n  ret total(1)\n",
             "fun total(a: Int): Int\n", "namespace Main::\nfun total(a: Int): Int\n"),
         "a line at the left of a class's members": (
-            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n  fun half(): Int\n    ret x / 2\n"
+            "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n  fun half(): Int\n    ret x / 2\n"
             "fun main(): Int\n  ret Point(1).twice() + Point(4).half()\n",
             "  fun half(): Int\n", "let y = 2\n  fun half(): Int\n"),
     }
@@ -776,11 +776,11 @@ class TestDiagnostics(_Workspace):
             "fun total(points: Int): Int\n  ret points\nfun main(): Int\n  ret total(1)\n",
             "fun total(points: Int): Int\n", "fun totalpoints: Int): Int\n"),
         "a class's name, run into its field's": (
-            "class [final] Point(x: Int, y: Int)\nfun main(): Int\n  ret Point(1, 2).x\n",
-            "class [final] Point(x: Int, y: Int)\n", "class [final] Pointx: Int, y: Int)\n"),
+            "class Point(x: Int, y: Int)\nfun main(): Int\n  ret Point(1, 2).x\n",
+            "class Point(x: Int, y: Int)\n", "class Pointx: Int, y: Int)\n"),
         "a class's attribute, for its name": (
-            "class [final] Point(x: Int)\nfun main(): Int\n  ret Point(1).x\n",
-            "class [final] Point(x: Int)\n", "class final] Point(x: Int)\n"),
+            "class [mutable] Point(x: Int)\nfun main(): Int\n  ret Point(1).x\n",
+            "class [mutable] Point(x: Int)\n", "class mutable] Point(x: Int)\n"),
         "a constant's attribute, for its name": (
             "let [const] limit: Int = 5\nfun main(): Int\n  ret limit\n",
             "let [const] limit: Int = 5\n", "let const] limit: Int = 5\n"),
@@ -800,11 +800,11 @@ class TestDiagnostics(_Workspace):
             "fun main(): Int\n  ret Circle(2).radius\n",
             "  enum Circle(radius: Int)\n", "  enu Circle(radius: Int)\n"),
         "a class's name, gone with what is under it": (
-            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+            "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
             "fun main(): Int\n  ret Point(1).twice()\n",
-            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n", "class\n"),
+            "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n", "class\n"),
         "a member's name, gone with what is under it": (
-            "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+            "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
             "fun origin(): Point\n  ret Point(0)\nfun main(): Int\n  ret origin().twice()\n",
             "  fun twice(): Int\n    ret x * 2\n", "  fun\n"),
     }
@@ -834,7 +834,7 @@ class TestDiagnostics(_Workspace):
         # `helper`, and then `twice`, cannot be told from what is written, but
         # the file declared it when it was last analysed. Once the file parses,
         # it is not there.
-        text = (self._USES + "class [final] Point(x: Int)\n  fun half(): Int\n    ret x / 2\n"
+        text = (self._USES + "class Point(x: Int)\n  fun half(): Int\n    ret x / 2\n"
                 "  fun twice(): Int\n    ret x * 2\n"
                 "fun helper(n: Int): Int\n  ret n\n"
                 "fun main(): Int\n  ret helper(1) + Point(1).twice()\n")
@@ -914,7 +914,7 @@ class TestDiagnostics(_Workspace):
 
     def test_a_declaration_begun_hides_nothing(self):
         # The file has all that it had when it last parsed.
-        for typed in ("fun", "fun [inline", "class [final]", "let [const", "enum [", "instance [ambient", "import",
+        for typed in ("fun", "fun [inline", "class [mutable]", "let [const", "enum [", "instance [ambient", "import",
                       "import System::"):
             with self.subTest(typed=typed):
                 self._assert_all_shown(self._WITH_ERRORS, self._WITH_ERRORS + typed + "\n")
@@ -927,7 +927,7 @@ class TestDiagnostics(_Workspace):
 
     def test_a_type_that_an_instance_takes_hides_only_what_uses_it(self):
         # What compares two of them has them from something that names the type.
-        text = (self._WITH_ERRORS + "class [final] Money(pence: Int)\n"
+        text = (self._WITH_ERRORS + "class Money(pence: Int)\n"
                 "instance [ambient] BasicPlus<Money>\n"
                 "  fun `+`(left: Money, right: Money): Money\n    ret Money(left.pence + right.pence)\n"
                 "fun sum(a: Int, b: Int): String\n  ret a + b\n")
@@ -936,7 +936,7 @@ class TestDiagnostics(_Workspace):
     def test_a_stray_line_in_a_class_hides_only_what_uses_the_class(self):
         # Its members are reached through a value, whose type names the class.
         # Those of an interface can be called without naming it.
-        text = (self._USES + "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+        text = (self._USES + "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
                 "  fun half(): Int\n    ret x / 2\n"
                 "fun uses(): Int\n  ret Point(1).half()\n"
                 "fun other(): Int\n  ret nosuch\n")
@@ -1037,7 +1037,7 @@ class TestDiagnostics(_Workspace):
         # The first analysis has no `Point` for the field of `Mark`, and no enum
         # has equality without that field's type. The class is then read, while
         # another line of its file still is not.
-        broken = (self._USES + "clas [final] Point(x: Int)\n"
+        broken = (self._USES + "clas Point(x: Int)\n"
                   "fun typing(): Int\n  let n = (\n  ret 1\n"
                   "enum Colour\n  enum Red()\n  enum Blue()\n"
                   "fun main(): Int\n  ret Red() == Blue() ? 1 : 0\n")
@@ -1259,7 +1259,7 @@ class TestNavigation(_Workspace):
         self.assertEqual((helper, 3, "helper"), self._where(got[4]))
 
     def test_a_declaration_moved_in_an_edited_file_is_found_where_it_is_now(self):
-        point_text = "namespace Main\nimport System\nclass [final] Point(x: Int)\n"
+        point_text = "namespace Main\nimport System\nclass Point(x: Int)\n"
         self._write("main.yafl", "namespace Main\nimport System\nfun origin(): Point\n  ret Point(0)\n")
         self._write("lib/point.yafl", point_text)
         point = self._uri("lib/point.yafl")
@@ -1271,13 +1271,13 @@ class TestNavigation(_Workspace):
             self._at(3, "textDocument/definition", "main.yafl", 2, 14))
         # Where the open document has it: the file on disk is as it was.
         self.assertEqual((point, 2, "Point"), self._where(got[2]))
-        self.assertEqual((point, 3, 14), (got[3]["uri"], got[3]["range"]["start"]["line"],
-                                          got[3]["range"]["start"]["character"]))
+        self.assertEqual((point, 3, 6), (got[3]["uri"], got[3]["range"]["start"]["line"],
+                                         got[3]["range"]["start"]["character"]))
 
     def test_the_members_of_a_class_moved_in_an_edited_file_keep_their_uses(self):
         # The other file's uses name the field and the method as the whole
         # analysis found them, before the edit moved the class down a line.
-        point_text = ("namespace Main\nimport System\nclass [final] Point(x: Int)\n"
+        point_text = ("namespace Main\nimport System\nclass Point(x: Int)\n"
                       "  fun twice(): Int\n    ret x * 2\n")
         self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n"
                                  "  let p = Point(1)\n  ret p.x + p.twice()\n")
@@ -1288,7 +1288,7 @@ class TestNavigation(_Workspace):
             self._at(2, "textDocument/definition", "main.yafl", 4, 8),
             _notification("textDocument/didOpen", {"textDocument": {
                 "uri": point, "languageId": "yafl", "version": 1, "text": moved}}),
-            self._at(3, "textDocument/references", "lib/point.yafl", 3, 20, context={"includeDeclaration": False}),
+            self._at(3, "textDocument/references", "lib/point.yafl", 3, 12, context={"includeDeclaration": False}),
             self._at(4, "textDocument/references", "lib/point.yafl", 4, 6, context={"includeDeclaration": False}))
         self.assertEqual((point, 2, "x"), self._where(got[2]))
         self.assertIn((main, 4, "x"), [self._where(location) for location in got[3]])
@@ -1308,7 +1308,7 @@ class TestNavigation(_Workspace):
         # In the function being typed in, in the one after it, and to the local
         # whose value is half typed.
         text = ("namespace Main\nimport System\n"
-                "class [final] Point(x: Int)\n"
+                "class Point(x: Int)\n"
                 "fun area(p: Point): Int\n"
                 "  let w = p.x\n"
                 "  let h = p.\n"
@@ -1328,7 +1328,7 @@ class TestNavigation(_Workspace):
         self.assertEqual((main, 4, 6), self._start(got[2]))
         self.assertEqual((main, 5, 6), self._start(got[3]))
         self.assertEqual((main, 7, 4), self._start(got[4]))
-        self.assertEqual((main, 2, 20), self._start(got[5]))
+        self.assertEqual((main, 2, 12), self._start(got[5]))
         self.assertEqual((main, 3, 4), self._start(got[6]))
         self.assertEqual([(main, 6, 14)], [self._start(location) for location in got[7]])
 
@@ -1339,7 +1339,7 @@ class TestNavigation(_Workspace):
                 "fun first<T>(one: T, other: T): T\n"
                 "  let result: T = one\n"
                 "  ret helper() > 1 ? result : other\n"
-                "class [final] Point(x: Int, y: Int)\n"
+                "class Point(x: Int, y: Int)\n"
                 "  fun twice(): Int\n"
                 "    ret x * 2\n"
                 "fun helper(): Int\n"
@@ -1358,7 +1358,7 @@ class TestNavigation(_Workspace):
                         (7, 8)])]   # x, a field
 
         got = self._session(*asked(10), self._open("main.yafl", typed), *asked(20))
-        expected = [(main, 2, 13), (main, 8, 4), (main, 3, 6), (main, 2, 21), (main, 5, 20)]
+        expected = [(main, 2, 13), (main, 8, 4), (main, 3, 6), (main, 2, 21), (main, 5, 12)]
         self.assertEqual(expected, [self._start(got[id_]) for id_ in range(10, 15)])
         self.assertEqual(expected, [self._start(got[id_]) for id_ in range(20, 25)])
 
@@ -1405,7 +1405,7 @@ class TestNavigation(_Workspace):
             "fun outer(): Int\n  fun shown(text: String, total: Int): Int\n    ret total\n  ret shown(\"a\", 1)\n",
             "text: String", "text: "),
         "a field": (
-            "class [final] Shown(text: String, total: Int)\n  fun twice(): Int\n    ret total\n",
+            "class Shown(text: String, total: Int)\n  fun twice(): Int\n    ret total\n",
             "text: String", "text: "),
         "a local that a tuple gives": (
             "fun shown(): Int\n  let (text, total) = (1, 2)\n  ret total\n",
@@ -1440,7 +1440,7 @@ class TestNavigation(_Workspace):
         # analysis found them, and from the one it is in: where it is now. Of
         # `helper` the attributes can be read, and end on a line of their own.
         point_text = ("namespace Main\nimport System\n"
-                      "class [final] Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
+                      "class Point(x: Int)\n  fun twice(): Int\n    ret x * 2\n"
                       "fun [inline,\n     impure] helper(): Point\n  ret Point(1)\n")
         self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n  ret helper().twice()\n")
         self._write("lib/point.yafl", point_text)

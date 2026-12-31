@@ -33,7 +33,7 @@ class TestWithValidation(TestCase):
         src = """\
 import System
 
-class [final] P2(px: System::Int)
+class P2(px: System::Int)
 
 fun main(): System::Int
   let a = P2(3)
@@ -47,7 +47,7 @@ fun main(): System::Int
         src = """\
 import System
 
-class [final] P2(px: System::Int)
+class P2(px: System::Int)
 
 fun main(): System::Int
   let b = with P2(3)(nope = 1)

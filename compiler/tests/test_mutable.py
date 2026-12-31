@@ -46,7 +46,7 @@ _LINKED = """\
 import System
 import System::Containers
 
-class [final{attrs}] Node(v: System::Int, next: Node|System::None)
+class {attributes}Node(v: System::Int, next: Node|System::None)
 
 fun walk(n: Node|System::None): System::Int
   ret match(n)
@@ -60,11 +60,11 @@ fun main(): System::Int
 
 class TestMutableAttribute(TestCase):
     def test_mutable_sets_is_mutable_in_the_vtable(self):
-        out = _compile(_LINKED.format(attrs=", mutable"))
+        out = _compile(_LINKED.format(attributes="[mutable] "))
         self.assertIs(True, _is_mutable_of(out, "Main::Node"))
 
     def test_without_mutable_the_vtable_says_immutable(self):
-        out = _compile(_LINKED.format(attrs=""))
+        out = _compile(_LINKED.format(attributes=""))
         self.assertIs(False, _is_mutable_of(out, "Main::Node"))
 
     def test_mutable_class_is_not_lowered_to_a_simple_struct(self):
@@ -73,7 +73,7 @@ class TestMutableAttribute(TestCase):
         src = """\
 import System
 
-class [final, mutable] Holder(a: System::Int32, b: System::Int32)
+class [mutable] Holder(a: System::Int32, b: System::Int32)
 
 fun main(): System::Int
   ret System::Int(Holder(1i32, 2i32).a)
@@ -89,7 +89,7 @@ fun main(): System::Int
         src = """\
 import System
 
-class [final] Holder(a: System::Int32, b: System::Int32)
+class Holder(a: System::Int32, b: System::Int32)
 
 fun main(): System::Int
   ret System::Int(Holder(1i32, 2i32).a)

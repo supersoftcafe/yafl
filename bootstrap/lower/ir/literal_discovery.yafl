@@ -122,7 +122,7 @@ enum Value
   enum StructValue(names: List<String>, values: Dict<String, Value>)
 
 # An object the run built.
-class [final] _HeapObject(className: String, fields: Dict<String, Value>, isArray: Bool, items: Dict<Int, Value>,
+class _HeapObject(className: String, fields: Dict<String, Value>, isArray: Bool, items: Dict<Int, Value>,
     itemCount: Int, pinned: Bool)
 
 # written: the objects this run has written. runFirst: the first heap id the
@@ -130,11 +130,11 @@ class [final] _HeapObject(className: String, fields: Dict<String, Value>, isArra
 # budget: the most operations one run may take. fills: the run's late writes
 # into [shareable] statics, by static then field: read back by the run, and
 # written into the statics if it succeeds.
-class [final] RunState(heap: Dict<Int, _HeapObject>, nextId: Int, steps: Int, written: Set<Int>, runFirst: Int,
-    budget: Int, fills: Dict<String, Dict<String, Value>>)
+class RunState(heap: Dict<Int, _HeapObject>, nextId: Int, steps: Int, written: Set<Int>, runFirst: Int, budget: Int,
+    fills: Dict<String, Dict<String, Value>>)
 
 # Why an evaluation stopped (Python's Stop).
-class [final] Stop(reason: String)
+class Stop(reason: String)
 
 # Where one step of a run goes next, or how the run ended. Every outcome
 # carries the state it leaves.
@@ -146,7 +146,7 @@ enum _Outcome(state: RunState)
   # `block`, with its own variables then.
   enum _Left(label: String, block: String, vars: Dict<String, Value>)
 
-class [final] _Target(function: String, this: Value)
+class _Target(function: String, this: Value)
 let emptyState = RunState(Dict(), 0, 0, Set(), -1, stepLimit, Dict())
 
 # Ready for a new run: no steps taken, nothing written or filled.
@@ -570,7 +570,7 @@ fun globalValue(app: Application, name: String): Value|Stop
 
 # An existing static's fields and array items, all decoded (any one that is
 # not a constant makes the static unreadable, as the Python decode does).
-class [final] _Static(layout: Object, fields: Dict<String, Value>, items: List<Value>|None)
+class _Static(layout: Object, fields: Dict<String, Value>, items: List<Value>|None)
 
 fun _staticFields(app: Application, name: String): _Static|Stop
   ret match(appGlobal(app, name))
@@ -590,7 +590,7 @@ fun [tail] _decodeStatic(app: Application, fields: List<StructMember>, values: L
       (stop: Stop) => stop
     () => acc
 
-class [final] _Decoded(isItems: Bool, value: Value, items: List<Value>)
+class _Decoded(isItems: Bool, value: Value, items: List<Value>)
 
 fun _decodeField(app: Application, field: StructMember, param: RValue): _Decoded|Stop
   ret match(field.type, param)
@@ -692,7 +692,7 @@ fun _isA(app: Application, state: RunState, value: Value, className: String): Va
 # constant, is a LITERAL object — the same object every time it is asked for.
 # A Move's value is evaluated on demand, in any order; the constructions are
 # built once, up front, in op order (values, registers).
-class [final] Constants(once: Set<String>, sources: Dict<String, RValue>, values: Dict<String, Value>,
+class Constants(once: Set<String>, sources: Dict<String, RValue>, values: Dict<String, Value>,
     registers: Dict<Int, String>)
 
 enum Environment
@@ -706,8 +706,8 @@ enum Environment
 # assigned once, whose every store is a FRESH initialisation store —
 # straight-line after the NewObject, before anything can see it. Such an
 # object is its stores: nothing else writes it.
-class [final] Construction(register: String, newObject: NewObjectOperation, stores: List<MoveOperation>, ok: Bool)
-class [final] KnownConstants(constants: Constants, state: RunState)
+class Construction(register: String, newObject: NewObjectOperation, stores: List<MoveOperation>, ok: Bool)
+class KnownConstants(constants: Constants, state: RunState)
 
 # The variables assigned exactly once.
 fun assignedOnce(ops: Array<Operation>): Set<String>
@@ -1209,8 +1209,8 @@ fun _drive(app: Application, initial: RunState, depth: Int, start: _Frame): _Ret
 
 # constants: set for a region of a function's own code, whose variables fall
 # back on the function's constants (None for a call's run).
-class [final] _Frame(ops: Array<Operation>, labels: Dict<String, Int>, vars: Dict<String, Value>, pc: Int,
-    block: String, previousBlock: String, constants: Constants|None)
+class _Frame(ops: Array<Operation>, labels: Dict<String, Int>, vars: Dict<String, Value>, pc: Int, block: String,
+    previousBlock: String, constants: Constants|None)
 
 fun _envOf(frame: _Frame): Environment
   ret match(frame.constants)
@@ -1226,7 +1226,7 @@ fun _jump(frame: _Frame, label: String): _Frame
 fun _set(frame: _Frame, name: String, value: Value): _Frame
   ret with frame(vars = put(frame.vars, name, value))
 
-class [final] _PinSet(object: RValue, field: String, value: RValue)
+class _PinSet(object: RValue, field: String, value: RValue)
 
 fun _pinSetParts(values: List<NamedValue>): _PinSet|None
   if !_hasSize(values, 3)
@@ -1238,7 +1238,7 @@ fun _pinSetParts(values: List<NamedValue>): _PinSet|None
     (field: FieldOffset) => _PinSet(object.value, field.field, value.value)
     () => None
 
-class [final] _Stored(frame: _Frame, state: RunState, held: Value)
+class _Stored(frame: _Frame, state: RunState, held: Value)
 
 fun _store(app: Application, frame: _Frame, state: RunState, env: Environment, target: RValue,
     value: Value): _Stored|Stop
@@ -1304,7 +1304,7 @@ fun _fetchStub(function: RValue): String|None
 # self.globals is a dict). knownStatics: the statics there were already;
 # statics: those this emitter made, each named `prefix` (staticNameStart) and
 # the next of `counter`, the owner's count.
-class [final] Emitter(literals: Set<String>, knownStatics: Dict<Int, String>, statics: Dict<Int, String>, counter: Int,
+class Emitter(literals: Set<String>, knownStatics: Dict<Int, String>, statics: Dict<Int, String>, counter: Int,
     globals: List<Global>, prefix: String, builder: _Builder|None)
 
 # Writing a value back into code (Python's Builder): each object a
@@ -1312,15 +1312,15 @@ class [final] Emitter(literals: Set<String>, knownStatics: Dict<Int, String>, st
 # is a literal the function already builds and the run did not write, whose
 # register it reuses. The shapes the objects take are applied to the heap
 # only once the whole value is written.
-class [final] _Builder(registers: Dict<Int, String>, available: Set<String>, written: Set<Int>, firstVar: Int,
+class _Builder(registers: Dict<Int, String>, available: Set<String>, written: Set<Int>, firstVar: Int,
     ops: List<Operation>, vars: List<StructMember>, built: Dict<Int, RValue>, objects: List<_BuiltObject>,
     shaped: List<_BuiltObject>, shapes: Dict<Int, _HeapObject>, stores: Int)
 
-class [final] _BuiltObject(register: String, id: Int)
-class [final] Emitted(emitter: Emitter, param: RValue)
-class [final] _Named(emitter: Emitter, name: String)
-class [final] _EmittedValues(emitter: Emitter, values: List<NamedValue>)
-class [final] _EmittedItems(emitter: Emitter, items: List<RValue>)
+class _BuiltObject(register: String, id: Int)
+class Emitted(emitter: Emitter, param: RValue)
+class _Named(emitter: Emitter, name: String)
+class _EmittedValues(emitter: Emitter, values: List<NamedValue>)
+class _EmittedItems(emitter: Emitter, items: List<RValue>)
 
 fun newEmitter(knownStatics: Dict<Int, String>, counter: Int, prefix: String): Emitter
   ret Emitter(Set(), knownStatics, Dict(), counter, List(), prefix, None)
@@ -1508,8 +1508,8 @@ fun _withBuilder(emitter: Emitter, builder: _Builder): Emitter
 fun _builderOf(emitter: Emitter): _Builder
   ret emitter.builder ?? _Builder(Dict(), Set<String>(), Set(), 0, List(), List(), Dict(), List(), List(), Dict(), 0)
 
-class [final] _FieldValue(name: String, type: CType, param: RValue)
-class [final] _EmittedFields(emitter: Emitter, values: List<_FieldValue>)
+class _FieldValue(name: String, type: CType, param: RValue)
+class _EmittedFields(emitter: Emitter, values: List<_FieldValue>)
 
 fun _buildShaped(app: Application, state: RunState, initial: Emitter, id: Int, shaped: _HeapObject,
     layout: Object): Emitted|Stop
@@ -1575,8 +1575,8 @@ fun [tail] _itemOps(items: List<RValue>, register: RValue, className: String, fi
 # made, and the program's statics whose empty fields they filled, in order: the
 # last of a name stands. literals: the names of those that are literals, named
 # by their values.
-class [final] _Pass(app: Application, state: RunState, looped: Bool, made: List<Global>, literals: Set<String>)
-class [final] _Candidate(callee: Function, arguments: List<Value>)
+class _Pass(app: Application, state: RunState, looped: Bool, made: List<Global>, literals: Set<String>)
+class _Candidate(callee: Function, arguments: List<Value>)
 
 # Machinery whose calls are never candidates.
 fun skipped(name: String): Bool
@@ -1630,14 +1630,14 @@ fun foldLiteralCalls(files: List<ApplicationFile>, budget: Int): (files: List<Ap
 # The files' passes joined so far, in file order: what each file keeps, the
 # program's statics that the kept passes filled, and whether another round is
 # wanted.
-class [final] _Joined(kept: List<_Pass>, fills: Dict<String, Global>, again: Bool)
+class _Joined(kept: List<_Pass>, fills: Dict<String, Global>, again: Bool)
 
 # available: the constructions built earlier in the current block — there,
 # and only there, their registers are certain to hold them. varBase: where
 # this round numbers the function's new variables from. counter and prefix:
 # the function's count of statics and the start of their names.
-class [final] _FoldAcc(pass: _Pass, ops: Array<Operation>, constants: Constants, vars: List<StructMember>,
-    changed: Bool, available: Set<String>, varBase: Int, counter: Int, prefix: String)
+class _FoldAcc(pass: _Pass, ops: Array<Operation>, constants: Constants, vars: List<StructMember>, changed: Bool,
+    available: Set<String>, varBase: Int, counter: Int, prefix: String)
 
 # Each run of Phis of one edge (a block with one predecessor left) as the
 # Moves they are. Phis read their sources together, so a run is turned into
@@ -1703,11 +1703,11 @@ fun _jumpsIn(ops: Array<Operation>): Dict<String, List<Int>>
       (jumps, j) => fold(branchTargets(ops[j]), jumps,
           (acc, target) => put(acc, target, append(get(acc, target) ?? List<Int>(), j))))
 
-class [final] _Folded(acc: _FoldAcc, exits: List<_LoopExit>)
+class _Folded(acc: _FoldAcc, exits: List<_LoopExit>)
 # A run loop's exit: the label it jumped to, the block it left from, its head
 # (which labels its values now), and its own labels.
-class [final] _LoopExit(target: String, fromBlock: String, head: String, inside: Set<String>)
-class [final] _Looped(acc: _FoldAcc, next: Int, exit: _LoopExit)
+class _LoopExit(target: String, fromBlock: String, head: String, inside: Set<String>)
+class _Looped(acc: _FoldAcc, next: Int, exit: _LoopExit)
 
 # The ops in order, `block` the current block's label: a loop of the
 # function's own code is run whole (_foldLoop), any other op as before.
@@ -1957,10 +1957,10 @@ fun _emitFills(app: Application, state: RunState, emitter: Emitter): Emitter|Sto
             () => globals))
 
 # One late write: static `name`'s field `field` filled with `value`.
-class [final] _Fill(name: String, field: String, value: Value)
+class _Fill(name: String, field: String, value: Value)
 # The fills emitted so far: the emitter, each filled static's global by name,
 # and the names in the order they were first filled.
-class [final] _Filled(emitter: Emitter, globals: Dict<String, Global>, order: List<String>)
+class _Filled(emitter: Emitter, globals: Dict<String, Global>, order: List<String>)
 
 fun _fillOne(app: Application, state: RunState, done: _Filled, fill: _Fill): _Filled|Stop
   ret match(get(done.globals, fill.name) ?? appGlobal(app, fill.name))

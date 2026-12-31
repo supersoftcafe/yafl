@@ -49,19 +49,19 @@ enum Shape
 interface Legged
   fun legs(): System::Int
 
-class [final] Dog() : Legged
+class Dog() : Legged
   fun legs(): System::Int
     ret 4
 
-class [final] Cat() : Legged
+class Cat() : Legged
   fun legs(): System::Int
     ret 4
 
-class [final] Rock()
+class Rock()
   fun weight(): System::Int
     ret 1
 
-class [final] Tree()
+class Tree()
   fun weight(): System::Int
     ret 2
 """
