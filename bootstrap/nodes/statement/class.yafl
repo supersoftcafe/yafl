@@ -1,0 +1,847 @@
+# The Python compiler's version is in pyast/statement/classdef.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Builders
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
+
+# A class or an interface, such as `class Square(size: Int): Shape`. `parameters` are its fields, `implements` the
+# interfaces it names and `statements` its functions.
+#
+# allParents: the transitive interface closure, computed by the class's own
+# compile. ABSENT (None) means "not worked out yet" — assignability must
+# answer "undecided", never "no".
+#
+# allSlots: the vtable slot table (own callable members overriding matching
+# parent slots), also computed by compile — one inheritance level per PASS,
+# since a parent's own table grounded on an earlier pass. Both are program
+# identity in Python (no compare=False), so equality sees them and the
+# fixpoint is not settled until they are.
+class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None, attributes: List<Attribute>,
+    typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>, parameters: DestructureStatement,
+    implements: List<TypeSpec>, statements: List<Statement>, isInterface: Bool, nameAt: LineRef,
+    allParents: List<TypeSpec>|None = None, allSlots: List<Slot>|None = None): TypeStatement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret isInterface ? "Interface" : "Class"
+
+  fun label(): String
+    ret $"{name}|{attributeLabels(attributes)}|{genericLabels(typeParameters)}|{typeLabels(implements)}|{typeLabels(traitParameters)}"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (declaration: ClassStatement) => name == declaration.name
+          && isInterface == declaration.isInterface
+          && sameAttributes(attributes, declaration.attributes)
+          && sameGenerics(typeParameters, declaration.typeParameters)
+          && parameters.equals(declaration.parameters)
+          && eqSpecs(implements, declaration.implements)
+          && eqSpecs(traitParameters, declaration.traitParameters)
+          && eqStmts(statements, declaration.statements)
+          && samePlace(lineRef, declaration.lineRef)
+          # Parents and provides are SETS — compared order-free.
+          && sameSpecSet(allParents, declaration.allParents)
+          && sameSlots(allSlots, declaration.allSlots)
+          && sameImports(imports, declaration.imports)
+      () => false
+
+  # Only its functions see its fields. Its slot table is left out: compile makes that afresh from the functions.
+  fun children(): List<Child>
+    ret typeChildren(allParents ?? List())
+        |> (own) => append(own, StatementChild(false, parameters))
+        |> (own) => concat(own, map<Statement, Child>(statements, (member) => StatementChild(true, member)))
+        |> (own) => concat(own, typeChildren(concat(implements, traitParameters)))
+
+  fun withChildren(replacements: List<Child>): Statement
+    # Returns the first of `types`, as many as there are in `like`, and the others.
+    fun split(like: List<TypeSpec>, types: List<TypeSpec>): (first: List<TypeSpec>, rest: List<TypeSpec>)
+      ret fold(like, (first = List<TypeSpec>(), rest = types),
+          (sofar, _one) => (first = append(sofar.first, forceNth(sofar.rest, 0)), rest = dropOne(sofar.rest)))
+
+    let parents = split(allParents ?? List(), typesOf(replacements))
+    let written = split(implements, parents.rest)
+    ret with this(allParents = allParents is None ? None : parents.first, parameters = parametersOf(replacements),
+        statements = dropOne(statementsOf(replacements)), implements = written.first, traitParameters = written.rest)
+
+  # Its functions see its fields, its other functions, those it inherits, and `this`.
+  fun innerScope(resolver: Resolver): Resolver
+    ret genericScope(RClassBody(resolver, this))
+
+  # Returns `resolver` with its generics as well.
+  fun genericScope(resolver: Resolver): Resolver
+    ret genScope(typeParameters, traitParameters, resolver)
+
+  fun declaredName(): String
+    ret name
+
+  fun namePosition(): LineRef
+    ret nameAt
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  fun typeNamed(written: NamedSpec, resolver: Resolver): SpecOut
+    let arguments = compileParams(written.typeParameters, resolver)
+    ret SpecOut(ClassSpec(written.lineRef, name, arguments.psSpecs), arguments.psGlobals)
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports)
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  # A generic class's concrete methods become top-level C functions named by
+  # the method name: two instantiations would emit the same symbol and the last
+  # would win, silently. Each own method (and its vtable slot) takes the type
+  # signature as a suffix; the '@' keeps the name `name_matches`-compatible, so
+  # member lookup on the specialised class still finds it by its query name.
+  fun specialised(name: String, arguments: List<TypeSpec>): Statement
+    let signature = typeSignature(arguments)
+
+    let names = fold(statements, Dict<String, String>(), (renames, member) => match(member)
+      (method: FunctionStatement(body = :Expression)) => put(renames, method.name, $"{method.name}@{signature}")
+      () => renames)
+
+    fun slot(one: Slot): Slot
+      ret with one(name = get(names, one.name) ?? one.name,
+          provides = fold(one.provides, List<String>(),
+              (provides, provided) => addNameOnce(provides, get(names, provided) ?? provided)))
+
+    let slots = match(allSlots)
+      (table: List<Slot>) if !isEmpty(names) => map(table, slot)
+      () => allSlots
+    ret with this(name = name, typeParameters = List(), allSlots = slots,
+        statements = map(statements, (member) => member.renamed(names) ?? member))
+
+
+  # ── its fields and functions ────────────────────────────────────────────────
+
+  # Returns its fields, those in brackets after its name first.
+  fun fields(): List<LetStatement>
+    ret concat(parameters.flattened(), flatMap(statements, (member) => match(member)
+      (field: LetStatement) => listOf(field)
+      () => List()))
+
+  # Returns the fields in brackets after its name, and then what is written below, its functions above all.
+  fun members(): List<Statement>
+    ret concat(map<LetStatement, Statement>(parameters.flattened(), (field) => field), statements)
+
+  # Returns the field called `name`, or None if it has none.
+  fun fieldNamed(name: String): LetStatement|None
+    ret firstWhere(fields(), (field) => matchName(field.name, name))
+
+  # Returns its array field, such as `items: Int[count]`, or None if it has none.
+  fun arrayField(): LetStatement|None
+    ret head(_arrayFields())
+
+  fun _arrayFields(): List<LetStatement>
+    ret filter(fields(), (field) => field.elementType() is TypeSpec)
+
+  # Returns the type that `this` has in its functions. In a generic class it has
+  # the class's own placeholders: a bare ClassSpec would fail the declared-arity
+  # check later.
+  fun thisType(): TypeSpec
+    ret ClassSpec(lineRef, name,
+        map<GenericParameter, TypeSpec>(typeParameters,
+            (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, isLinearGen(generic))))
+
+  # Returns `this` as what the name `query` refers to, if that is `this`.
+  fun foundAsThis(query: String): List<Found>
+    let binding = LetStatement(lineRef, "this", None, List(), List(), List(), None, thisType(), false, "",
+        inventedAt(lineRef))
+    ret query == "this" ? listOf(Found("this", binding, ScLocal())) : List()
+
+  # Returns the members called `query`: its OWN (constructor params minus the
+  # internal array-storage field, plus body statements), plus every implemented
+  # interface's member that none of them overrides. Overriding is per SIGNATURE:
+  # an own `g(v)` hides the inherited `g(v)` but not an inherited overload
+  # `g(v, s)`, which stays reachable with its default body. An inherited member
+  # stays hidden unless its signature DEFINITELY differs from every own match's.
+  # Each member's type is compared in the terms of the class the lookup started
+  # from: the type-argument mapping is carried down the whole parent chain, so
+  # `Wrap<X> : Render<List<X>>` makes `Render`'s `render(v: T)` a
+  # `render(v: List<X>)` (Python find_typed_data). Member access to the array
+  # field resolves to the generated ACCESSOR (same name), never the raw storage.
+  #
+  # INCOMPLETE while this class, or one it inherits from, has yet to compile:
+  # until then its parents are not known, and a member of theirs may be the one
+  # that is asked for.
+  fun findMember(resolver: Resolver, query: String): Findings
+    let found = _typedMembers(resolver, query, List())
+    ret Findings(map(found.items, (typed) => typed.found), found.complete)
+
+  fun _typedMembers(resolver: Resolver, query: String, mapping: List<Binding>): _TypedMembers
+    fun isStorage(member: Statement): Bool
+      ret match(member)
+        (field: LetStatement) => field.elementType() is TypeSpec
+        () => false
+
+    let own = map(filter(members(), (member) => nameMatches(member.declaredName(), query) && !isStorage(member)),
+        (member) => _TypedMember(Found(member.declaredName(), member, ScMember()), substOpt(member.getType(), mapping)))
+
+    # Returns `parent`'s placeholders bound to the arguments this class gives it,
+    # rewritten by `mapping` into the terms of the class the lookup started from.
+    fun parentMapping(parent: KnownParent): List<Binding>
+      ret paramMapping(parent.declaration.typeParameters, substList(parent.spec.typeParameters, mapping))
+
+    fun inherit(inherited: _TypedMembers, parent: KnownParent): _TypedMembers
+      let found = parent.declaration._typedMembers(resolver, query, parentMapping(parent))
+      ret _TypedMembers(concat(inherited.items, found.items), inherited.complete && found.complete)
+
+    # Returns true if a member of `own` may override one of the inherited, both
+    # in the class's terms: false only when both are typed and the types
+    # definitely differ (an overload, not an override).
+    fun mayOverride(mine: TypeSpec|None, theirs: TypeSpec|None): Bool
+      ret match(mine, theirs)
+        (left: TypeSpec, right: TypeSpec) => !triFalse(assignableEq(resolver, right, left))
+        () => true
+
+    fun withOwn(inherited: _TypedMembers): _TypedMembers
+      let kept = filter(inherited.items, (each) => !any(own, (mine) => mayOverride(mine.type, each.type)))
+      ret _TypedMembers(concat(own, kept), inherited.complete)
+
+    ret match(knownParents(resolver))
+      (parents: List<KnownParent>) => fold(parents, _TypedMembers(List(), true), inherit)
+          |> (inherited) => withOwn(inherited)
+      () => _TypedMembers(own, false)
+
+  # Returns one slot of the vtable per CALLABLE member (constructor parameters + body statements). A slot
+  # provides its own name when it can actually dispatch: a fun WITH a body, or a
+  # fun-typed field. An interface's bodiless fun provides nothing.
+  fun ownSlots(): List<Slot>
+    fun provides(member: Statement): List<String>
+      ret match(member)
+        (binding: LetStatement) => listOf(binding.name)
+        (method: FunctionStatement(body = :Expression)) => listOf(method.name)
+        () => List()
+
+    ret flatMap(members(), (member) => match(member.getType())
+      (type: CallableSpec) => listOf(Slot(member.declaredName(), type, provides(member)))
+      () => List())
+
+  # Returns its vtable: its own slots, and then those of `inherited`, its parents' slots, that are left. Each own slot
+  # ABSORBS every parent slot it overrides (same simple name AND assignable type — strictly TRUE, an undecided comparison
+  # does not override): the parent slot's name and everything it in turn provided join this slot's provides set.
+  fun _slotTable(inherited: List<Slot>, resolver: Resolver): List<Slot>
+    fun absorbed(slot: Slot): Slot
+      fun matched(names: List<String>, parent: Slot): List<String>
+        ret matchMemberName(slot.name, parent.name) && triTrue(assignableEq(resolver, parent.type, slot.type))
+            ? addNameOnce(fold(parent.provides, names, addNameOnce), parent.name)
+            : names
+
+      ret with slot(provides = fold(inherited, slot.provides, matched))
+
+    let own = map<Slot, Slot>(ownSlots(), absorbed)
+    let provided = fold(own, List<String>(), (names, slot) => fold(slot.provides, names, addNameOnce))
+    ret concat(own, filter(inherited, (parent) => !contains(provided, parent.name)))
+
+  # Returns true if `memberName` occupies a vtable slot, and so dispatches virtually.
+  #
+  # Every member the class declares does, own or inherited — including an abstract
+  # one, whose slot exists with nothing providing it yet. The slot table is built
+  # during convergence, from the members as they stood then. A member added
+  # AFTERWARDS therefore has none: the nested-function hoist gives a class new
+  # sibling helpers once convergence is over and the table is fixed, and such a
+  # helper is unreachable from outside the class, so nothing can ever override it.
+  # Dispatching a call to one virtually would look up a slot that was never built,
+  # so it is called directly instead.
+  #
+  # allSlots is None only before the class has compiled, where no call is being
+  # generated yet; that answers true, so the test can only narrow the dispatch,
+  # never widen it.
+  fun occupiesSlot(memberName: String): Bool
+    ret match(allSlots)
+      (slots: List<Slot>) => any(slots, (slot) => slot.name == memberName)
+      () => true
+
+  # Returns true if this declaration alone keeps every instance a heap object, whatever the rest
+  # of the program does: the half of the simple-class rule (simple_classes.yafl)
+  # that needs no other declaration. The other half — never a base, no method
+  # taken standalone — needs them all.
+  #
+  # Classes that are published into after construction need a real object with
+  # a stable identity to write through; a flattened value struct would leave
+  # nothing to publish to. [mutable] says so by being writable at any time;
+  # [pinnable] says so for an object that is immutable except inside a late pin,
+  # which is a heap object for the same reason — the pin lives in its vtable
+  # word, and a value struct has none. A trailing variable-length array is heap
+  # storage.
+  fun neverFlattens(): Bool
+    let fields = parameters.flattened()
+    ret isInterface
+        || hasAttribute("foreign")
+        || hasAttribute("mutable")
+        || hasAttribute("pinnable")
+        || !isEmpty(implements)
+        || sizeAtLeast(fields, maxFlatStructFields + 1)
+        || any(fields, (field) => field.elementType() is TypeSpec)
+
+
+  # ── what it inherits from ───────────────────────────────────────────────────
+  # Asked in two ways.
+  #
+  # parentsOrErrors is for the class's own compile and check: `resolver` is the
+  # scope the class is written in. Each type it names comes with its declaration,
+  # or with the error that keeps it from being a parent. A type that names one
+  # class becomes a ClassSpec of the declaration's unique name with the type
+  # params COMPILED through (aliases resolved), so allParents retains
+  # parameterisation for monomorphisation. Any other stays as written.
+  #
+  # knownParents is for everyone else, in any scope. It is None until the class
+  # has compiled, as the names it wrote mean nothing outside its own scope. One
+  # its check reports, a name that did not resolve or an interface that inherits
+  # from the class in its turn, is no parent: so every walk over these ends.
+
+  fun parentsOrErrors(resolver: Resolver): List<FoundParent>
+    fun arguments(written: TypeSpec): List<TypeSpec>
+      ret match(written)
+        (spec: NamedSpec) => spec.typeParameters
+        (spec: ClassSpec) => spec.typeParameters
+        () => List()
+
+    # The type parameters' globals are discarded exactly as Python's
+    # `parameter.compile(resolver)[0]` discards them.
+    fun unlessCircular(written: TypeSpec, parent: ClassStatement): FoundParent
+      let resolved = ClassSpec(written.lineRef, parent.name,
+          map(arguments(written), (parameter) => compileSpec(parameter, resolver).soSpec))
+
+      ret match(_cycleThrough(parent, resolver))
+        (cycle: List<String>) => map(cycle, (name) => $"`{bareOfUnique(name)}`")
+            |> (names) => join(names, " : ")
+            |> (names) => FoundParent(resolved, Diagnostic(written.lineRef, $"Circular inheritance: {names}"))
+        () => FoundParent(resolved, parent)
+
+    fun parentOrError(written: TypeSpec): FoundParent
+      ret match(_declarationOrError(written, resolver))
+        (parent: ClassStatement) => unlessCircular(written, parent)
+        (error: Diagnostic) => FoundParent(written, error)
+
+    ret map(implements, parentOrError)
+
+  fun knownParents(resolver: Resolver): List<KnownParent>|None
+    fun known(written: TypeSpec): List<KnownParent>
+      ret match(written)
+        (resolved: ClassSpec) => match(_declarationOrError(resolved, resolver))
+          (parent: ClassStatement) if _cycleThrough(parent, resolver) is None => listOf(KnownParent(resolved, parent))
+          () => List()
+        () => List()
+
+    ret allParents is None && !isEmpty(implements) ? None : flatMap(implements, known)
+
+  # Returns the names on the way from this class back to itself through `parent`; None when
+  # `parent` does not lead back. Only names an ancestor's own compile has resolved
+  # are followed: the others mean nothing here.
+  fun _cycleThrough(parent: ClassStatement, resolver: Resolver): List<String>|None
+    fun pathToChild(path: List<String>, ancestor: ClassStatement): List<String>|None
+      let longer = append(path, ancestor.name)
+
+      fun further(written: TypeSpec): List<String>|None
+        ret match(written)
+          (resolved: ClassSpec) => match(_declarationOrError(resolved, resolver))
+            (declaration: ClassStatement) => pathToChild(longer, declaration)
+            () => None
+          () => None
+
+      if ancestor.name == name
+        ret longer
+
+      # A cycle further up, without this class: an error there.
+      if contains(path, ancestor.name)
+        ret None
+
+      ret firstSome(ancestor.implements, further)
+
+    ret pathToChild(listOf(name), parent)
+
+
+  # ── constructors ────────────────────────────────────────────────────────────
+
+  # A class is followed by its constructor; an interface has none.
+  fun withConstructors(): List<Statement>
+    if isInterface
+      ret listOf<Statement>(this)
+    let full = _withArrayAccessor()
+    ret listOf<Statement>(full, full.constructor())
+
+  # Returns its constructor, a function of its own name whose body is a New over
+  # a tuple of NAMED entries, one per field. It copies its class's ImportGroup.
+  fun constructor(): FunctionStatement
+    # An array field is constructed from an initialiser `(:Int32): Elem` whose
+    # results are tabulated into the trailing storage (__constructor_param).
+    fun parameter(target: BindingStatement): BindingStatement
+      ret match(target)
+        (binding: LetStatement) => match(binding.elementType())
+          (element: TypeSpec) => with binding(declaredType = CallableSpec(binding.lineRef,
+              TupleSpec(binding.lineRef, listOf(TupleEntrySpec("", BuiltinSpec(binding.lineRef, "int32"), None))),
+              element))
+          () => binding
+        () => target
+
+    # Returns the entry that gives the field `target` its value (__to_entry).
+    fun entry(target: BindingStatement): TupleEntryExpression
+      ret match(target)
+        (binding: LetStatement) => madeEntry(binding.name, false,
+            NamedExpression(binding.lineRef, binding.name, List()))
+        () => madeEntry("", false, NothingExpression(target.position()))
+
+    let classType = ClassSpec(lineRef, name,
+        map<GenericParameter, TypeSpec>(typeParameters,
+            (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, false)))
+    let body = BlockExpression(lineRef, List(),
+        NewExpression(lineRef, classType, TupleExpression(lineRef, map(parameters.targets, entry))), "")
+    ret FunctionStatement(lineRef, name, imports, List(), typeParameters, traitParameters,
+        parameterList(map(parameters.targets, parameter), lineRef), body, classType, nameAt, false, false)
+
+  # A class with a trailing array field gains an accessor member `field@hash6r`,
+  # a `(Int32): Elem` function reading the element via ArrayRead, written where
+  # the field is.
+  fun _withArrayAccessor(): ClassStatement
+    fun accessor(field: LetStatement, element: TypeSpec): Statement
+      let lineRef = field.lineRef
+      let index = hashName("index", lineRef)
+      let parameter = LetStatement(lineRef, index, None, List(), List(), List(), None, BuiltinSpec(lineRef, "int32"),
+          false, "", inventedAt(lineRef))
+      let body = BlockExpression(lineRef, List(),
+          ArrayReadExpression(lineRef, NamedExpression(lineRef, "this", List()),
+              NamedExpression(lineRef, index, List())), "")
+
+      ret FunctionStatement(lineRef, $"{bareName(field.name)}@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}r",
+          None, List(), List(), List(), parameterList(listOf<BindingStatement>(parameter), lineRef), body, element,
+          field.nameAt)
+
+    # The accessor for the first array-typed field, if there is one.
+    let found = firstSome(parameters.targets, (target) => match(target)
+      (field: LetStatement) => field.elementType() ?> (element: TypeSpec) => accessor(field, element)
+      () => None)
+
+    ret match(found)
+      (present: Statement) => with this(statements = append(statements, present))
+      () => this
+
+
+  # ── compile ─────────────────────────────────────────────────────────────────
+
+  # Resolve the inherited types (find_parents_or_error: the resolved specs ARE
+  # the new implements list); build the SLOT TABLE (own callable members absorb
+  # the parent slots they override) and the TRANSITIVE parent set with type
+  # params substituted through (Foo : Bar<Int> where Bar<T> : Baz<T> records
+  # Baz<Int>). Both tables ground one inheritance level per PASS (a parent's own
+  # tables settled on an earlier pass) and both are program identity, so the
+  # fixpoint is not done until they are.
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): StmtOut
+    let scope = genericScope(outer)
+    let inherited = parentsOrErrors(scope)
+
+    fun parentSlots(found: FoundParent): List<Slot>
+      ret match(found.declaration)
+        (parent: ClassStatement) => parent.allSlots ?? List()
+        () => List()
+
+    # Each resolved parent joins the set, then its OWN transitive parents join,
+    # substituted through this instantiation's type args when both sides carry
+    # them, so monomorphisation and trait lookup see the concrete type.
+    fun closure(parents: List<TypeSpec>, found: FoundParent): List<TypeSpec>
+      let arguments = match(found.spec)
+        (named: ClassSpec) => named.typeParameters
+        () => List<TypeSpec>()
+
+      fun transitive(parent: ClassStatement, direct: List<TypeSpec>): List<TypeSpec>
+        ret match(parent.allParents)
+          (further: List<TypeSpec>) =>
+              isEmpty(parent.typeParameters) || isEmpty(arguments) ? addSpecsOnce(direct, further)
+              : fold(further, direct,
+                  (all, each) => addSpecOnce(all, substitute(each, paramMapping(parent.typeParameters, arguments))))
+          () => direct
+
+      ret match(found.declaration)
+        (parent: ClassStatement) => transitive(parent, addSpecOnce(parents, found.spec))
+        () => parents
+
+    let slots = _slotTable(flatMap(inherited, parentSlots), outer)
+    let compiledParameters = parameters.compiled(scope)
+    let wheres = compileParams(traitParameters, scope)
+    # Members compile in the class-BODY scope: the class's fields and methods
+    # (MEMBER-scoped) plus `this`, under the generic type params. Each member fn
+    # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
+    # member declares no generics or wheres of its own: vtable slots have fixed
+    # signatures); the stored statement keeps none.
+    #
+    # The members they inherit come from the parents as resolved just now: what the
+    # class wrote is only a name.
+    let resolved = with this(implements = map(inherited, (found) => found.spec),
+        allParents = fold(inherited, List<TypeSpec>(), closure))
+    let members = compileStmts(withOwnerWheres(statements, traitParameters), resolved.innerScope(outer), None)
+    ret StmtOut(with resolved(parameters = compiledParameters.destructure, traitParameters = wheres.psSpecs,
+        statements = stripOwnerWheres(members.statements, traitParameters), allSlots = slots),
+        concat(compiledParameters.globals, concat(wheres.psGlobals, members.globals)), noHints())
+
+
+  # ── check ───────────────────────────────────────────────────────────────────
+
+  fun check(resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    if allParents is None
+      ret oneErr(lineRef, "Missed compile step")
+
+    let inherited = parentsOrErrors(resolver)
+    let scope = genericScope(resolver)
+    let parentErrors = fold(inherited, noErrs(), (errors, found) => match(found.declaration)
+      (error: Diagnostic) => add(errors, error)
+      () => errors)
+
+    fun pureParents(errors: Set<Diagnostic>): Set<Diagnostic>
+      fun pure(found: FoundParent): Bool
+        ret match(found.declaration)
+          (parent: ClassStatement) => parent.isInterface
+          () => true
+
+      ret all(inherited, pure) ? errors : union(errors, oneErr(lineRef, "Must only inherit from pure interfaces"))
+
+    fun finalParents(errors: Set<Diagnostic>): Set<Diagnostic>
+      ret fold(inherited, errors, (soFar, found) => match(found.declaration)
+        (parent: ClassStatement) if parent.hasAttribute("final") => add(soFar,
+            Diagnostic(lineRef, $"Cannot inherit from final class '{parent.name}'"))
+        () => soFar)
+
+    # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
+    # instantiated with a linear type) but not on a concrete class: flow analysis
+    # cannot trace a linear value stored in a generic class field.
+    fun linearGenerics(errors: Set<Diagnostic>): Set<Diagnostic>
+      ret fold(typeParameters, errors,
+          (sofar, generic) => !isInterface && hasAttr(generic.attributes, "linear")
+              ? add(sofar, Diagnostic(lineRef, "[linear] type parameters are only supported on functions"))
+              : sofar)
+
+    fun known(name: String): Bool
+      ret name == "final"
+          || name == "linear"
+          || name == "foreign"
+          || name == "pinnable"
+          || name == "shareable"
+          || name == "hashed"
+          || name == "refeq"
+          || name == "mutable"
+
+    # Member fns CHECK under the same transient owner-wheres copy they compiled
+    # under (withOwnerWheres).
+    ret parentErrors
+        |> (errors) => pureParents(errors)
+        |> (errors) => finalParents(errors)
+        |> (errors) => union(errors, _fragileWarnings(inherited, resolver))
+        |> (errors) => union(errors, parameters.check(scope, None))
+        |> (errors) => branchChecks(withOwnerWheres(statements, traitParameters), innerScope(resolver), None, errors)
+        |> (errors) => union(errors, _arrayFieldErrors())
+        |> (errors) => union(errors, _capacityFieldErrors())
+        |> (errors) => union(errors, _foreignClassErrors())
+        |> (errors) => union(errors, _linearClassErrors())
+        |> (errors) => linearGenerics(errors)
+        |> (errors) => union(errors, _slotOverrideErrors())
+        |> (errors) => union(errors, attrErrs(attributes, known, lineRef, isInterface ? "an interface" : "a class"))
+        |> (errors) => union(errors, parameterAttrErrs(parameters))
+
+  # A [foreign] class is an opaque handle the runtime hands out: no argument, no
+  # subclasses, no constructor parameters, and nothing but [foreign] methods.
+  fun _foreignClassErrors(): Set<Diagnostic>
+    if !hasAttribute("foreign")
+      ret noErrs()
+    if attrValueOf(attributes, "foreign") is Expression
+      ret oneErr(lineRef, "[foreign] on a class takes no argument — instances are returned by foreign functions")
+    if !hasAttribute("final")
+      ret oneErr(lineRef, "[foreign] classes must also be [final]")
+    if !isEmpty(parameters.flattened())
+      ret oneErr(lineRef,
+          "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")
+    ret all(statements, (member) => member is FunctionStatement && member.hasAttribute("foreign")) ? noErrs()
+        : oneErr(lineRef, "[foreign] classes may only contain [foreign] methods")
+
+  # Flow analysis follows a linear value through locals, not through an object
+  # graph that may be subclassed: a [linear] class is [final], and takes no
+  # argument.
+  fun _linearClassErrors(): Set<Diagnostic>
+    if !hasAttribute("linear")
+      ret noErrs()
+    if attrValueOf(attributes, "linear") is Expression
+      ret oneErr(lineRef, "[linear] takes no arguments")
+    ret hasAttribute("final") ? noErrs() : oneErr(lineRef, "[linear] classes must also be [final]")
+
+  # invert_and_merge_slots: a member name provided by more than one slot is
+  # overridden ambiguously. (Python also reports a slot with "no implementation",
+  # but its inversion only ever builds non-empty sets, so that rule cannot fire.)
+  fun _slotOverrideErrors(): Set<Diagnostic>
+    # Returns the owner map with the slot recorded as provider of each of its
+    # names, or None the moment a name already has a DIFFERENT provider. A slot
+    # listing a name twice is still one provider (provides has set semantics).
+    fun claimed(owners: Dict<String, String>|None, slot: Slot): Dict<String, String>|None
+      fun claim(claims: Dict<String, String>|None, name: String): Dict<String, String>|None
+        ret match(claims)
+          (known: Dict<String, String>) => match(get(known, name))
+            (provider: String) => provider == slot.name ? known : None
+            () => put(known, name, slot.name)
+          () => None
+
+      ret fold(slot.provides, owners, claim)
+
+    let empty: Dict<String, String>|None = Dict<String, String>()
+    ret match(allSlots)
+      (slots: List<Slot>) =>
+          fold(slots, empty, claimed) is None ? oneErr(lineRef, "One or more slots have multiple overrides") : noErrs()
+      () => noErrs()
+
+  # The trailing array field: at most one, the class [final], and its length
+  # field an Int32 sibling.
+  fun _arrayFieldErrors(): Set<Diagnostic>
+    let arrays = _arrayFields()
+
+    fun lengthField(array: LetStatement): Set<Diagnostic>
+      let name = _arrayLengthName(array)
+      ret match(fieldNamed(name))
+        (length: LetStatement) => _isInt32Field(length) ? noErrs()
+            : oneErr(array.lineRef, $"array length field '{name}' must be of type Int32")
+        () => oneErr(array.lineRef, $"array length field '{name}' is not a field of this class")
+
+    if isEmpty(arrays)
+      ret noErrs()
+    let counted = sizeAtLeast(arrays, 2) ? oneErr(lineRef, "a class may have at most one array field") : noErrs()
+    ret (hasAttribute("final") ? counted
+        : union(counted, oneErr(lineRef, "a class with an array field must be [final]")))
+        |> (errors) => fold(arrays, errors, (sofar, array) => union(sofar, lengthField(array)))
+
+  # A [capacity] field sizes the array's storage past its length: one per class,
+  # an Int32, in an array class, and not the length field itself.
+  fun _capacityFieldErrors(): Set<Diagnostic>
+    let arrays = _arrayFields()
+    let capacities = filter(fields(), (field) => field.hasAttribute("capacity"))
+
+    fun first(capacity: LetStatement): Set<Diagnostic>
+      let shape = isEmpty(arrays) ? oneErr(capacity.lineRef, "a [capacity] field needs an array field to size")
+          : any(arrays, (array) => nameMatches(capacity.name, _arrayLengthName(array))) ? oneErr(capacity.lineRef,
+              "the array's length field cannot be its [capacity] field")
+          : noErrs()
+      ret _isInt32Field(capacity) ? shape
+          : union(shape, oneErr(capacity.lineRef, "a [capacity] field must be of type Int32"))
+
+    ret match(head(capacities))
+      (capacity: LetStatement) => fold(dropOne(capacities), first(capacity),
+          (errors, extra) => union(errors, oneErr(extra.lineRef, "a class may have at most one [capacity] field")))
+      () => noErrs()
+
+  # Fragile-base warning: one method overriding several similar methods of a
+  # SINGLE immediate parent.
+  fun _fragileWarnings(inherited: List<FoundParent>, resolver: Resolver): Set<Diagnostic>
+    fun against(errors: Set<Diagnostic>, slot: Slot, parent: ClassStatement): Set<Diagnostic>
+      # The deduped capture count, taken on the SAME walk that dedups.
+      fun captured(sofar: (seen: List<String>, count: Int), other: Slot): (seen: List<String>, count: Int)
+        ret matchMemberName(slot.name, other.name)
+            && triTrue(assignableEq(resolver, other.type, slot.type))
+            && !contains(sofar.seen, other.name) ? (seen = prepend(other.name, sofar.seen), count = sofar.count + 1)
+                : sofar
+
+      let walked = fold(parent.ownSlots(), (seen = List<String>(), count = 0), captured)
+      if walked.count <= 1
+        ret errors
+      ret add(errors,
+          Diagnostic(lineRef,
+              $"`{bareOfUnique(slot.name)}` overrides {walked.count} similar methods of `{bareOfUnique(parent.name)}` "
+                  + "at once — a broad override silently captures them; give it a narrower signature or override each explicitly",
+              true, "fragile-base"))
+
+    fun slotErrors(errors: Set<Diagnostic>, slot: Slot): Set<Diagnostic>
+      ret fold(inherited, errors, (soFar, found) => match(found.declaration)
+        (parent: ClassStatement) => against(soFar, slot, parent)
+        () => soFar)
+
+    ret fold(ownSlots(), noErrs(), slotErrors)
+
+  # Returns the error that `what`, written at `place`, sets a field after construction, unless this class admits that
+  # (Python's late_write_errors).
+  fun lateWriteErrors(place: LineRef, what: String): Set<Diagnostic>
+    ret hasAttribute("pinnable") || hasAttribute("mutable") ? noErrs()
+        : oneErr(place,
+            $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(name)}' is neither")
+
+  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    let isLinear = hasAttribute("linear")
+    let receiver: TypeSpec|None = isLinear ? thisType() : None
+
+    fun field(sofar: Set<Diagnostic>, variable: LetStatement): Set<Diagnostic>
+      ret checkTypePosition(variable.declaredType, variable.lineRef, resolver,
+          !isLinear && carriesLinearity(variable.declaredType, resolver)
+              ? add(sofar, Diagnostic(lineRef, "a class with a linear field must be declared [linear]"))
+              : sofar)
+
+    ret fold(statements, fold(fields(), errors, field), (sofar, member) => match(member)
+      (method: FunctionStatement) => method.linearityErrorsOn(receiver, resolver, sofar)
+      () => sofar)
+
+  # A nested type declaration is checked as its own scope.
+  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret Uses(Dict(), linearityErrors(resolver, errors))
+
+
+  # ── generate ────────────────────────────────────────────────────────────────
+
+  fun globalCodegen(outer: Resolver): Application
+    # The class's own scope (parameters, members, parents and `this`), with no
+    # trait data.
+    let scope = innerScope(outer)
+
+    # The unique ids of the transitive parent closure, sorted.
+    let extends = isInterface ? List<String>()
+        : map(allParents ?? List(), uid) |> (ids) => filter(ids, (id) => length(id) > 0) |> (ids) => sort(ids)
+
+    # (virtual name, global name) per provided name per slot.
+    let slots = isInterface ? List<FunctionSlot>()
+        : flatMap(allSlots ?? List(), (slot) => map(sort(slot.provides), (name) => FunctionSlot(name, slot.name)))
+    let slotNames = map(slots, (slot) => slot.globalName)
+
+    let methods = flatMap(statements, (member) => match(member)
+      (method: FunctionStatement) => listOf(method.generateFunction(scope))
+      () => List())
+    # A fun-typed FIELD occupying a vtable slot needs a dispatch thunk.
+    let thunks = map(filter(parameters.flattened(), (field) => contains(slotNames, field.name)),
+        (field) => _dispatchThunk(field, scope))
+
+    let layout = _objectLayout(scope)
+    # The name of the class's [capacity] field.
+    let capacity = firstWhere(parameters.flattened(), (field) => field.hasAttribute("capacity"))
+        ?> (field: LetStatement) => field.name
+    # [mutable]: fields written after construction, so the collector must not
+    # relocate it — a write could land in a copy that is then abandoned.
+    # [pinnable]: written only inside a late pin, so it DOES relocate and its
+    # reads follow forwarding instead.
+    # [shareable]: no one can tell two constructions apart, late writes included,
+    # so a literal one may be a single static.
+    let object = Object(name, extends, slots, layout.struct, layout.lengthField, name, hasAttribute("foreign"),
+        hasAttribute("mutable"), 0, hasAttribute("pinnable"), capacity, hasAttribute("shareable"))
+    ret fold(concat(methods, thunks), appPutObject(emptyApp, object), appPutFunction)
+
+  # Returns the function for a vtable slot that is filled by a field, as a field can hold a function too: it loads the
+  # field off `this`, calls it with the packed parameters and returns the result.
+  fun _dispatchThunk(field: LetStatement, resolver: Resolver): Function
+    let types = match(field.declaredType)
+      (callable: CallableSpec) => (parameters = specGenerate(callable.parameters, resolver),
+          result = specGenerateOpt(callable.result, resolver))
+      () => (parameters = StructType(List()), result = DataPointerType(false))
+    let given = match(types.parameters)
+      (struct: StructType) => struct.fields
+      () => List<StructMember>()
+    let arguments = map(given, (parameter) => NamedValue(parameter.name, StackVariable(parameter.type, parameter.name)))
+    let result = StackVariable(types.result, "result")
+    let receiver = StackVariable(DataPointerType(false), "this")
+    let target = ObjectField(FunctionPointerType(false, false), receiver, name, field.name, None, false, false)
+    let call = CallOperation(Dict(), target, NewStruct(arguments), result, false, false, None)
+    ret Function(field.name, StructType(prepend(StructMember("this", DataPointerType(false)), given)), types.result,
+        StructType(listOf(StructMember("result", types.result))),
+        arrayOf<Operation>(call, ReturnOperation(Dict(), result)), "", None, false, false, false, InlineAuto())
+
+  # Returns the fields of its object, the header first. An array class lays the scalars, the length field among them,
+  # before a 0-length trailing "array" field. The vtable's offsetof needs the length field's unique name, not the bare
+  # one that the array type carries.
+  fun _objectLayout(resolver: Resolver): (struct: CType, lengthField: String|None)
+    let array = arrayField()
+    let scalars = filter(parameters.flattened(), (field) => field.elementType() is None)
+    let trailing = map(listOfSome(array),
+        (field) => StructMember("array", ArrayType(specGenerateOpt(field.elementType(), resolver), 0)))
+    let lengthField = array
+        ?> (field: LetStatement) => firstWhere(scalars,
+            (scalar) => field.arrayLength != "" && nameMatches(scalar.name, field.arrayLength))
+        ?> (field: LetStatement) => field.name
+    ret (struct = ImmediateStructType(prepend(StructMember("type", DataPointerType(false)),
+        concat(map(scalars, (field) => field.generateField(resolver)), trailing))), lengthField = lengthField)
+
+
+  # ── print ───────────────────────────────────────────────────────────────────
+
+  # `class [attrs] Name<gens>(params): Parents where W` and its members;
+  # `interface` has no params.
+  fun layout(): Doc
+    let fields = isInterface || isEmpty(parameters.targets) ? nothing() : parametersDoc(parameters, None)
+    let parents = isEmpty(implements) ? nothing() : cat(text(": "), typeDoc(unionOf(implements)))
+    let signature = cat(text(isInterface ? "interface " : "class "), attributesDoc(attributes), text(bareOf(name)),
+        genericsDoc(typeParameters), fields, parents)
+    ret cat(whereDoc(signature, traitParameters), membersDoc(statements))
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────
+
+# A type that a class names as its parent, with its declaration, or the error that keeps it from being one.
+class FoundParent(spec: TypeSpec, declaration: ClassStatement|Diagnostic)
+class KnownParent(spec: ClassSpec, declaration: ClassStatement)
+
+# A member that was found, with its type in the terms of the class that the lookup started from.
+class _TypedMember(found: Found, type: TypeSpec|None)
+class _TypedMembers(items: List<_TypedMember>, complete: Bool)
+
+# The most fields a class may have and still be flattened to a value struct.
+# Arbitrary but reasonable: a complex number (2 fields) and even a quaternion
+# (4) flatten, a matrix does not.
+let maxFlatStructFields = 4
+
+fun _declarationOrError(written: TypeSpec, resolver: Resolver): ClassStatement|Diagnostic
+  fun named(name: String): ClassStatement|Diagnostic
+    let found = findType(resolver, name)
+
+    if isEmpty(found.items)
+      ret Diagnostic(written.lineRef, $"Could not find class named \"{name}\"")
+
+    ret match(soleItem(found))
+      (:Found(statement = declaration: ClassStatement)) => declaration
+      (:Found) => Diagnostic(written.lineRef, $"Found non-class named \"{name}\"")
+      () => Diagnostic(written.lineRef, $"Found too many classes named \"{name}\"")
+
+  ret match(written)
+    (spec: NamedSpec) => named(spec.name)
+    (spec: ClassSpec) => named(spec.name)
+    () => Diagnostic(written.lineRef, "Class cannot inherit from this type")
+
+fun _arrayLengthName(array: LetStatement): String
+  ret match(array.declaredType)
+    (type: ArrayFieldSpec) => type.lengthField
+    () => ""
+
+fun _isInt32Field(field: LetStatement): Bool
+  ret match(field.declaredType)
+    (builtin: BuiltinSpec) => builtin.typeName == "int32"
+    () => false

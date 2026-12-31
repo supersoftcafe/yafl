@@ -12,13 +12,12 @@ namespace Bootstrap::Lower::Ast::LambdaLift
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Lower::Ast::HoistNested
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -54,7 +53,7 @@ fun _liftInFunction(function: FunctionStatement): Statement
       (nested: FunctionStatement) => _liftInFunction(nested)
       () => statement
 
-  ret match(bodyBlock(function))
+  ret match(function.block())
     (body: BlockExpression) => map(body.statements, deeper)
         |> (statements) => _lifted(with function(body = with body(statements = statements)), statements)
     () => function
@@ -68,15 +67,11 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
       (nested: FunctionStatement) => append(acc, nested)
       () => acc
 
-  fun parameter(acc: Dict<String, LetStatement>, binding: Statement): Dict<String, LetStatement>
-    ret match(binding)
-      (variable: LetStatement) => put(acc, variable.name, variable)
-      () => acc
-
   let nested = fold(body, List<FunctionStatement>(), helper)
   let names = map(nested, (helper) => helper.name)
   let siblings = Set(names)
-  let parameters = fold(flattenParams(function.parameters), Dict<String, LetStatement>(), parameter)
+  let parameters = fold(function.parameters.flattened(), Dict<String, LetStatement>(),
+      (acc, variable) => put(acc, variable.name, variable))
   let captures = fold(nested, Dict<String, Set<String>>(),
       (acc, helper) => put(acc, helper.name,
           filter(freeReferences(helper, siblings), (name) => contains(parameters, name))))
@@ -161,16 +156,17 @@ fun _rewrite(function: FunctionStatement, liftSets: Dict<String, List<String>>,
         () => None
       () => None
 
-  fun copied(acc: List<Statement>, extra: String): List<Statement>
+  fun copied(extra: String): List<BindingStatement>
     ret match(get(parameters, extra))
-      (variable: LetStatement) => append(acc, variable)
-      () => acc
+      (variable: LetStatement) => listOf<BindingStatement>(variable)
+      () => List()
 
   fun member(statement: Statement): Statement|None
     ret match(statement)
-      (helper: FunctionStatement(parameters = targets: DestructureStatement)) => match(get(liftSets, helper.name))
-        (extras: List<String>) => with helper(parameters = with targets(targets = concat(targets.targets,
-            fold(extras, List<Statement>(), copied))))
+      (helper: FunctionStatement) => match(get(liftSets, helper.name))
+        (extras: List<String>) =>
+            with helper(parameters = with helper.parameters(targets = concat(helper.parameters.targets,
+                flatMap(extras, copied))))
         () => None
       () => None
 

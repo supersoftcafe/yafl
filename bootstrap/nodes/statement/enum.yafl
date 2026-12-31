@@ -1,0 +1,405 @@
+# The Python compiler's version is in pyast/statement/types.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ast::DeriveEq
+import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# An enum, or one of its variants, which is an enum inside it. `enum Shape(name: String)` with `enum Circle(radius: Int)`
+# below it is a root with one variant, and a circle has both fields. `hasParameterList` is false for an enum without
+# brackets after its name: it cannot be made itself. `rootName` and `enumSpec` say which root it is under and what its
+# type is. The parser leaves them out and `compile` fills them in.
+#
+# A file that could not all be read may have a statement among `variants` that is not an enum. `subEnums` leaves it out.
+class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None, attributes: List<Attribute>,
+    typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>, parameters: DestructureStatement,
+    variants: List<Statement>, hasParameterList: Bool, nameAt: LineRef, rootName: String|None = None,
+    enumSpec: EnumSpec|None = None): TypeStatement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Enum"
+
+  fun label(): String
+    ret $"{name}|{attributeLabels(attributes)}|{genericLabels(typeParameters)}|{hasParameterList ? "True" : "False"}"
+
+  # The root's name and the type are left out, as Python leaves them out: compile makes both afresh.
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (enumeration: EnumStatement) => name == enumeration.name
+          && sameAttributes(attributes, enumeration.attributes)
+          && sameGenerics(typeParameters, enumeration.typeParameters)
+          && eqSpecs(traitParameters, enumeration.traitParameters)
+          && parameters.equals(enumeration.parameters)
+          && eqStmts(variants, enumeration.variants)
+          && hasParameterList == enumeration.hasParameterList
+          && samePlace(lineRef, enumeration.lineRef)
+          && sameImports(imports, enumeration.imports)
+      () => false
+
+  # Its fields and its variants see its generics.
+  fun children(): List<Child>
+    ret typeChildren(map<EnumSpec, TypeSpec>(listOfSome(enumSpec), (spec) => spec))
+        |> (own) => append(own, StatementChild(true, parameters))
+        |> (own) => concat(own, map<Statement, Child>(variants, (variant) => StatementChild(true, variant)))
+
+  # A replacement that is not an enum spec becomes None.
+  fun withChildren(replacements: List<Child>): Statement
+    let spec = match(head(typesOf(replacements)))
+      (replaced: EnumSpec) => replaced
+      () => None
+    ret with this(enumSpec = spec, parameters = parametersOf(replacements),
+        variants = dropOne(statementsOf(replacements)))
+
+  fun innerScope(resolver: Resolver): Resolver
+    ret genScope(typeParameters, List(), resolver)
+
+  fun declaredName(): String
+    ret name
+
+  fun namePosition(): LineRef
+    ret nameAt
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  # The enum's canonical spec lives on the declaration. Type arguments
+  # (Dict<Int,Str>) are carried into it so the generics pass can later redirect
+  # the concrete instantiation. Variants not laid out yet: wait.
+  fun typeNamed(written: NamedSpec, resolver: Resolver): SpecOut
+    let arguments = compileParams(written.typeParameters, resolver)
+    ret match(enumSpec)
+      (own: EnumSpec) if isEmpty(written.typeParameters) => SpecOut(own, List())
+      (own: EnumSpec) => SpecOut(with own(typeParameters = arguments.psSpecs), arguments.psGlobals)
+      () => SpecOut(written, List())
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  # Its variants are in the namespace as well.
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports,
+        variants = map(variants, (variant) => variant.placedIn(prefix, None)))
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  # Every variant's name (all nesting depths) takes the specialisation signature
+  # as a suffix, exactly as specialisedName mangles the leaf names inside
+  # redirected enum specs. The redirect mangles leaf names inside every enum spec
+  # it visits, and every enum-spec rebuild collects the variant STATEMENT names,
+  # so the two must agree (left unmangled, a specialised enum value silently
+  # skipped its union boxing at emit).
+  fun specialised(name: String, arguments: List<TypeSpec>): Statement
+    ret (with this(name = name, typeParameters = List(), variants = _variantsSpecialised(arguments))).withLayout()
+
+  fun _variantsSpecialised(arguments: List<TypeSpec>): List<Statement>
+    ret map<Statement, Statement>(variants, (variant) => match(variant)
+      (inner: EnumStatement) => with inner(name = specialisedName(inner.name, arguments),
+          variants = inner._variantsSpecialised(arguments))
+      () => variant)
+
+
+  # ── its tree of variants ────────────────────────────────────────────────────
+
+  # Returns its variants, as the enums they are.
+  fun subEnums(): List<EnumStatement>
+    ret flatMap(variants, (variant) => match(variant)
+      (inner: EnumStatement) => listOf(inner)
+      () => List())
+
+  # Returns true if it is an enum, and not a variant of one. The answer is false for both until `compile` has laid the
+  # enum out.
+  fun isRoot(): Bool
+    ret match(rootName)
+      (root: String) => root == name
+      () => false
+
+  # Returns the names of the variants that a value of it can be: those that have no variants themselves. An enum
+  # without any is one itself, unless it cannot be made.
+  fun leafNames(): List<String>
+    if isEmpty(variants)
+      ret hasParameterList ? listOf(name) : List()
+    ret flatMap(subEnums(), (variant) => variant.leafNames())
+
+  # Returns the variant at the end of `path`, the names from here down to it, or None if there is none.
+  fun variantAt(path: List<String>): EnumStatement|None
+    ret match(head(path))
+      (step: String) => firstWhere(subEnums(), (variant) => variant.name == step)
+          ?> (variant: EnumStatement) => variant.variantAt(dropOne(path))
+      () => this
+
+  # Returns the path down to the variant called `wanted`, at any depth, with its declaration, or None if there is none.
+  # The path is empty if `wanted` is this enum.
+  fun findVariant(wanted: String): VariantFound|None
+    if name == wanted
+      ret VariantFound(List(), this)
+    ret firstSome(subEnums(),
+        (variant) => variant.findVariant(wanted)
+            ?> (below: VariantFound) => with below(path = prepend(variant.name, below.path)))
+
+  # Returns the fields that a value has whose type is the variant at the end of `path`: those declared at that level or
+  # a parent level. A field declared lower down belongs to a sub-type; a same-named field on another variant is a
+  # different field.
+  fun fieldsAt(path: List<String>): List<EnumFieldSpec>
+    ret _fieldsAlong(path, List())
+
+  fun _fieldsAlong(path: List<String>, above: List<EnumFieldSpec>): List<EnumFieldSpec>
+    let here = concat(above, _typedFields())
+    ret match(head(path))
+      (step: String) => match(firstWhere(subEnums(), (variant) => variant.name == step))
+        (variant: EnumStatement) => variant._fieldsAlong(dropOne(path), here)
+        () => List()
+      () => here
+
+  # Returns the fields declared here, those that have a type yet.
+  fun _typedFields(): List<EnumFieldSpec>
+    ret flatMap(parameters.flattened(), (field) => match(field.declaredType)
+      (type: TypeSpec) => listOf(EnumFieldSpec(field.name, type))
+      () => List())
+
+  # Returns the fields of a value of the whole enum: the tag, and every field that any variant declares.
+  #
+  # DERIVED from the statement as it currently stands. State is derived, never
+  # stored (identity vs state, user ruling): a reader that derives from the
+  # CURRENT statement can never see a stale copy. Mirror of Python's
+  # EnumStatement.derive_all_fields.
+  fun allFields(): List<EnumFieldSpec>
+    ret prepend(EnumFieldSpec("$tag", BuiltinSpec(lineRef, "int32")), dataFields())
+
+  # Returns those fields without the tag, each name once: the first declaration
+  # wins, as Python's seen-set and append: the dedup reads the SET, so the fields
+  # ride ONE list in declaration order (fields are DERIVED per read, so this path
+  # is hot).
+  fun dataFields(): List<EnumFieldSpec>
+    ret _fieldsBelow(_Fields(Set(), List())).fields
+
+  fun _fieldsBelow(above: _Fields): _Fields
+    let here = fold(_typedFields(), above,
+        (found, field) => contains(found.seen, field.name) ? found
+            : _Fields(add(found.seen, field.name), append(found.fields, field)))
+    ret fold(subEnums(), here, (found, variant) => variant._fieldsBelow(found))
+
+  # Returns the fields of each leaf, in the order of `leafNames`: a field declared on a parent node is inherited by
+  # every descendant leaf.
+  fun leafFields(): List<List<LetStatement>>
+    ret _leafFieldsBelow(List())
+
+  fun _leafFieldsBelow(inherited: List<LetStatement>): List<List<LetStatement>>
+    let combined = concat(inherited, filter(parameters.flattened(), (field) => field.declaredType is TypeSpec))
+    if isEmpty(variants)
+      ret hasParameterList ? listOf(combined) : List()
+    ret flatMap(subEnums(), (variant) => variant._leafFieldsBelow(combined))
+
+
+  # ── constructors ────────────────────────────────────────────────────────────
+
+  # Each LEAF (a variant with no variants of its own) with fields gets a
+  # constructor named after it, taking every field from the root down to it, its
+  # body a NewEnum expression, in variant declaration order. A construction
+  # builds exactly one variant, so the constructor returns the LEAF type (USER
+  # RULING 2026-08-24); the representation is the root's either way. It carries
+  # the file's ImportGroup, like any top-level fun.
+  fun withConstructors(): List<Statement>
+    fun constructor(leaf: EnumStatement, fields: List<BindingStatement>): Statement
+      let lineRef = leaf.lineRef
+      let generics = map<GenericParameter, TypeSpec>(typeParameters,
+          (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, false))
+      let arguments = map(fields,
+          (field) => FieldArgument(field.declaredName(), NamedExpression(lineRef, field.declaredName(), List())))
+      let body = BlockExpression(lineRef, List(), NewEnumExpression(lineRef, name, leaf.name, arguments, generics), "")
+      ret FunctionStatement(lineRef, leaf.name, imports, List(), typeParameters, List(), parameterList(fields, lineRef),
+          body, NamedSpec(lineRef, leaf.name, generics), leaf.nameAt, false, false)
+
+    fun below(node: EnumStatement, inherited: List<BindingStatement>): List<Statement>
+      let fields = concat(inherited, node.parameters.targets)
+      if isEmpty(node.variants)
+        ret node.hasParameterList ? listOf(constructor(node, fields)) : List()
+      ret flatMap(node.subEnums(), (variant) => below(variant, fields))
+
+    ret prepend<Statement>(this, below(this, List()))
+
+
+  # ── compile ─────────────────────────────────────────────────────────────────
+
+  # The enum's LAYOUT is assigned here (_assign_specs): the root's name threads
+  # down to every variant, the leaf sets are collected, and the field list is
+  # `$tag` plus every data field any variant declares (deduplicated by name).
+  # Each node, root and variants alike, gets an EnumSpec whose valid leaves are
+  # ITS OWN subtree's. Both derived caches are compare=False metadata: equality
+  # ignores them, so the layout settling never keeps the loop spinning.
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): StmtOut
+    let scope = innerScope(outer)
+    let compiledParameters = parameters.compiled(scope)
+    let compiled = compileStmts(variants, scope, None)
+    # Derived equality: a qualifying enum brings its BasicEquality instance with
+    # it, placed right after it, once, since an enum that has an instance no
+    # longer qualifies. Synthesis reads only names and leaves, which compiling
+    # does not change.
+    let derived = derivesEquality(scope, name) ? listOf(derivedInstance(this)) : List<Statement>()
+    ret StmtOut((with this(parameters = compiledParameters.destructure, variants = compiled.statements)).withLayout(),
+        concat(concat(compiledParameters.globals, compiled.globals), derived), noHints())
+
+  # Returns the root of an enum with its layout worked out: the root's name, the SHARED
+  # all-leaves, each node's OWN valid-leaf subset and its path from the root, onto the root and
+  # every variant (Python's _assign_specs). Fields are DERIVED, never assigned (identity vs state).
+  fun withLayout(): EnumStatement
+    ret _withLayoutIn(name, leafNames(), List())
+
+  fun _withLayoutIn(root: String, allLeaves: List<String>, path: List<String>): EnumStatement
+    ret with this(variants = map<Statement, Statement>(variants, (variant) => match(variant)
+      (inner: EnumStatement) => inner._withLayoutIn(root, allLeaves, append(path, inner.name))
+      () => variant), rootName = root, enumSpec = EnumSpec(lineRef, root, leafNames(), allLeaves, List(), path))
+
+
+  # ── check ───────────────────────────────────────────────────────────────────
+
+  fun check(resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    fun linearGenerics(errors: Set<Diagnostic>): Set<Diagnostic>
+      ret any(typeParameters, (generic) => hasAttr(generic.attributes, "linear"))
+          ? add(errors, Diagnostic(lineRef, "[linear] type parameters are only supported on functions"))
+          : errors
+
+    fun known(name: String): Bool
+      ret name == "hashed" || name == "refeq" || name == "linear" || name == "final"
+
+    # Redeclared fields are reported once, from the root.
+    ret match(enumSpec)
+      (own: EnumSpec) => parameters.check(resolver, None)
+          |> (errors) => branchChecks(variants, resolver, None, errors)
+          |> (errors) => linearGenerics(errors)
+          |> (errors) => (isEmpty(own.path) ? _redeclaredFieldErrors(Dict(), errors) : errors)
+          |> (errors) => union(errors, attrErrs(attributes, known, lineRef, "an enum"))
+      () => oneErr(lineRef, "Missed compile step")
+
+  # A field may not reuse the name of a field declared at a parent level: a value
+  # would then carry two different fields of that name. `above` maps each field
+  # name declared above this level to its level.
+  fun _redeclaredFieldErrors(above: Dict<String, String>, errors: Set<Diagnostic>): Set<Diagnostic>
+    let fields = parameters.flattened()
+
+    fun redeclared(sofar: Set<Diagnostic>, field: LetStatement): Set<Diagnostic>
+      ret match(get(above, simpleName(field.name)))
+        (level: String) => add(sofar,
+            Diagnostic(field.lineRef,
+                $"Field '{bareOfUnique(field.name)}' is already declared on {bareOfUnique(level)}"))
+        () => sofar
+
+    let here = fold(fields, above, (levels, field) => put(levels, simpleName(field.name), name))
+    ret fold(subEnums(), fold(fields, errors, redeclared),
+        (sofar, variant) => variant._redeclaredFieldErrors(here, sofar))
+
+  # v1 does not trace a linear value stored in an enum variant: it is rejected
+  # at the declaration, so it cannot be leaked or aliased through the enum.
+  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    fun field(sofar: Set<Diagnostic>, one: EnumFieldSpec): Set<Diagnostic>
+      let reported = carriesLinearity(one.type, resolver)
+          ? add(sofar, Diagnostic(lineRef, "a linear value may not be stored in an enum"))
+          : sofar
+      ret checkTypePosition(one.type, lineRef, resolver, reported)
+
+    ret fold(dataFields(), errors, field)
+
+  # A nested type declaration is checked as its own scope.
+  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret Uses(Dict(), linearityErrors(resolver, errors))
+
+
+  # ── generate ────────────────────────────────────────────────────────────────
+
+  # Complex enums emit one Object PER VARIANT (own vtable, variant-sized layout,
+  # global discriminator id) plus a never-instantiated MARKER root object.
+  # A FLAT root with BOXED leaves (payload over the value-struct threshold —
+  # the enum-encoding principle) emits the marker plus one Object per boxed
+  # leaf, borrowing the same machinery; its inline leaves stay in the pool.
+  # Simple enums (and non-root statements) emit nothing.
+  fun globalCodegen(resolver: Resolver): Application
+    fun isBoxed(spec: EnumSpec): Bool
+      ret isComplexRoot(resolver, spec.rootName)
+          || any(spec.allLeafNames, (leaf) => isBoxedLeaf(resolver, spec.rootName, leaf))
+
+    ret match(enumSpec)
+      (spec: EnumSpec) if isRoot() && isBoxed(spec) => fold(_objects(spec, resolver), emptyApp, appPutObject)
+      () => emptyApp
+
+  # EVERY boxed enum carries a hidden Int32 hash-cache slot DIRECTLY AFTER the
+  # vtable pointer, in every leaf (and the never-instantiated marker, documenting
+  # the shared prefix). The fixed offset is what lets yafl_hash_peek/store exist
+  # once, not per type. A scalar: absent from pointer masks, no barrier, and
+  # deliberately NOT [mutable] — a store lost to a compaction move is a benign
+  # recompute. [mutable] on enums is not implemented: leaves are immutable.
+  fun _objects(spec: EnumSpec, resolver: Resolver): List<Object>
+    let discriminators = getDiscriminators(resolver)
+    let prefix = listOf(StructMember("type", DataPointerType(false)), StructMember("$hash", IntType(32)))
+
+    # A VARIANT's [pinnable] reaches its emitted object, as for a class.
+    fun pinnable(leaf: String): Bool
+      ret match(findVariant(leaf))
+        (found: VariantFound) => !isEmpty(found.path) && found.declaration.hasAttribute("pinnable")
+        () => false
+
+    fun leafObject(leaf: String, fields: List<LetStatement>): Object
+      let objectName = enumLeafObjectName(name, leaf)
+      # Strict lookup: the registry enumerates leaves from these same root
+      # statements, so a miss is a compiler bug.
+      ret Object(objectName, objectName == name ? List() : listOf(name), List(),
+          ImmediateStructType(concat(prefix, map(fields, (field) => field.generateField(resolver)))), None, "", false,
+          false, getOr0(discriminators, $"enumleaf({objectName})"), pinnable(leaf))
+
+    let leaves = zipMap(spec.allLeafNames, leafFields(), leafObject)
+    # A variant-less enum is its own single leaf, and that leaf's object carries
+    # the root's own name: it IS the root, so there is no marker to extend.
+    if any(spec.allLeafNames, (leaf) => enumLeafObjectName(name, leaf) == name)
+      ret leaves
+    ret prepend(Object(name, List(), List(), ImmediateStructType(prefix), None,
+        $"{name} — enum root marker (never instantiated)", false, false, 0), leaves)
+
+
+  # ── print ───────────────────────────────────────────────────────────────────
+
+  fun layout(): Doc
+    let signature = group(cat(text("enum "), attributesDoc(attributes), text(bareOf(name)), genericsDoc(typeParameters),
+        hasParameterList ? parametersDoc(parameters, None) : nothing()))
+    ret cat(signature, membersDoc(variants))
+
+
+# A variant that was looked for: the names on the way down to it from the root, and its declaration.
+class VariantFound(path: List<String>, declaration: EnumStatement)
+
+# The fields found so far, and the names among them.
+class _Fields(seen: Set<String>, fields: List<EnumFieldSpec>)

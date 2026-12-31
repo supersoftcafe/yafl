@@ -41,8 +41,8 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
-import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -78,7 +78,7 @@ fun derivedInstance(declaration: EnumStatement): Statement
       listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)))
 
 # A constructible leaf: its unique name, and all its fields root-down.
-class _Leaf(name: String, fields: List<Statement>)
+class _Leaf(name: String, fields: List<LetStatement>)
 
 # Generic enums never derive — nor, after monomorphisation, their
 # instantiations (no type params left, still not a source enum).
@@ -87,11 +87,10 @@ fun _isSource(declaration: EnumStatement): Bool
 
 fun _derivable(statements: List<Statement>, providers: List<_Provider>, resolver: Resolver): Set<String>
   # A field whose type is still a name.
-  fun unresolved(field: Statement): Bool
-    ret match(field)
-      (variable: LetStatement(declaredType = declared: TypeSpec)) => containsNamedSpec(declared)
-      (:LetStatement) => true
-      () => false
+  fun unresolved(field: LetStatement): Bool
+    ret match(field.declaredType)
+      (declared: TypeSpec) => containsNamedSpec(declared)
+      () => true
 
   # Uninhabited somewhere: out of scope.
   fun withLeaves(acc: Dict<String, List<_Leaf>>, declaration: EnumStatement): Dict<String, List<_Leaf>>|None
@@ -107,7 +106,7 @@ fun _derivable(statements: List<Statement>, providers: List<_Provider>, resolver
   fun candidate(acc: Dict<String, List<_Leaf>>, statement: Statement): Dict<String, List<_Leaf>>|None
     ret match(statement)
       (declaration: EnumStatement(enumSpec = :None)) if _isSource(declaration) => None
-      (declaration: EnumStatement(enumSpec = declared: TypeSpec)) if _isSource(declaration)
+      (declaration: EnumStatement(enumSpec = declared: EnumSpec)) if _isSource(declaration)
           && !_hasEquality(declared, Set(), providers, resolver) => withLeaves(acc, declaration)
       () => acc
 
@@ -130,17 +129,13 @@ fun [tail] _survivors(candidates: Dict<String, List<_Leaf>>, ok: Set<String>, pr
 # Each constructible leaf in declaration order, the same accumulation the
 # leaf constructors use. None when any variant is uninhabited (no parameter
 # list, no variants).
-fun _leaves(declaration: EnumStatement, inherited: List<Statement>): List<_Leaf>|None
-  let own = concat(inherited, flattenParams(declaration.parameters))
-
-  fun variant(acc: List<_Leaf>, statement: Statement): List<_Leaf>|None
-    ret match(statement)
-      (nested: EnumStatement) => _leaves(nested, own) ?> (found: List<_Leaf>) => concat(acc, found)
-      () => acc
+fun _leaves(declaration: EnumStatement, inherited: List<LetStatement>): List<_Leaf>|None
+  let own = concat(inherited, declaration.parameters.flattened())
 
   if isEmpty(declaration.variants)
     ret declaration.hasParameterList ? listOf(_Leaf(declaration.name, own)) : None
-  ret foldSome(declaration.variants, List<_Leaf>(), variant)
+  ret foldSome(declaration.subEnums(), List<_Leaf>(),
+      (acc, variant) => _leaves(variant, own) ?> (found: List<_Leaf>) => concat(acc, found))
 
 
 # ══ where equality comes from ═══════════════════════════════════════════════
@@ -250,12 +245,12 @@ fun _hasEquality(spec: TypeSpec, ok: Set<String>, providers: List<_Provider>, re
 
 # Does a member let its enum derive? Equality exists for its type — or, for
 # an enum at any level, for its root declaration (#136).
-fun _memberHasEquality(field: Statement, ok: Set<String>, providers: List<_Provider>, resolver: Resolver): Bool
-  ret match(field)
-    (:LetStatement(declaredType = level: EnumSpec)) => match(enumLevel(level, List(), resolver))
+fun _memberHasEquality(field: LetStatement, ok: Set<String>, providers: List<_Provider>, resolver: Resolver): Bool
+  ret match(field.declaredType)
+    (level: EnumSpec) => match(enumLevel(level, List(), resolver))
       (root: EnumSpec) => _hasEquality(root, ok, providers, resolver)
       () => false
-    (:LetStatement(declaredType = declared: TypeSpec)) => _hasEquality(declared, ok, providers, resolver)
+    (declared: TypeSpec) => _hasEquality(declared, ok, providers, resolver)
     () => false
 
 
@@ -275,12 +270,12 @@ fun _call(function: String, arguments: List<Expression>, line: LineRef): Express
   ret CallExpression(line, _reference(function, line),
       TupleExpression(line, map(arguments, (argument) => madeEntry("", false, argument))), None)
 
-fun _parameter(name: String, typeName: String, line: LineRef): Statement
+fun _parameter(name: String, typeName: String, line: LineRef): BindingStatement
   ret LetStatement(line, hashName(name, line), None, List(), List(), List(), None, NamedSpec(line, typeName, List()),
       false, "", inventedAt(line))
 
-fun _field(binder: String, field: Statement, line: LineRef): Expression
-  ret DotExpression(line, _reference(binder, line), bareName(stmtName(field)))
+fun _field(binder: String, field: LetStatement, line: LineRef): Expression
+  ret DotExpression(line, _reference(binder, line), bareName(field.name))
 
 # `==`: the ref_eq shortcut, then a variant-wise field compare.
 fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
@@ -288,7 +283,7 @@ fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
   let left = _reference("left", line)
   let right = _reference("right", line)
 
-  fun compared(acc: Expression|None, field: Statement, x: String, y: String): Expression
+  fun compared(acc: Expression|None, field: LetStatement, x: String, y: String): Expression
     let one = _call("`==`", listOf(_field(x, field, line), _field(y, field, line)), line)
     ret match(acc)
       (earlier: Expression) => TernaryExpression(line, earlier, one, BoolExpression(line, false))
@@ -313,7 +308,7 @@ fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
   let body = BlockExpression(line, List(),
       TernaryExpression(line, _operation("bool", "yafl_ref_eq", listOf(left, right), line), BoolExpression(line, true),
           MatchExpression(line, left, arms)), "")
-  let parameters = functionParametersStatement(listOf(_parameter("left", declaration.name, line),
+  let parameters = parameterList(listOf(_parameter("left", declaration.name, line),
       _parameter("right", declaration.name, line)), line)
   ret FunctionStatement(line, hashName("`==`", line), None, List(), List(), List(), parameters, body,
       BuiltinSpec(line, "bool"), inventedAt(line))
@@ -345,6 +340,6 @@ fun _hashMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
   let stored = _operation("int32", "yafl_hash_store", listOf(value, MatchExpression(line, value, arms)), line)
   let isEmptySlot = _operation("bool", "int32_test_eq", listOf(cache, IntegerExpression(line, 0, 32)), line)
   let body = BlockExpression(line, listOf<Statement>(cached), TernaryExpression(line, isEmptySlot, stored, cache), "")
-  let parameters = functionParametersStatement(listOf(_parameter("value", declaration.name, line)), line)
+  let parameters = parameterList(listOf(_parameter("value", declaration.name, line)), line)
   ret FunctionStatement(line, hashName("hashOf", line), None, List(), List(), List(), parameters, body,
       BuiltinSpec(line, "int32"), inventedAt(line))

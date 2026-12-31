@@ -21,8 +21,9 @@ namespace Bootstrap::Driver::LibraryRules
 import System
 import System::Containers
 
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
@@ -51,7 +52,8 @@ fun libraryNamespaceErrors(library: String, namespaces: Set<String>, statements:
   ret _firstPerNamespace(statements)
       |> (firsts) => fold(firsts, Set<Diagnostic>(),
           (acc, f) => contains(namespaces, f.namespaceName) ? acc
-              : add(acc, Diagnostic(f.statement.lineRef, $"'{f.namespaceName}' is not a namespace of library '{library}'")))
+              : add(acc,
+                  Diagnostic(f.statement.position(), $"'{f.namespaceName}' is not a namespace of library '{library}'")))
 
 # The program's statements in a namespace a library lists (`listed`:
 # namespace -> library name): one error per namespace, at its first.
@@ -61,14 +63,16 @@ fun programNamespaceErrors(listed: Dict<String, String>, statements: List<Statem
 
 fun _listedError(acc: Set<Diagnostic>, f: FirstInNs, library: String|None): Set<Diagnostic>
   ret match(library)
-    (lib: String) => add(acc, Diagnostic(f.statement.lineRef, $"namespace '{f.namespaceName}' belongs to library '{lib}'"))
+    (lib: String) => add(acc,
+        Diagnostic(f.statement.position(), $"namespace '{f.namespaceName}' belongs to library '{lib}'"))
     () => acc
 
 class FirstInNs(namespaceName: String, statement: Statement)
 
 # In statement order; a namespace's entry is its FIRST named statement.
 fun _firstPerNamespace(statements: List<Statement>): List<FirstInNs>
-  ret fold(statements, (seen = Set<String>(), out = List<FirstInNs>()), (st, x) => _firstStep(st, x, stmtName(x))).out
+  ret fold(statements, (seen = Set<String>(), out = List<FirstInNs>()),
+      (st, x) => _firstStep(st, x, x.declaredName())).out
 
 fun _firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: Statement, name: String)
   if name == "" || contains(st.seen, namespaceOf(name))

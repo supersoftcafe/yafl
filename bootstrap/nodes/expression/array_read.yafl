@@ -9,16 +9,14 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
-import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
-import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -51,16 +49,10 @@ class ArrayReadExpression(lineRef: LineRef, object: Expression, index: Expressio
   # object's type is the array CLASS, so the element is taken off that class's
   # trailing array field, with the object's own type arguments in it.
   fun getType(resolver: Resolver): TypeSpec|None
-    fun firstElement(fields: List<Statement>): TypeSpec|None
-      ret foldWhile<Statement, TypeSpec|None>(fields, None, (found, field) => arrayElemOf(field),
-          (found) => found is None)
-
     fun ofClass(classSpec: ClassSpec): TypeSpec|None
       ret match(soleItem(findType(resolver, classSpec.name)))
-        (found: Found) => match(found.statement)
-          (declaration: ClassStatement) => substituteClassTypeParams(resolver, classSpec, declaration,
-              firstElement(classFields(declaration)))
-          (other: Statement) => None
+        (:Found(statement = declaration: ClassStatement)) => substituteClassTypeParams(resolver, classSpec, declaration,
+            declaration.arrayField() ?> (field: LetStatement) => field.elementType())
         () => None
 
     ret match(object.getType(resolver))
@@ -96,26 +88,16 @@ class ArrayReadExpression(lineRef: LineRef, object: Expression, index: Expressio
       ret bundleJoin(array, index)
           |> (operands) => bundleJoin(operands, bundleFull(listOf(arrayVariable, indexVariable), moves, element))
 
-    fun sized(classSpec: ClassSpec, declaration: ClassStatement, arrayField: ArrayFieldSpec): OperationBundle
-      ret match(fieldNameMatching(classFields(declaration), arrayField.lengthField))
-        (lengthName: String) => read(classSpec.name, arrayField.element, lengthName)
-        () => emptyBundle() # unreachable: check()
-
-    fun arrayed(classSpec: ClassSpec, declaration: ClassStatement, binding: LetStatement): OperationBundle
-      ret match(asArrayFieldVariant(binding.declaredType))
-        (arrayField: ArrayFieldSpec) => sized(classSpec, declaration, arrayField)
-        () => emptyBundle() # unreachable: check()
-
     fun declared(classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
-      ret match(asPsLetVariant(classArrayField(declaration)))
-        (binding: LetStatement) => arrayed(classSpec, declaration, binding)
+      ret match(declaration.arrayField() ?> (field: LetStatement) => field.declaredType)
+        (arrayField: ArrayFieldSpec) => match(declaration.fieldNamed(arrayField.lengthField))
+          (length: LetStatement) => read(classSpec.name, arrayField.element, length.name)
+          () => emptyBundle() # unreachable: check()
         () => emptyBundle() # unreachable: check()
 
     fun ofClass(classSpec: ClassSpec): OperationBundle
       ret match(soleItem(findType(resolver, classSpec.name)))
-        (found: Found) => match(found.statement)
-          (declaration: ClassStatement) => declared(classSpec, declaration)
-          (other: Statement) => emptyBundle() # unreachable: check()
+        (:Found(statement = declaration: ClassStatement)) => declared(classSpec, declaration)
         () => emptyBundle() # unreachable: check()
 
     # check() guarantees an array-class object.

@@ -1,0 +1,134 @@
+# The Python compiler's version is in pyast/statement/instances.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# An instance says how an interface is done for a type, as `instance Shown<Int>` does with the functions below it.
+# `pattern` is that `Shown<Int>`. `ambient` is true for `instance [ambient]`, whose functions are found for a value of
+# the type without a `where` that asks for them. The name is made up, as `instance$tag`, so that the statement can be
+# looked up; an error message names the pattern.
+#
+# It keeps this form up to the end of the checks. Then lower_instances.yafl makes it a class, and a `let` that holds an
+# object of that class.
+class TraitInstanceStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None,
+    attributes: List<Attribute>, typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>, ambient: Bool,
+    pattern: TypeSpec, statements: List<Statement>): Statement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "TraitInstance"
+
+  fun label(): String
+    ret $"{name}|{ambient ? "True" : "False"}|{genericLabels(typeParameters)}|{typeLabel(pattern)}|{typeLabels(traitParameters)}"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (other: TraitInstanceStatement) => name == other.name
+          && sameAttributes(attributes, other.attributes)
+          && ambient == other.ambient
+          && sameGenerics(typeParameters, other.typeParameters)
+          && eqSpec(pattern, other.pattern)
+          && eqSpecs(traitParameters, other.traitParameters)
+          && eqStmts(statements, other.statements)
+          && samePlace(lineRef, other.lineRef)
+          && sameImports(imports, other.imports)
+      () => false
+
+  fun children(): List<Child>
+    ret concat(map<TypeSpec, Child>(prepend(pattern, traitParameters), (spec) => TypeChild(true, spec)),
+        map<Statement, Child>(statements, (member) => StatementChild(true, member)))
+
+  fun withChildren(replacements: List<Child>): Statement
+    ret with this(pattern = typeOf(replacements), traitParameters = dropOne(typesOf(replacements)),
+        statements = statementsOf(replacements))
+
+  fun innerScope(resolver: Resolver): Resolver
+    ret genScope(typeParameters, traitParameters, resolver)
+
+  fun declaredName(): String
+    ret name
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports)
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  # Pattern and wheres under the instance's generic scope; member bodies under a
+  # transient copy of the owner's clause (stored statements keep none: a member
+  # is a vtable slot).
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): StmtOut
+    let scope = innerScope(outer)
+    let compiled = compileSpec(pattern, scope)
+    let wheres = compileParams(traitParameters, scope)
+    let members = compileStmts(withOwnerWheres(statements, traitParameters), scope, None)
+    ret StmtOut(with this(pattern = compiled.soSpec, traitParameters = wheres.psSpecs,
+        statements = stripOwnerWheres(members.statements, traitParameters)),
+        concat(compiled.soGlobals, concat(wheres.psGlobals, members.globals)), noHints())
+
+  fun check(outer: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    let scope = innerScope(outer)
+
+    fun patternErrors(): Set<Diagnostic>
+      ret match(pattern)
+        (named: ClassSpec) => match(soleItem(findType(scope, named.name)))
+          (:Found(statement = found: ClassStatement)) =>
+              found.isInterface ? noErrs() : oneErr(lineRef, "an instance implements an interface, not a class")
+          () => noErrs()
+        () => noErrs()
+
+    ret checkSpec(pattern, scope)
+        |> (errors) => checkSpecs(traitParameters, scope, errors)
+        |> (errors) => branchChecks(withOwnerWheres(statements, traitParameters), scope, None, errors)
+        |> (errors) => union(errors, patternErrors())
+        |> (errors) => union(errors,
+            attrErrs(attributes, (name) => name == "ambient" || name == "trait", lineRef, "an instance"))
+
+  fun layout(): Doc
+    let signature = cat(text("instance "), attributesDoc(attributes), genericsDoc(typeParameters),
+        isEmpty(typeParameters) ? nothing() : text(" "), typeDoc(pattern))
+    ret cat(whereDoc(signature, traitParameters), membersDoc(statements))
+
+  # Its members are ordinary functions.
+  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(statements, errors, (sofar, member) => match(member)
+      (function: FunctionStatement) => function.linearityErrors(resolver, sofar)
+      () => sofar)
+
+  # A nested type declaration is checked as its own scope.
+  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret Uses(Dict(), linearityErrors(resolver, errors))

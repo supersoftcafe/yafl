@@ -8,15 +8,13 @@ namespace Bootstrap::Lower::Ast::LowerLazyLets
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
-import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
@@ -28,28 +26,23 @@ import Bootstrap::Types::CheckTypes
 fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
   let resolver = rootResolverOfFiles(files, None)
 
-  # THE decision is staticGlobalPlan, the routine the static emitter uses, so
-  # promotion and emission can never disagree.
-  fun isLiteralInit(binding: BindingStatement): Bool
-    ret staticGlobalPlan(binding, resolver, List()) is List<Global>
-
   # Every top-level let whose initialiser cannot be a
   # direct C static becomes [lazy], so it runs through the lazy-thunk
-  # framework. Attributes are asked only whether they are present, so order is
-  # free.
+  # framework. THE decision is staticPlan, the routine the static emitter uses, so
+  # promotion and emission can never disagree. Attributes are asked only whether
+  # they are present, so order is free.
   fun promoted(statement: Statement): Statement
-    let deferring = Attribute("lazy", None)
     ret match(statement)
-      (binding: BindingStatement(defaultValue = :Expression, declaredType = :TypeSpec)) if !isDeferredInit(binding)
-          && !isLiteralInit(binding) => with binding(attributes = prepend(deferring, binding.attributes))
+      (binding: LetStatement(defaultValue = :Expression, declaredType = :TypeSpec)) if !binding.isDeferred()
+          && binding.staticPlan(resolver, List()) is None => binding.withAttribute(Attribute("lazy", None))
       () => statement
 
   # The declared type of every deferred let, by name: compile has uniquified
   # local names, so one Dict serves every scope.
   fun collected(found: Dict<String, TypeSpec>, statement: Statement): Dict<String, TypeSpec>
     ret match(statement)
-      (variable: LetStatement(declaredType = declared: TypeSpec)) if isDeferredInit(variable) => put(found,
-          variable.name, declared)
+      (variable: LetStatement(declaredType = declared: TypeSpec)) if variable.isDeferred() => put(found, variable.name,
+          declared)
       () => found
 
   fun unchanged(found: Dict<String, TypeSpec>, _expression: Expression): Dict<String, TypeSpec>
@@ -67,8 +60,7 @@ fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
       () => None
 
   fun thunk(line: LineRef, value: Expression, declared: TypeSpec): Expression
-    let parameters = DestructureStatement(line, "_", None, List(), List(), List(), None, TupleSpec(line, List()), false,
-        List())
+    let parameters = with parameterList(List(), line)(declaredType = TupleSpec(line, List()))
     ret LambdaExpression(line, parameters, value, CallableSpec(line, TupleSpec(line, List()), declared))
 
   # EVERY deferred initialiser becomes a nullary `() => value` thunk, so
@@ -78,7 +70,7 @@ fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
   fun wrapped(statement: Statement): Statement|None
     ret match(statement)
       (variable: LetStatement(defaultValue = value: Expression,
-          declaredType = declared: TypeSpec)) if isDeferredInit(variable) =>
+          declaredType = declared: TypeSpec)) if variable.isDeferred() =>
           with variable(defaultValue = thunk(variable.lineRef, value, declared))
       () => None
 
@@ -91,54 +83,41 @@ fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
 # (_split_deferred_destructures): one holding the whole value, which keeps the
 # destructure's own [lazy] or [future], and a [lazy] let per name reading its
 # field from it. Forcing any name forces the value once; a [future] value still
-# starts at bind time. The holder takes the destructure's slot type
-# (destructureSlotType, the one its codegen sizes), and a target that declares no type of its own
-# takes its entry's. The holder is named after the names it binds, which are
-# unique: compile made each local name unique, and the inliner renames the
-# copies it makes.
+# starts at bind time. The holder takes the destructure's slot type (slotType, the
+# one its codegen sizes), and a target that declares no type of its own takes its
+# entry's. The holder is named after the names it binds, which are unique: compile
+# made each local name unique, and the inliner renames the copies it makes.
 fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
-  fun deferred(statement: Statement): Bool
+  fun isSplit(statement: Statement): Bool
     ret match(statement)
-      (destructure: DestructureStatement) => isDeferredInit(destructure)
+      (destructure: DestructureStatement) => destructure.isDeferred()
       () => false
 
   fun split(statement: Statement): List<Statement>
     ret match(statement)
-      (destructure: DestructureStatement) if deferred(statement) => destructured(destructure)
+      (destructure: DestructureStatement) if destructure.isDeferred() => destructured(destructure)
       () => listOf(statement)
 
   fun destructured(destructure: DestructureStatement): List<Statement>
     let line = destructure.lineRef
-    let slot = destructureSlotType(destructure)
+    let slot = destructure.slotType()
     let entries = match(slot)
       (tuple: TupleSpec) => pushAll(Array<TupleEntrySpec>(), tuple.entries)
       () => Array<TupleEntrySpec>() # unreachable: a converged destructure's slot is a tuple
-    let holder = flattenParams(destructure)
-        |> (leaves) => map(leaves, (leaf) => match(leaf)
-          (binding: LetStatement) => binding.name
-          () => "")
-        |> (names) => $"$destructure${join(names, "$")}"
+    let names = map(destructure.flattened(), (binding) => binding.name)
+    let holder = $"$destructure${join(names, "$")}"
     let holding = LetStatement(line, holder, None, destructure.attributes, List(), List(), destructure.defaultValue,
         slot, false, "", inventedAt(line))
 
-    fun field(target: Statement, index: Int): List<Statement>
-      fun read(name: String): Expression
-        ret DotExpression(line, NamedExpression(line, holder, List()), name, index)
-      let deferring = Attribute("lazy", None)
-      ret match(target)
-        (binding: LetStatement) => listOf(with binding(attributes = append(binding.attributes, deferring),
-            defaultValue = read(binding.name), declaredType = binding.declaredType ?? entries[index].type))
-        (inner: DestructureStatement) => split(with inner(attributes = append(inner.attributes, deferring),
-            defaultValue = read(inner.name), declaredType = inner.declaredType ?? entries[index].type))
-        () => listOf(target)
+    fun field(index: Int, target: BindingStatement): Statement
+      ret target.given(DotExpression(line, NamedExpression(line, holder, List()), target.declaredName(), index),
+          (own) => append(own, Attribute("lazy", None)), entries[index].type)
 
-    ret fold(destructure.targets, (index = 0, parts = listOf<Statement>(holding)),
-        (sofar, target) => (index = sofar.index + 1, parts = concat(sofar.parts, field(target, sofar.index)))).parts
+    ret prepend<Statement>(holding,
+        flatMap(enumerate(destructure.targets), (target) => split(field(target.position, target.item))))
 
   fun splitAll(scope: List<Statement>): List<Statement>|None
-    if !any(scope, deferred)
-      ret None
-    ret fold(scope, List<Statement>(), (parts, statement) => concat(parts, split(statement)))
+    ret any(scope, isSplit) ? flatMap(scope, split) : None
 
   # A top-level destructure never gets here: the parser splits it into plain
   # global lets.

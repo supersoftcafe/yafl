@@ -1,0 +1,42 @@
+# The Python compiler's version is in pyast/statement/control.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# An `else`, with the statements under it. Like an `else if`, it becomes part of the `if` before it when the statements
+# around them are compiled, so one that is left after that has no `if`.
+class ElseStatement(lineRef: LineRef, body: List<Statement>): Statement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Else"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (branch: ElseStatement) => eqStmts(body, branch.body) && samePlace(lineRef, branch.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret listOf<Child>(ScopeChild(false, body))
+
+  fun withChildren(replacements: List<Child>): Statement
+    ret with this(body = forceNth(scopesOf(replacements), 0))
+
+  fun check(_resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    ret oneErr(lineRef, "`else` without a matching preceding `if`")
+
+  fun layout(): Doc
+    ret cat(text("else"), blockDoc(body))

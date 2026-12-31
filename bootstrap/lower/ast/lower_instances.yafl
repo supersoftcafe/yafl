@@ -10,9 +10,9 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
-import Bootstrap::Parse::Builders
-import Bootstrap::Parse::Parser
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 
@@ -29,8 +29,8 @@ fun lowerTraitInstances(files: List<SourceFile>): (files: List<SourceFile>, chan
     let prefix = owner == "" ? "" : $"{owner}::"
     let witnessName = $"_Instance${tag}"
     let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", declared.imports, List(),
-        declared.typeParameters, declared.traitParameters, functionParametersStatement(List(), line),
-        listOf(declared.pattern), declared.statements, false, inventedAt(line), None, None)
+        declared.typeParameters, declared.traitParameters, parameterList(List(), line), listOf(declared.pattern),
+        declared.statements, false, inventedAt(line), None, None)
     let ownArgs = fold(declared.typeParameters, List<TypeSpec>(),
         (acc, parameter) => append(acc, NamedSpec(line, bareOfUnique(parameter.name), List())))
     let value = CallExpression(line, NamedExpression(line, witnessName, ownArgs), TupleExpression(line, List()), None)
@@ -39,7 +39,7 @@ fun lowerTraitInstances(files: List<SourceFile>): (files: List<SourceFile>, chan
     let record = LetStatement(line, $"{prefix}_instance${tag}@{tag}", declared.imports, attributes,
         declared.typeParameters, declared.traitParameters, value, NamedSpec(line, witnessName, ownArgs), false, "",
         inventedAt(line))
-    ret listOf<Statement>(witness, createConstructor(witness), record)
+    ret listOf<Statement>(witness, witness.constructor(), record)
 
   # One statement's lowering, and whether it changed.
   fun loweredStatement(statement: Statement): (statements: List<Statement>, changed: Bool)

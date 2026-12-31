@@ -1,0 +1,40 @@
+namespace Bootstrap::Interfaces
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Ir::Param
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+
+# A binding gives a name to a value, as `let width = 5` does, or a name to each part of one, as `let (a, b) = pair`
+# does. A parameter is a binding too, and so is a field.
+interface BindingStatement: Statement
+  # Returns its value, or None if it has none. A parameter has one only if it has a default.
+  fun value(): Expression|None
+
+  # Returns every `let` in it, each of one name. For `let (a, (b, c)) = parts` those are `a`, `b` and `c`.
+  fun flattened(): List<LetStatement>
+
+  # Returns true if its value is worked out later than here: when it is first used if it is [lazy], or on another thread
+  # if it is a [future].
+  fun isDeferred(): Bool
+    ret hasAttribute("lazy") || hasAttribute("future")
+
+  # Returns a copy with `value` as its value, with the attributes that `attributes` makes of its own, and of the type
+  # `type` if it has none yet. This is how `let (a, b) = pair` becomes a `let` for each name.
+  fun given(value: Expression, attributes: (:List<Attribute>): List<Attribute>, type: TypeSpec|None): BindingStatement
+
+  # Returns a copy that has the type `type`, which is that of the value it gets, or a wider one. A type that was written
+  # stays.
+  fun receiving(type: TypeSpec|None, resolver: Resolver): BindingStatement
+
+  # Generates the instructions that put `from` into its variable, or each part of `from` into the variable for it.
+  fun unpackedFrom(from: RValue, resolver: Resolver): OperationBundle
+
+  # Returns its text as a parameter, or as a part of `let (a, b) = pair`, where a `let` is written without the word.
+  fun targetLayout(): Doc

@@ -7,7 +7,7 @@
 # DELIBERATE DEVIATION: Python reverses Lazy$<mangle> class names back to IR
 # types through its mutable _STRUCT_REGISTRY (sha1 is not invertible). Here
 # the DRIVER carries (mangle → CType) pairs from the creation sites
-# (genLazyAlloc and letLazyGlobal both know the type), and lazyMachinery is a
+# (generateStub and globalCodegen of a let both know the type), and lazyMachinery is a
 # pure function of the type; the driver's name-keyed dedupe makes ensuring
 # idempotent. The output is byte-identical; only the plumbing differs.
 namespace Bootstrap::Lower::Ast::LazyThunks
@@ -21,7 +21,6 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::StdlibCandidates
 
 
@@ -45,6 +44,9 @@ fun _gateCall(symbol: String, sync: Bool, flagAddress: RValue, register: RValue)
 
 
 # ══ the stub class ══════════════════════════════════════════════════════════
+
+fun stubClassName(valueType: CType): String
+  ret $"Lazy${irMangle(valueType)}"
 
 # Mutable: the flag and the value are memoised after construction, so it is
 # not compactable.
@@ -88,6 +90,9 @@ fun makeFetchFunction(valueType: CType): Function
 
 
 # ══ the [future] worker runner ══════════════════════════════════════════════
+
+fun futureRunnerName(valueType: CType): String
+  ret $"future_run${irMangle(valueType)}"
 
 # The task callback a [future] let posts at bind time: fire signature
 # (this = stub, task) -> object_t*, matching _task_fire exactly. The fetch

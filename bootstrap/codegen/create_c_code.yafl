@@ -8,7 +8,6 @@ import System::Containers
 import System::Log
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
@@ -53,10 +52,7 @@ import Bootstrap::Lower::Ir::Trim
 import Bootstrap::Lower::Ir::UninitCheck
 import Bootstrap::Lower::Ir::VtableTrim
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::ClassDef
-import Bootstrap::Nodes::Statement::Function
-import Bootstrap::Nodes::Statement::Lets
-import Bootstrap::Nodes::Statement::Types
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -81,21 +77,6 @@ let _staticRoundLimit = 4
 # The C text of the program, or the errors a validation found.
 fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: Int, discriminators: Dict<String, Int>,
     headers: List<String>, profile: Bool, optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
-  # One statement's IR: its functions, objects and globals, in an application
-  # of its own.
-  fun codegenStatement(statement: Statement, resolver: Resolver): Application
-    let scoped = scopeResolver(statement, resolver)
-    ret match(statement)
-      (function: FunctionStatement) => appPutFunction(emptyApp, funGlobalCodegen(function, scoped))
-      (binding: BindingStatement) => letGlobalCodegen(binding, scoped)
-          |> (out) => fold(out.lcFunctions, fold(out.lcGlobals, emptyApp, appPutGlobal), appPutFunction)
-      (definition: ClassStatement) => classGlobalCodegen(definition, scoped)
-          |> (out) => fold(out.ccFunctions, appPutObject(emptyApp, out.ccObject), appPutFunction)
-      (enumeration: EnumStatement) => fold(enumGlobalCodegen(enumeration, scoped), emptyApp, appPutObject)
-      (:TypeAliasStatement|ImportStatement|NamespaceStatement) => emptyApp
-      # Unreachable: the top level holds declarations only.
-      (:Statement) => emptyApp
-
   let statements = programStatements(files)
   let breakers = computeBreakers(statements)
   # The per-leaf value-struct threshold (the enum-encoding principle), for
@@ -120,7 +101,7 @@ fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: In
 
   # One file's IR.
   fun codegenFile(file: SourceFile): ApplicationFile
-    ret powerMap(file.statements, (statement) => codegenStatement(statement, resolver))
+    ret powerMap(file.statements, (statement) => statement.globalCodegen(scopeResolver(statement, resolver)))
         |> (parts) => ApplicationFile(file.name, fold(parts, emptyApp, merged))
 
   let program = ApplicationFile(programFile, appPutFunction(emptyApp, _createEntryPoint(mainName)))
@@ -231,10 +212,10 @@ fun _withLazyMachinery(files: List<ApplicationFile>, sources: List<SourceFile>,
   fun lazyType(found: (types: List<CType>, seen: Set<String>),
       statement: Statement): (types: List<CType>, seen: Set<String>)
     ret match(statement)
-      (binding: LetStatement(declaredType = :TypeSpec)) if isDeferredInit(binding) =>
-          specGenerateOpt(binding.declaredType, resolver)
-              |> (valueType) => contains(found.seen, irMangle(valueType)) ? found
-                  : (types = append(found.types, valueType), seen = add(found.seen, irMangle(valueType)))
+      (binding: LetStatement(declaredType = :TypeSpec)) if binding.isDeferred() => specGenerateOpt(binding.declaredType,
+          resolver)
+          |> (valueType) => contains(found.seen, irMangle(valueType)) ? found
+              : (types = append(found.types, valueType), seen = add(found.seen, irMangle(valueType)))
       (:Statement) => found
 
   fun ensure(withMachinery: Application, valueType: CType): Application

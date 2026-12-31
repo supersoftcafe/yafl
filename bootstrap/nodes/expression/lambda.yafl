@@ -19,17 +19,15 @@ import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
 # A lambda is a function without a name, such as `(n: Int) => n + 1`. `expression` is its body. `returnType` is not the
 # type of its result but of the lambda, here `(:Int): Int`, and `compile` works it out afresh each time.
-class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expression,
+class LambdaExpression(lineRef: LineRef, parameters: DestructureStatement, expression: Expression,
     returnType: TypeSpec|None = None): Expression
   fun position(): LineRef
     ret lineRef
@@ -39,7 +37,7 @@ class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expr
 
   fun equals(other: Expression): Bool
     ret match(other)
-      (lambda: LambdaExpression) => eqStmt(parameters, lambda.parameters)
+      (lambda: LambdaExpression) => parameters.equals(lambda.parameters)
           && expression.equals(lambda.expression)
           && eqSpecOpt(returnType, lambda.returnType)
           && samePlace(lineRef, lambda.lineRef)
@@ -54,11 +52,11 @@ class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expr
       () => signature
 
   fun withChildren(replacements: List<Child>): Expression
-    ret with this(parameters = forceNth(statementsOf(replacements), 0), expression = expressionOf(replacements),
+    ret with this(parameters = parametersOf(replacements), expression = expressionOf(replacements),
         returnType = head(typesOf(replacements)))
 
   fun innerScope(resolver: Resolver): Resolver
-    ret localScope(flattenParams(parameters), resolver)
+    ret localScope(listOf<Statement>(parameters), resolver)
 
   fun getType(_resolver: Resolver): TypeSpec|None
     ret returnType
@@ -70,16 +68,16 @@ class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expr
   # original), and the result preferring the call site's expected type so a
   # narrower body widens via boxing.
   fun compile(outer: Resolver, expected: TypeSpec|None): ExprOut
-    let scope = localScope(paramLets(parameters), outer)
-    let compiled = compileStmt(parameters, scope, None)
+    let scope = innerScope(outer)
+    let compiled = parameters.compiled(scope)
     let subExpected = _expectedResult(expected)
     let body = expression.compile(scope, subExpected)
 
     # What the expected signature passes each parameter: a LOWER hint.
     fun passed(): Dict<String, List<Hint>>
-      let own = paramLets(parameters)
+      let own = parameters.targets
 
-      fun hint(parameter: Statement, spec: TypeSpec|None): Dict<String, List<Hint>>
+      fun hint(parameter: BindingStatement, spec: TypeSpec|None): Dict<String, List<Hint>>
         ret match(spec, parameter)
           (given: TypeSpec, binding: LetStatement) => hintOf(binding.name, given, true)
           (given, other) => noHints()
@@ -91,7 +89,7 @@ class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expr
           (other: TypeSpec) => noHints()
         () => noHints()
 
-    let typed = inferredParams(stmtOr(compiled, parameters), mergeHints(body.hints, passed()), scope)
+    let typed = compiled.destructure.typedFromUses(mergeHints(body.hints, passed()), scope)
 
     # Prefer the expected result when the body's type fits it: the lambda widens
     # via boxing and the call's parameter check sees matching types.
@@ -104,28 +102,28 @@ class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expr
     # The parameter types the body was ACTUALLY compiled against, but only when
     # fully ground; mid-resolution the original is reported.
     fun reported(): TypeSpec
-      let compiled = paramsTuple(typed)
-      ret uid(compiled) != "" ? compiled : paramsTuple(parameters)
+      let compiled = typed.tupleType()
+      ret uid(compiled) != "" ? compiled : parameters.tupleType()
 
     let rewritten = with this(parameters = typed, expression = body.expression,
         returnType = CallableSpec(lineRef, reported(), result(body.expression.getType(scope))))
 
-    let own = letNames(flattenParams(parameters))
+    let own = namesOf(parameters.flattened())
 
     # A lambda flowing into a union is converted there, like any expression.
-    ret ExprOut(rewritten, concat(compiled.extraStatements, body.globals), hintsWithout(body.hints, own, Set()))
+    ret ExprOut(rewritten, concat(compiled.globals, body.globals), hintsWithout(body.hints, own, Set()))
         |> (out) => convertedOut(out, expected, outer)
 
   fun check(outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-    let scope = localScope(paramLets(parameters), outer)
-    let parameterErrors = checkStmtKind(parameters, scope, None)
+    let scope = innerScope(outer)
+    let parameterErrors = parameters.check(scope, None)
     let bodyErrors = expression.check(scope, _expectedResult(expected))
 
     let resultErrors = match(returnType)
       (declared: TypeSpec) => checkSpec(declared, scope)
       () => oneErr(lineRef, "Lambda return type is unknown")
 
-    ret untypedParamErrors(paramLets(parameters), expression, _expectedResult(expected), "a lambda", scope,
+    ret untypedParamErrors(parameters, expression, _expectedResult(expected), "a lambda", scope,
         union(parameterErrors, union(bodyErrors, resultErrors)))
 
   fun generate(_resolver: Resolver): OperationBundle
@@ -139,7 +137,8 @@ class LambdaExpression(lineRef: LineRef, parameters: Statement, expression: Expr
   fun layout(): Doc
     ret cat(parametersDoc(parameters, returnType), arrowDoc(expression))
 
-  fun withoutParts(_conditional: Bool): Expression|None
+  # Its body runs when it is called.
+  fun partThatAlwaysRuns(): Expression|None
     ret NothingExpression(lineRef)
 
   # A lambda adds nothing to the count around it: it may run zero or many times,

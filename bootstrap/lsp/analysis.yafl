@@ -20,17 +20,19 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Driver::Libraries
 import Bootstrap::Driver::LibraryRules
 import Bootstrap::Driver::Main
 import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::Converge
+import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Regexes
 import Bootstrap::Lsp::Doubts
 import Bootstrap::Lsp::Navigation
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
@@ -402,11 +404,8 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
               seen = add(found.seen, name))
 
     # The fields of a class or of an enum's level.
-    fun fields(found: _Declarations, owner: String, parameters: Statement): _Declarations
-      ret match(parameters)
-        (destructure: DestructureStatement) => fold(destructure.targets, found,
-            (inner, field) => declaration(inner, owner, field))
-        () => found
+    fun fields(found: _Declarations, owner: String, parameters: DestructureStatement): _Declarations
+      ret fold(parameters.targets, found, (inner, field) => declaration(inner, owner, field))
 
     fun declaration(found: _Declarations, owner: String, statement: Statement): _Declarations
       ret match(statement)
@@ -418,8 +417,7 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
             |> (named) => fields(named, bareName(classStatement.name), classStatement.parameters)
             |> (withFields) => fold(classStatement.statements, withFields,
                 (inner, member) => declaration(inner, bareName(classStatement.name), member))
-        (named: NamedStatement) => recorded(found, owner, named.name)
-        () => found
+        () => statement.declaredName() == "" ? found : recorded(found, owner, statement.declaredName())
 
     ret fold(statements, _Declarations(Dict(), Set()), (found, statement) => declaration(found, "", statement)).names
 
@@ -440,11 +438,6 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
     fun baselineName(name: String): String
       ret get(names, name) ?? name
 
-    fun statement(found: Statement): Statement|None
-      ret match(found)
-        (named: NamedStatement) if contains(names, named.name) => with named(name = baselineName(named.name))
-        () => None
-
     fun spec(found: TypeSpec): TypeSpec|None
       ret match(found)
         (named: NamedSpec) if contains(names, named.name) => with named(name = baselineName(named.name))
@@ -452,7 +445,8 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
         () => None
 
     ret isEmpty(names) ? latest
-        : rewriteStatements(latest, Rewrite((expression) => expression.renamed(names), spec, statement))
+        : rewriteStatements(latest,
+            Rewrite((expression) => expression.renamed(names), spec, (statement) => statement.renamed(names)))
 
   ret renamed(renames(declared(earlier), declared(latest)))
 
@@ -491,7 +485,7 @@ fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, 
     let unsure = unsureIn(prepared)
 
     fun isSure(statement: Statement): Bool
-      ret !contains(unsure, stmtName(statement))
+      ret !contains(unsure, statement.declaredName())
 
     let orphans = orphanErrors(_programOwner(libraries.index), filter(programStatements(converged), isSure))
     if !isEmpty(orphans)
@@ -510,14 +504,14 @@ fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, 
     let unsure = unsureIn(diverged.lastFiles)
 
     fun startsBy(statement: Statement, place: LineRef): Bool
-      let start = statement.lineRef
+      let start = statement.position()
       ret start.filename == place.filename
           && (start.line < place.line || start.line == place.line && start.offset <= place.offset)
 
     # An error is in the last declaration of its file to start by it.
     fun isSure(error: Diagnostic): Bool
       ret match(head(takeLastOne(filter(statements, (statement) => startsBy(statement, error.lineRef)))))
-        (declaration: Statement) => !contains(unsure, stmtName(declaration))
+        (declaration: Statement) => !contains(unsure, declaration.declaredName())
         () => true
 
     ret filter(diverged.errors, isSure)
@@ -557,8 +551,8 @@ class TestEntry(id: String, description: String, at: LineRef)
 # The program's tests, as the registry of a `--test` build names them: the
 # parsed statements, so the ids are those the test binary lists.
 fun testEntries(parsed: List<Statement>): List<TestEntry>
-  ret map(testFunctions(parsed), (function) => TestEntry(simpleName(function.name), testDescription(function),
-      statementNameAt(function)))
+  ret map(testFunctions(parsed),
+      (function) => TestEntry(simpleName(function.name), testDescription(function), function.namePosition()))
 
 # The program owns every namespace that no library lists (placedProject).
 fun _programOwner(index: List<NsEntry>): Owner

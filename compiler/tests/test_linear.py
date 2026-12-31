@@ -138,6 +138,16 @@ fun main(): System::Int
 """)
         self.assertTrue(code, "a linear value bound by a destructure must be consumable")
 
+    def test_nested_destructure_threads_linear(self):
+        code, errors = _compile("""
+fun nested(): (both: (a: H, b: System::Int), c: System::Int)
+  ret (both = (a = mk(), b = 0), c = 1)
+fun main(): System::Int
+  let ((x, y), z) = nested()
+  ret sink(x) + y + z
+""")
+        self.assertTrue(code, errors)
+
     def test_nested_binding_consumed(self):
         code, errs = _compile("""
 class [linear,final] Pair(h: H, n: System::Int)
@@ -175,6 +185,15 @@ fun main(): System::Int
   let a = mk()
   ret 0
 """, "never used")
+
+    def test_nested_destructure_leak(self):
+        self._reject("""
+fun nested(): (both: (a: H, b: System::Int), c: System::Int)
+  ret (both = (a = mk(), b = 0), c = 1)
+fun main(): System::Int
+  let ((x, y), z) = nested()
+  ret y + z
+""", "linear value 'x' is never used")
 
     def test_fresh_linear_dropped_in_statement(self):
         # A fresh linear value produced by a bare statement and never bound

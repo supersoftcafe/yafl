@@ -1,0 +1,82 @@
+namespace Bootstrap::Interfaces
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ops
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A statement is a step of a function, such as `let a = 1`, `ret a` or an `if`, or a declaration, such as a `fun` or a
+# `class`. Each kind is a class in a file of its own in bootstrap/nodes/statement/.
+interface Statement: Declared
+  # Returns true if `other` is the same code in the same place. The compiler uses this to see when compiling has changed
+  # nothing.
+  fun equals(other: Statement): Bool
+
+  # Returns a copy with `replacements` as its children, in the order that `children` lists them.
+  fun withChildren(_replacements: List<Child>): Statement
+    ret this
+
+  # Works out its names and types, as far as it can. The compiler repeats this until nothing changes. `returnType` is
+  # what the function around it returns, and so what a `ret` has to give, or None if that is not known.
+  fun compile(_resolver: Resolver, _returnType: TypeSpec|None): StmtOut
+    ret StmtOut(this, List(), noHints())
+
+  # Returns the errors in it. The compiler calls this once, when compiling has finished.
+  fun check(resolver: Resolver, returnType: TypeSpec|None): Set<Diagnostic>
+
+  # Generates the instructions that carry it out, as a step of a function. A declaration is not one by then.
+  fun generate(_resolver: Resolver, _returnType: TypeSpec|None): OperationBundle
+    ret bundleOp1(AbortOperation(Dict(), "generate: statement kind cannot appear in a lowered block"))
+
+  # Generates what a declaration at the top level of a program becomes: functions, objects and global variables.
+  fun globalCodegen(_resolver: Resolver): Application
+    ret emptyApp
+
+  # Returns the part of it that always runs, or None if all of it does. For an `if` that is its condition, with the
+  # `let`s before it.
+  fun partThatAlwaysRuns(): Statement|None
+    ret None
+
+  # Counts how many times it uses each of the linear values in `owed`. A linear value, such as an open file, has to be
+  # used exactly once.
+  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, _resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret Uses(Dict(), errors)
+
+  # Adds to `errors` those in how a declaration uses linear values: a function that leaves one unused, or a class that
+  # holds one without being [linear] itself.
+  fun linearityErrors(_resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    ret errors
+
+  # Returns a copy with the attribute `attribute` as well, or the same statement if it is not one that can have any.
+  fun withAttribute(_attribute: Attribute): Statement
+    ret this
+
+  # Returns a copy that is in the namespace `prefix`, such as `Main::`, and finds names through `imports`.
+  fun placedIn(_prefix: String, _imports: List<ImportStatement>|None): Statement
+    ret this
+
+  # Returns it with the functions that the parser adds to it: the constructor of a class, and those of an enum's
+  # variants.
+  fun withConstructors(): List<Statement>
+    ret listOf<Statement>(this)
+
+  # Returns the copy of a generic that is made for the types in `arguments`, under the name `name`. The types themselves
+  # are in place already.
+  fun specialised(_name: String, _arguments: List<TypeSpec>): Statement
+    ret this
+
+  # Returns a copy with the name that `names` gives for its own, or None if it gives none. An edit that moves a
+  # declaration changes its unique name, and the language server puts the old one back with this.
+  fun renamed(_names: Dict<String, String>): Statement|None
+    ret None

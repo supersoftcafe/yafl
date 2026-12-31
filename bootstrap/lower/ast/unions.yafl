@@ -6,13 +6,13 @@ namespace Bootstrap::Lower::Ast::Unions
 import System
 import System::Containers
 
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::ComplexEnums
-import Bootstrap::Nodes::Statement::Types
+import Bootstrap::Nodes::Statement
 
 # Ids in encounter order, from 1: 0 is the vtable default, "never dispatched
 # on". The complex enums' leaves come first, keyed `enumleaf(<leaf object
@@ -28,11 +28,10 @@ fun collectDiscriminatorIds(files: List<SourceFile>): Dict<String, Int>
 
   fun leaves(ids: Dict<String, Int>, statement: Statement): Dict<String, Int>
     ret match(statement)
-      (root: EnumStatement) if enumIsRootStmt(root) => match(asEnumVariant(root.enumSpec))
-        (spec: EnumSpec) if contains(breakers, spec.rootName) => fold(spec.allLeafNames, ids,
-            (named, leaf) => assign(named, $"enumleaf({enumLeafObjectName(root.name, leaf)})"))
-        () => ids
-      (:Statement) => ids
+      (root: EnumStatement(enumSpec = spec: EnumSpec)) if root.isRoot() && contains(breakers, spec.rootName) =>
+          fold(spec.allLeafNames, ids,
+              (named, leaf) => assign(named, $"enumleaf({enumLeafObjectName(root.name, leaf)})"))
+      () => ids
 
   # The unique id of each type that is a variant of a union in one file, once,
   # in encounter order.

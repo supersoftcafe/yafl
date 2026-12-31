@@ -8,6 +8,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckExpr
@@ -204,6 +205,13 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
     ret match(function.getType(resolver))
       (callable: CallableSpec) => call(callable)
       () => emptyBundle() # unreachable
+
+  # Returns the object that a constructor makes, as the call is written before inlining.
+  fun staticValue(resolver: Resolver, chasing: List<String>, name: String): StaticInitialiser
+    ret match(function, parameter)
+      (constructor: NamedExpression, arguments: TupleExpression) => staticObject(constructor.name, arguments, resolver,
+          chasing, name)
+      () => notStatic
 
   fun layout(): Doc
     ret cat(operandDoc(function, precedencePostfix, true), argumentsDoc(parameter))

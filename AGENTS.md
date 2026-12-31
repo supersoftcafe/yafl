@@ -35,7 +35,8 @@ Revert what you cannot justify, then run the tests that cover the change.
 - **Functions:** top-level ones declare their parameter types. State goes down as parameters and comes back as results.
 - **Enums:** a field every variant carries belongs on the root. A walker names every variant, with no catch-all arm.
 - **Interfaces** (the port): what the compiler asks of a concept is declared in `Bootstrap::Interfaces`, each interface in
-  a file of its own, apart from what implements it. Each kind of expression is a class in a file of its own.
+  a file of its own, apart from what implements it. Each kind of expression, and of statement, is a class in a file of
+  its own.
 - **Effects** are statements, never `let _x = call(…)`: an unused `let` may be removed.
 - **Errors:** invalid input is a located error from `check()`, never a crash. Ambiguity is an error, never a tie-break.
 - **Stages:** each has one lowering file with one entry point. Conversions are inserted before codegen, never in it.

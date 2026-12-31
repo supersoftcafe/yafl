@@ -24,7 +24,7 @@ import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -46,7 +46,7 @@ class _Statements(statements: List<Statement>, changed: Bool)
 fun insertDrops(files: List<SourceFile>, base: RRoot|None): (files: List<SourceFile>, changed: Bool)
   let resolver = rootResolverOfFiles(files, base)
   let dropName = match(soleItem(findType(resolver, "System::Drop")))
-    (found: Found) => stmtName(found.statement)
+    (found: Found) => found.statement.declaredName()
     () => None
   let inserter = _Inserter(resolver, dropName, _dropInstances(resolver, dropName))
 
@@ -143,7 +143,7 @@ fun _eligible(inserter: _Inserter, variable: LetStatement, wheres: List<TypeSpec
   ret !startsWith(bare, "_")
       && bare != "this"
       && !hasAttr(variable.attributes, "terminal")
-      && !isDeferredInit(variable)
+      && !variable.isDeferred()
       && _droppable(inserter, variable.declaredType, wheres)
 
 
@@ -165,7 +165,7 @@ fun _rewriteFunction(inserter: _Inserter, function: FunctionStatement): _Stateme
 # balanced.
 fun _withOwnParameters(inserter: _Inserter, function: FunctionStatement, body: _Expression,
     wheres: List<TypeSpec>): _Statement
-  let own = _rewriteScope(inserter, flattenParams(function.parameters), body.value, wheres)
+  let own = _rewriteScope(inserter, function.parameters.flattened(), body.value, wheres)
   ret body.changed || own.changed ? _Statement(with function(body = own.value), true) : _Statement(function, false)
 
 fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List<TypeSpec>): _Expression
@@ -173,13 +173,13 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
     ret (state = changed || rewritten.changed, replacement = rewritten.changed ? rewritten.value : None)
 
   fun lambdaScope(literal: LambdaExpression): _Expression
-    let scope = _rewriteScope(inserter, flattenParams(literal.parameters), literal.expression, wheres)
+    let scope = _rewriteScope(inserter, literal.parameters.flattened(), literal.expression, wheres)
     ret _Expression(with literal(expression = scope.value), scope.changed)
 
   fun expressions(changed: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     ret match(node)
       (block: BlockExpression) => replaced(changed,
-          _rewriteScope(inserter, bindingLets(block.statements, List()), block, wheres))
+          _rewriteScope(inserter, bindingLets(block.statements), block, wheres))
       (literal: LambdaExpression) => replaced(changed, lambdaScope(literal))
       () => (state = changed, replacement = None)
 
@@ -202,29 +202,21 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
 
 # The scope's own unused droppable bindings drop at its exit; partly used ones
 # are balanced path by path.
-fun _rewriteScope(inserter: _Inserter, bindings: List<Statement>, body: Expression, wheres: List<TypeSpec>): _Expression
+fun _rewriteScope(inserter: _Inserter, bindings: List<LetStatement>, body: Expression,
+    wheres: List<TypeSpec>): _Expression
   let referenced = Set(referencedNames(body, List()))
-  let candidates = _candidates(inserter, bindings, wheres)
+  let candidates = filter(bindings, (variable) => _eligible(inserter, variable, wheres))
   let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
   let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
   let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(withDrops(body, unused), true)
   ret fold(partlyUsed, dropped, _balance)
-
-# The bindings that may drop.
-fun _candidates(inserter: _Inserter, bindings: List<Statement>, wheres: List<TypeSpec>): List<LetStatement>
-  fun eligible(candidates: List<LetStatement>, binding: Statement): List<LetStatement>
-    ret match(binding)
-      (variable: LetStatement) if _eligible(inserter, variable, wheres) => append(candidates, variable)
-      () => candidates
-
-  ret fold(bindings, List<LetStatement>(), eligible)
 
 # An `if`'s own lets. One nothing reads drops as each branch starts: nothing
 # reads it, so there is nothing to drain first. One read on some paths is
 # balanced over the branches. Nothing after the `if` sees them.
 fun _rewriteIf(inserter: _Inserter, conditional: IfStatement, wheres: List<TypeSpec>): _Statement
   let referenced = Set(referencedInStmt(conditional, List()))
-  let candidates = _candidates(inserter, bindingLets(conditional.lets, List()), wheres)
+  let candidates = filter(bindingLets(conditional.lets), (variable) => _eligible(inserter, variable, wheres))
   let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
   let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
   let calls = map(unused, _dropCall)
@@ -298,7 +290,7 @@ fun _balance(body: _Expression, variable: LetStatement): _Expression
   let parts = _blockParts(body.value)
 
   fun declares(statement: Statement): Bool
-    ret any(bindingLets(listOf(statement), List()), (binding) => stmtName(binding) == variable.name)
+    ret any(bindingLets(listOf(statement)), (binding) => binding.name == variable.name)
 
   # A block binding exists from its declaring statement on: a path that
   # leaves before it (an early `ret`) never held it, so the accounting starts

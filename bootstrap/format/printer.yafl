@@ -27,13 +27,13 @@ namespace Bootstrap::Format::Printer
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Comments
 import Bootstrap::Format::Layout
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Parser
 
 
@@ -83,25 +83,15 @@ fun _addToRun(runs: List<List<Statement>>, st: Statement): List<List<Statement>>
     () => listOf(listOf(st))
 
 fun _sameRun(a: Statement, b: Statement): Bool
-  ret _isImport(a) && _isImport(b) || _isDeclaration(a) && _isDeclaration(b)
+  ret a is ImportStatement && b is ImportStatement || _isDeclaration(a) && _isDeclaration(b)
 
 fun _isDeclaration(st: Statement): Bool
-  ret !_isImport(st) && !_isNamespace(st)
-
-fun _isImport(st: Statement): Bool
-  ret match(st)
-    (i: ImportStatement) => true
-    () => false
-
-fun _isNamespace(st: Statement): Bool
-  ret match(st)
-    (n: NamespaceStatement) => true
-    () => false
+  ret st !is ImportStatement && st !is NamespaceStatement
 
 fun _printRun(run: List<Statement>, first: Bool): List<Doc>
   ret match(head(run))
     (i: ImportStatement) => _printImports(run, first)
-    (n: NamespaceStatement) => listOf(anchorTop(n.lineRef, 3), hardLine(), _printStmt(n))
+    (n: NamespaceStatement) => listOf(anchorTop(n.lineRef, 3), hardLine(), n.layout())
     (st: Statement) => listOf(_printDecls(run, first))
     () => List()
 
@@ -111,16 +101,15 @@ fun _printRun(run: List<Statement>, first: Bool): List<Doc>
 fun _printDecls(run: List<Statement>, first: Bool): Doc
   ret decls(fold(run, (ds = List<Decl>(), first = first, leading = true),
       (sofar, statement) => (ds = append(sofar.ds,
-          Decl(cat(anchorTopDecl(statement.lineRef, sofar.leading), sofar.first ? nothing() : hardLine()),
-              _printStmt(statement))),
-          first = false, leading = false)).ds)
+          Decl(cat(anchorTopDecl(statement.position(), sofar.leading), sofar.first ? nothing() : hardLine()),
+              statement.layout())), first = false, leading = false)).ds)
 
 fun _printImports(run: List<Statement>, first: Bool): List<Doc>
   let paths = sort(_dedupe(map(run, _importPath)))
   let sys = filter(paths, _isSystemPath)
   let rest = filter(paths, (p) => !_isSystemPath(p))
   let firstLine = match(head(run))
-    (st: Statement) => st.lineRef
+    (st: Statement) => st.position()
     () => syntheticLine("", 0, 0)
   ret concat(_importGroup(sys, firstLine, first, first ? 0 : 1),
       _importGroup(rest, firstLine, first && isEmpty(sys), first && isEmpty(sys) ? 0 : 1))
@@ -145,181 +134,73 @@ fun _dedupe(ps: List<String>): List<String>
 
 # ── statements ───────────────────────────────────────────────────────────────
 
-fun _printStmt(st: Statement): Doc
-  ret match(st)
-    (f: FunctionStatement) => _printFun(f)
-    (l: LetStatement) => _printLet(l)
-    (d: DestructureStatement) => _printDestructureLet(d)
-    (c: ClassStatement) => _printClass(c)
-    (e: EnumStatement) => _printEnum(e, "enum")
-    (ta: TypeAliasStatement) => cat(text("typealias "), _attrsDoc(ta.attributes), text(bareOf(ta.name)),
-        _gensDoc(ta.typeParameters), text(": "), _specDoc(ta.type))
-    (ti: TraitInstanceStatement) => _printInstance(ti)
-    (i: ImportStatement) => text($"import {i.path}")
-    (n: NamespaceStatement) => text($"namespace {n.path}")
-    (r: ReturnStatement) => cat(text("ret "), expressionDoc(r.value))
-    (a: ActionStatement) => expressionDoc(a.action)
-    (fa: FieldAssignStatement) => cat(expressionDoc(fa.target), text(" := "), expressionDoc(fa.value))
-    (i2: IfStatement) => cat(text("if "), letsThenDoc(i2.lets, i2.condition), _blockDoc(i2.trueBlock))
-    (ei: ElseIfStatement) => cat(text("else if "), letsThenDoc(ei.lets, ei.condition), _blockDoc(ei.body))
-    (el: ElseStatement) => cat(text("else"), _blockDoc(el.body))
-
 # An indented block of statements under the line that owns it: a run of
 # declarations, as members are. Those laid out on one line pack together; a
 # statement on more than one line has a blank line on each side. An `if` and
 # the `else if`s and `else` after it are one statement.
-fun _blockDoc(ss: List<Statement>): Doc
+fun blockDoc(statements: List<Statement>): Doc
   fun line(statement: Statement, first: Bool): Doc
-    ret cat(anchorStmt(statement.lineRef, first), hardLine())
+    ret cat(anchorStmt(statement.position(), first), hardLine())
 
   fun added(written: List<Decl>, statement: Statement): List<Decl>
     ret match(statement, head(takeLastOne(written)))
       (:ElseIfStatement|ElseStatement, chain: Decl) => append(dropLastOne(written),
-          with chain(declBody = cat(chain.declBody, line(statement, true), _printStmt(statement))))
-      () => append(written, Decl(line(statement, isEmpty(written)), _printStmt(statement)))
+          with chain(declBody = cat(chain.declBody, line(statement, true), statement.layout())))
+      () => append(written, Decl(line(statement, isEmpty(written)), statement.layout()))
 
-  ret nest(2, decls(fold(ss, List<Decl>(), added)))
+  ret nest(2, decls(fold(statements, List<Decl>(), added)))
 
-# `fun [attrs] name<gens>(params): Ret where W` and its body.
-fun _printFun(f: FunctionStatement): Doc
-  let sig = cat(text("fun "), _attrsDoc(f.attributes), text(bareOf(f.name)), _gensDoc(f.typeParameters),
-      parametersDoc(f.parameters, f.returnType))
-  let signature = _whereDoc(sig, f.traitParameters)
-  ret match(bodyBlock(f))
-    (block: BlockExpression) => _funBodyDoc(signature, f.returnType, block)
-    () => signature
-
-# `=> e` when the body is one value, or lets and then one value (`=> let a =
-# …; e`), the function declares no return type, and that takes at most two
-# lines, the `fun` line included; otherwise an indented block ending in
-# `ret e` (USER RULING #91). How the source wrote it makes no difference.
-fun _funBodyDoc(signature: Doc, r: TypeSpec|None, bk: BlockExpression): Doc
-  let block = cat(signature, _blockDoc(_withRet(bk)))
-  let lineable = all(bk.statements, (statement) => statement is BindingStatement) && bk.value !is NothingExpression
-  let body: Expression = isEmpty(bk.statements) ? bk.value : bk
-  ret lineable && !_declaresType(r) ? choice(cat(signature, arrowDoc(body)), block, 2) : block
-
-fun _declaresType(r: TypeSpec|None): Bool
-  ret match(r)
-    (sp: TypeSpec) => true
-    () => false
-
-fun _retDoc(r: TypeSpec|None): Doc
-  ret match(r)
-    (sp: TypeSpec) => cat(text(": "), _specDoc(sp))
+fun resultDoc(result: TypeSpec|None): Doc
+  ret match(result)
+    (spec: TypeSpec) => cat(text(": "), typeDoc(spec))
     () => nothing()
 
 # A wrapped signature puts its `where` on a line of its own.
-fun _whereDoc(sig: Doc, ws: List<TypeSpec>): Doc
-  ret isEmpty(ws) ? group(sig) : group(cat(sig, nest(4, cat(line(), text("where "), _specDoc(_unionOf(ws))))))
+fun whereDoc(signature: Doc, wheres: List<TypeSpec>): Doc
+  ret isEmpty(wheres) ? group(signature)
+      : group(cat(signature, nest(4, cat(line(), text("where "), typeDoc(unionOf(wheres))))))
 
-fun _unionOf(ws: List<TypeSpec>): TypeSpec
-  ret match(head(ws))
-    (only: TypeSpec) => isEmpty(dropOne(ws)) ? only : CombinationSpec(syntheticLine("", 0, 0), ws)
-    () => CombinationSpec(syntheticLine("", 0, 0), ws)
+fun unionOf(types: List<TypeSpec>): TypeSpec
+  ret match(head(types))
+    (only: TypeSpec) => isEmpty(dropOne(types)) ? only : CombinationSpec(syntheticLine("", 0, 0), types)
+    () => CombinationSpec(syntheticLine("", 0, 0), types)
 
 # Leading lets and the value after them, `let a = …; let b = …; value`: on
 # one line when it fits, else broken after each `;`, the rest four in.
 fun letsThenDoc(lets: List<Statement>, value: Expression): Doc
   ret isEmpty(lets) ? expressionDoc(value)
       : group(nest(4,
-          cat(cat(flatMap(lets, (statement) => listOf(_printStmt(statement), text(";"), line()))),
-              expressionDoc(value))))
+          cat(cat(flatMap(lets, (statement) => listOf(statement.layout(), text(";"), line()))), expressionDoc(value))))
 
-
-# The block's statements and, unless it ends in nothing, its value as `ret`.
-fun _withRet(bk: BlockExpression): List<Statement>
-  ret bk.value is NothingExpression ? bk.statements : append(bk.statements, ReturnStatement(bk.value.start(), bk.value))
-
-fun _printLet(l: LetStatement): Doc
-  ret _whereDoc(cat(text("let "), _targetDoc(with l(defaultValue = None, traitParameters = List())),
-      _defaultDoc(l.defaultValue)), l.traitParameters)
-
-fun _printDestructureLet(d: DestructureStatement): Doc
-  ret group(cat(text("let "), _targetDoc(with d(defaultValue = None)), _defaultDoc(d.defaultValue)))
-
-fun _defaultDoc(x: Expression|None): Doc
-  ret match(x)
-    (v: Expression) => cat(text(" = "), expressionDoc(v))
+# The value after a name: ` = 5`, or nothing when there is none.
+fun initialiserDoc(value: Expression|None): Doc
+  ret match(value)
+    (present: Expression) => cat(text(" = "), expressionDoc(present))
     () => nothing()
-
-# `class [attrs] Name<gens>(params): Parents where W` and its members;
-# `interface` has no params.
-fun _printClass(c: ClassStatement): Doc
-  let kw = c.isInterface ? "interface " : "class "
-  let parameters = c.isInterface || isEmpty(_targetsOf(c.parameters)) ? nothing() : _paramsDoc(c.parameters)
-  let parents = isEmpty(c.implements) ? nothing() : cat(text(": "), _specDoc(_unionOf(c.implements)))
-  let sig = cat(text(kw), _attrsDoc(c.attributes), text(bareOf(c.name)), _gensDoc(c.typeParameters), parameters,
-      parents)
-  ret cat(_whereDoc(sig, c.traitParameters), _membersDoc(c.statements))
-
-fun _printEnum(e: EnumStatement, kw: String): Doc
-  let parameters = e.hasParameterList ? _paramsDoc(e.parameters) : nothing()
-  let sig = group(cat(text($"{kw} "), _attrsDoc(e.attributes), text(bareOf(e.name)), _gensDoc(e.typeParameters),
-      parameters))
-  ret cat(sig, _membersDoc(e.variants))
-
-fun _printInstance(ti: TraitInstanceStatement): Doc
-  let sig = cat(text("instance "), _attrsDoc(ti.attributes), _gensDoc(ti.typeParameters),
-      isEmpty(ti.typeParameters) ? nothing() : text(" "), _specDoc(ti.pattern))
-  ret cat(_whereDoc(sig, ti.traitParameters), _membersDoc(ti.statements))
 
 # Members: a run of declarations. Those laid out on one line pack together; a
 # member on more than one line has a blank line on each side.
-fun _membersDoc(ms: List<Statement>): Doc
+fun membersDoc(members: List<Statement>): Doc
   ret nest(2,
-      decls(fold(ms, (ds = List<Decl>(), first = true),
-          (acc, m) => (ds = append(acc.ds, Decl(cat(anchorMember(m.lineRef, !acc.first), hardLine()), _memberDoc(m))),
-              first = false)).ds))
-
-fun _memberDoc(m: Statement): Doc
-  ret match(m)
-    (e: EnumStatement) => _printEnum(e, "enum")
-    (l: LetStatement) => _targetDoc(l)
-    (o: Statement) => _printStmt(o)
-
+      decls(fold(members, List<Decl>(),
+          (written, member) => append(written,
+              Decl(cat(anchorMember(member.position(), !isEmpty(written)), hardLine()), member.layout())))))
 
 # ── targets, parameters, attributes, generics ────────────────────────────────
-
-fun _targetsOf(st: Statement): List<Statement>
-  ret match(st)
-    (d: DestructureStatement) => d.targets
-    () => List()
-
-fun _paramsDoc(st: Statement): Doc
-  ret _paramsThen(st, nothing())
-
-# Parameters and the return type after them.
-fun parametersDoc(st: Statement, r: TypeSpec|None): Doc
-  ret _paramsThen(st, _retDoc(r))
 
 # Parameters flow from the `(`, filled, wrapping four in (USER RULING #91);
 # the `)` and what follows it ride on the last, so it moves down with them
 # when they do not fit beside it.
-fun _paramsThen(st: Statement, after: Doc): Doc
-  ret map(_targetsOf(st), (t) => anchored(t.lineRef, _targetDoc(t)))
+fun parametersDoc(parameters: DestructureStatement, result: TypeSpec|None): Doc
+  let after = resultDoc(result)
+  ret map(parameters.targets, (target) => anchored(target.position(), target.targetLayout()))
       |> (items) => match(head(takeLastOne(items)))
         (last: Doc) => block(0,
             cat(text("("), nest(4, fill(append(dropLastOne(items), cat(last, text(")"), after)), ","))))
         () => cat(text("()"), after)
 
-# One binding: `[attrs] name: Type[len] = default`, or a nested `(a, b): T`.
-fun _targetDoc(st: Statement): Doc
-  ret match(st)
-    (l: LetStatement) => cat(_attrsDoc(l.attributes), text(bareOf(l.name)), _gensDoc(l.typeParameters), _letTypeDoc(l),
-        _defaultDoc(l.defaultValue))
-    (d: DestructureStatement) => cat(_attrsDoc(d.attributes), _paramsDoc(d), _retDoc(d.declaredType),
-        _defaultDoc(d.defaultValue))
-    (o: Statement) => _printStmt(o)
-
-fun _letTypeDoc(l: LetStatement): Doc
-  ret match(l.declaredType)
-    (af: ArrayFieldSpec) => cat(text(": "), _specDoc(af.element), text($"[{af.lengthField}]"))
-    (sp: TypeSpec) => cat(text(": "), _specDoc(sp))
-    () => nothing()
-
-fun _attrsDoc(as2: List<Attribute>): Doc
-  ret isEmpty(as2) ? nothing() : cat(text("["), _joinDocs(map(as2, _attrDoc), ", "), text("] "))
+fun attributesDoc(attributes: List<Attribute>): Doc
+  ret isEmpty(attributes) ? nothing() : cat(text("["), _joinDocs(map(attributes, _attrDoc), ", "), text("] "))
 
 fun _attrDoc(a: Attribute): Doc
   ret match(a.value)
@@ -327,34 +208,36 @@ fun _attrDoc(a: Attribute): Doc
     (value: Expression) => cat(text($"{a.name} = "), expressionDoc(value))
     () => text(a.name)
 
-fun _gensDoc(gs: List<GenericParameter>): Doc
-  ret isEmpty(gs) ? nothing()
-      : cat(text("<"), _joinDocs(map(gs, (g) => cat(_attrsDoc(g.attributes), text(bareOf(g.name)))), ", "), text(">"))
+fun genericsDoc(generics: List<GenericParameter>): Doc
+  ret isEmpty(generics) ? nothing()
+      : cat(text("<"),
+          _joinDocs(map(generics, (generic) => cat(attributesDoc(generic.attributes), text(bareOf(generic.name)))),
+              ", "), text(">"))
 
 
 # ── types ────────────────────────────────────────────────────────────────────
 
-fun _specDoc(sp: TypeSpec): Doc
-  ret match(sp)
+fun typeDoc(spec: TypeSpec): Doc
+  ret match(spec)
     (b: BuiltinSpec) => text($"__builtin_type__<{b.typeName}>")
     (n: NamedSpec) => cat(text(n.name), typeArgumentsDoc(n.typeParameters))
     (c: ClassSpec) => cat(text(bareOf(c.name)), typeArgumentsDoc(c.typeParameters))
     (g: GenericPlaceholderSpec) => text(bareOf(g.name))
     (cm: CombinationSpec) => _unionDoc(cm.types)
     (t2: TupleSpec) => _tupleTypeDoc(t2)
-    (cl: CallableSpec) => cat(_specDoc(cl.parameters), _retDoc(cl.result))
-    (af: ArrayFieldSpec) => _specDoc(af.element)
+    (callable: CallableSpec) => cat(typeDoc(callable.parameters), resultDoc(callable.result))
+    (array: ArrayFieldSpec) => typeDoc(array.element)
     (e: EnumSpec) => text(bareOf(e.rootName))
     (ls: LazyStubSpec) => text("")
 
 fun typeArgumentsDoc(ps: List<TypeSpec>): Doc
-  ret isEmpty(ps) ? nothing() : cat(text("<"), _joinDocs(map(ps, _specDoc), ", "), text(">"))
+  ret isEmpty(ps) ? nothing() : cat(text("<"), _joinDocs(map(ps, typeDoc), ", "), text(">"))
 
 # A callable member before the last would take the rest of the union as its
 # result, so it is grouped.
 fun _unionDoc(ts: List<TypeSpec>): Doc
   ret _joinDocs(zipMap(ts, _indices(ts),
-      (t, i) => i < itemCount(ts) - 1 && _isCallable(t) ? cat(text("("), _specDoc(t), text(")")) : _specDoc(t)), "|")
+      (t, i) => i < itemCount(ts) - 1 && _isCallable(t) ? cat(text("("), typeDoc(t), text(")")) : typeDoc(t)), "|")
 
 fun _isCallable(sp: TypeSpec): Bool
   ret match(sp)
@@ -366,9 +249,9 @@ fun _tupleTypeDoc(t2: TupleSpec): Doc
 
 fun _entryTypeDoc(e: TupleEntrySpec): Doc
   let ty = match(e.type)
-    (sp: TypeSpec) => cat(text(e.name == "" ? ":" : ": "), _specDoc(sp))
+    (sp: TypeSpec) => cat(text(e.name == "" ? ":" : ": "), typeDoc(sp))
     () => nothing()
-  ret cat(text(bareOf(e.name)), ty, _defaultDoc(e.default))
+  ret cat(text(bareOf(e.name)), ty, initialiserDoc(e.default))
 
 
 # ── expressions ──────────────────────────────────────────────────────────────
@@ -486,7 +369,7 @@ fun shapeDoc(s: Shape): Doc
     (i: ShIndex) => cat(operandDoc(i.iBase, precedencePostfix, true), text("["), expressionDoc(i.iIndex), text("]"))
     (t: ShTernary) => _ternaryDoc(t, true)
     (i2: ShIs) => cat(operandDoc(i2.isSubject, precedenceCompare, true), text(i2.isNeg ? " !is " : " is "),
-        _specDoc(i2.isType))
+        typeDoc(i2.isType))
     (c: ShChain) => _chainDoc(c.chHead, c.chStages)
     (o: ShOther) => o.oExpr.layout()
 
@@ -561,7 +444,7 @@ fun _ternaryLineDoc(l: _TernaryLine): Doc
 fun builtinTypeText(sp: TypeSpec): String
   ret match(sp)
     (b: BuiltinSpec) => b.typeName
-    () => render(_specDoc(sp), _lineWidth())
+    () => render(typeDoc(sp), _lineWidth())
 
 # `=> body`. A ternary or an operator run moves to a line of its own, four
 # in, unless keeping it on the arrow's line and wrapping it from there takes
@@ -631,7 +514,7 @@ fun _fieldDoc(f: MatchField): Doc
 # A binding and its type: `x: T`, or `:T` when it binds nothing.
 fun _binderDoc(name: String, ty: TypeSpec|None): Doc
   ret match(ty)
-    (sp: TypeSpec) => name == "" ? cat(text(":"), _specDoc(sp)) : cat(text(name), text(": "), _specDoc(sp))
+    (sp: TypeSpec) => name == "" ? cat(text(":"), typeDoc(sp)) : cat(text(name), text(": "), typeDoc(sp))
     () => text(name == "" ? "_" : name)
 
 fun _valueDoc(l: MatchValue): Doc

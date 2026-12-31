@@ -16,8 +16,10 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
+import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
@@ -102,14 +104,14 @@ fun _withoutTail(attributes: List<Attribute>): List<Attribute>
 # The body of the [tail] function `name` as a loop, or None with an error
 # added when it is not tail-recursive. Shared by a function and by a let-bound
 # lambda, the form the hoist gives a capturing nested function.
-fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Expression,
+fun _lowerBody(name: String, line: LineRef, parameters: DestructureStatement, body: Expression,
     errors: Set<Diagnostic>): (body: Expression|None, errors: Set<Diagnostic>)
   # A self-call captured in a surviving closure is a normal recursive call,
   # not a tail call: lambdas are blanked to a leaf before counting.
   fun counted(count: Int, _resolver: Resolver, expression: Expression): (state: Int, replacement: Expression|None)
     ret (state = isSelfCall(expression, name) ? count + 1 : count, replacement = None)
 
-  let ownBody = rewriteExpression(body, onExpressions((expression) => expression.withoutParts(false)))
+  let ownBody = rewriteExpression(body, withoutFunctions)
   let total = walkExpression(ownBody, emptyResolver, 0,
       Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
   let rewritten = body.withTailJumps(name, 0)
@@ -124,10 +126,8 @@ fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Express
             Diagnostic(line,
                 "[tail] function has a call to itself in a non-tail position; [tail] requires every self-call to be in tail position")))
   # The loop-carried parameters: references at the FUNCTION's line.
-  let carried = match(parameters)
-    (destructure: DestructureStatement) => map<Statement, Expression>(destructure.targets,
-        (target) => NamedExpression(line, stmtName(target), List(), None))
-    () => List<Expression>()
+  let carried = map<BindingStatement, Expression>(parameters.targets,
+      (target) => NamedExpression(line, target.declaredName(), List(), None))
   let at = body.position()
   # Wrapped in a block: the later passes gate on the body being a block.
   ret (body = BlockExpression(at, List(), LoopExpression(at, rewritten.expression, carried), ""), errors = errors)

@@ -1,8 +1,8 @@
 # bootstrap/ast/rewrite.yafl — THE tree traversal, written once: pyast's
-# search_and_replace. An expression says what its children are and rebuilds
-# itself with others (Expression.children, withChildren); a statement's and a
-# type's are stated in ONE place — the `walk` below. Every pass supplies only its
-# callbacks: no other walker restates what a node's children are.
+# search_and_replace. An expression or a statement says what its children are and
+# rebuilds itself with others (Node.children, withChildren); a type's are stated
+# in ONE place — the `walk` below. Every pass supplies only its callbacks: no
+# other walker restates what a node's children are.
 #
 # The walk mirrors search_and_replace node for node:
 #   * the SAME visit set, in the SAME order (the kwargs order of each node's
@@ -12,8 +12,8 @@
 #     node; a replacement is not re-visited;
 #   * the scope each node hands its children — block lets, lambda params, arm
 #     bindings, if-branch lets, a function's body scope, a class body, generic
-#     params — and the scope each callback receives (a function's and a
-#     class's own callback see their NESTED scope, as rw.rewrite is handed it);
+#     params — and the scope each callback receives (a statement's sees its
+#     NESTED scope, as rw.rewrite is handed a function's and a class's);
 #   * the change signal of pyast/rewrite.py's UNCHANGED: a subtree nothing
 #     changed is returned as it was, so a walk that only collects rebuilds
 #     nothing;
@@ -135,56 +135,26 @@ fun rewriteStatementScopes(statements: List<Statement>,
 # first: a pass over every scope that also collects something, its errors say.
 fun walkStatementScopes<S>(statements: List<Statement>, state: S,
     rewrite: (:S, :List<Statement>): (state: S, statements: List<Statement>|None)): (state: S, result: List<Statement>)
-  fun arm(sofar: (state: S, arms: List<MatchArm>, changed: Bool),
-      one: MatchArm): (state: S, arms: List<MatchArm>, changed: Bool)
-    let lets = rewrite(sofar.state, one.lets)
-    ret match(lets.statements)
-      (rewritten: List<Statement>) => (state = lets.state, arms = append(sofar.arms, with one(lets = rewritten)),
-          changed = true)
-      () => (state = lets.state, arms = append(sofar.arms, one), changed = sofar.changed)
+  # Rewrites a child that is a scope, or the leading lets of an arm.
+  fun child(current: S, one: Child): (state: S, result: Child, changed: Bool)
+    ret match(one)
+      (scope: ScopeChild) => rewrite(current, scope.statements)
+          |> (rewritten) => (state = rewritten.state,
+              result = with scope(statements = rewritten.statements ?? scope.statements),
+              changed = rewritten.statements is List<Statement>)
+      (:ArmChild(arm = arm: MatchArm)) => rewrite(current, arm.lets)
+          |> (rewritten) => (state = rewritten.state,
+              result = ArmChild(one.isInner, with arm(lets = rewritten.statements ?? arm.lets)),
+              changed = rewritten.statements is List<Statement>)
+      () => (state = current, result = one, changed = false)
 
-  # Rewrites a match's arms, or a block's statements.
   fun expression(current: S, _resolver: Resolver, node: Expression): (state: S, replacement: Expression|None)
-    ret match(node)
-      (matched: MatchExpression) => fold(matched.arms, (state = current, arms = List<MatchArm>(), changed = false), arm)
-          |> (rewritten) => (state = rewritten.state,
-              replacement = rewritten.changed ? with matched(arms = rewritten.arms) : None)
-      (scope: BlockExpression) => rewrite(current, scope.statements)
-          |> (rewritten) => (state = rewritten.state,
-              replacement = rewritten.statements
-                  ?> (statements: List<Statement>) => with scope(statements = statements))
-      () => (state = current, replacement = None)
-
-  fun conditional(current: S, node: IfStatement): (state: S, replacement: Statement|None)
-    let lets = rewrite(current, node.lets)
-    let whenTrue = rewrite(lets.state, node.trueBlock)
-    let whenFalse = rewrite(whenTrue.state, node.falseBlock)
-    ret match(lets.statements, whenTrue.statements, whenFalse.statements)
-      (:None, :None, :None) => (state = whenFalse.state, replacement = None)
-      (rewrittenLets, rewrittenTrue, rewrittenFalse) => (state = whenFalse.state,
-          replacement = with node(lets = rewrittenLets ?? node.lets, trueBlock = rewrittenTrue ?? node.trueBlock,
-              falseBlock = rewrittenFalse ?? node.falseBlock))
-
-  fun elseIf(current: S, node: ElseIfStatement): (state: S, replacement: Statement|None)
-    let lets = rewrite(current, node.lets)
-    let body = rewrite(lets.state, node.body)
-    ret match(lets.statements, body.statements)
-      (:None, :None) => (state = body.state, replacement = None)
-      (rewrittenLets, rewrittenBody) => (state = body.state,
-          replacement = with node(lets = rewrittenLets ?? node.lets, body = rewrittenBody ?? node.body))
-
-  fun orElse(current: S, node: ElseStatement): (state: S, replacement: Statement|None)
-    let body = rewrite(current, node.body)
-    ret match(body.statements)
-      (rewritten: List<Statement>) => (state = body.state, replacement = with node(body = rewritten))
-      () => (state = body.state, replacement = None)
+    ret _walkList(node.children(), current, child)
+        |> (walked) => (state = walked.state, replacement = walked.changed ? node.withChildren(walked.result) : None)
 
   fun statement(current: S, _resolver: Resolver, node: Statement): (state: S, replacement: Statement|None)
-    ret match(node)
-      (branching: IfStatement) => conditional(current, branching)
-      (branching: ElseIfStatement) => elseIf(current, branching)
-      (branching: ElseStatement) => orElse(current, branching)
-      () => (state = current, replacement = None)
+    ret _walkList(node.children(), current, child)
+        |> (walked) => (state = walked.state, replacement = walked.changed ? node.withChildren(walked.result) : None)
 
   ret walkStatements(statements, emptyResolver, state, Walk<S>(expression, statement, unchangedSpec<S>))
 
@@ -240,20 +210,29 @@ fun foldExpressionsInScope<T>(statements: List<Statement>, resolver: Resolver,
 
 fun _walkStatement<S>(statement: Statement, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: Statement, changed: Bool)
-  let own = _ownScope(statement, resolver)
-  let children = _walkStatementChildren(statement, resolver, own, state, walk)
-  let visited = walk.onStatement(children.state, own, children.result)
+  let children = _walkChildren(statement, resolver, state, walk)
+  let rebuilt = children.changed ? statement.withChildren(children.result) : statement
+  let visited = walk.onStatement(children.state, children.inner, rebuilt)
   ret match(visited.replacement)
     (replaced: Statement) => (state = visited.state, result = replaced, changed = true)
-    () => (state = visited.state, result = children.result, changed = children.changed)
+    () => (state = visited.state, result = rebuilt, changed = children.changed)
 
 fun _walkExpression<S>(expression: Expression, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: Expression, changed: Bool)
-  let children = _walkExpressionChildren(expression, resolver, state, walk)
-  let visited = walk.onExpression(children.state, resolver, children.result)
+  let children = _walkChildren(expression, resolver, state, walk)
+  let rebuilt = children.changed ? expression.withChildren(children.result) : expression
+  let visited = walk.onExpression(children.state, resolver, rebuilt)
   ret match(visited.replacement)
     (replaced: Expression) => (state = visited.state, result = replaced, changed = true)
-    () => (state = visited.state, result = children.result, changed = children.changed)
+    () => (state = visited.state, result = rebuilt, changed = children.changed)
+
+# The children of a node, each walked in the scope it is in; and `inner`, the scope that the node makes.
+fun _walkChildren<S>(node: Node, resolver: Resolver, state: S,
+    walk: Walk<S>): (state: S, result: List<Child>, changed: Bool, inner: Resolver)
+  let inner = node.innerScope(resolver)
+  let walked = _walkList(node.children(), state,
+      (childState, child) => _walkChild(childState, child, child.isInner ? inner : resolver, walk))
+  ret (state = walked.state, result = walked.result, changed = walked.changed, inner = inner)
 
 fun _walkSpec<S>(spec: TypeSpec, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: TypeSpec, changed: Bool)
@@ -281,147 +260,14 @@ fun _walkUnion<S>(combination: CombinationSpec, resolver: Resolver, state: S,
           changed = false), resolver, walk)
       : _visitSpec((state = members.state, result = with combination(types = flat), changed = true), resolver, walk)
 
-# The scope a statement's OWN callback receives, and its nested children see.
-fun _ownScope(statement: Statement, resolver: Resolver): Resolver
-  ret match(statement)
-    (function: FunctionStatement) => funBodyScope(function, resolver)
-    (classStatement: ClassStatement) => genScope(classStatement.typeParameters, classStatement.traitParameters,
-        RClassBody(resolver, classStatement))
-    (:Statement) => resolver
-
-
-# ── statements ───────────────────────────────────────────────────────────────
-
-fun _walkStatementChildren<S>(statement: Statement, resolver: Resolver, own: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: Statement, changed: Bool)
-  ret match(statement)
-    (function: FunctionStatement) => _walkStatement(function.parameters, resolver, state, walk)
-        |> (parameters) => (parameters, _walkExpressionOptional(function.body, own, parameters.state, walk))
-        |> (parameters, body) => (parameters, body, _walkSpecOptional(function.returnType, resolver, body.state, walk))
-        |> (parameters, body, returned) => (parameters, body, returned,
-            _walkSpecs(function.traitParameters, resolver, returned.state, walk))
-        |> (parameters, body, returned, wheres) => (state = wheres.state,
-            result = with function(parameters = parameters.result, body = body.result, returnType = returned.result,
-                traitParameters = wheres.result),
-            changed = parameters.changed || body.changed || returned.changed || wheres.changed)
-    (binding: LetStatement) => _walkExpressionOptional(binding.defaultValue, resolver, state, walk)
-        |> (initialiser) => (initialiser, _walkSpecOptional(binding.declaredType, resolver, initialiser.state, walk))
-        |> (initialiser, declared) => (initialiser, declared,
-            _walkSpecs(binding.traitParameters, resolver, declared.state, walk))
-        |> (initialiser, declared, wheres) => (state = wheres.state,
-            result = with binding(defaultValue = initialiser.result, declaredType = declared.result,
-                traitParameters = wheres.result), changed = initialiser.changed || declared.changed || wheres.changed)
-    (destructure: DestructureStatement) => _walkExpressionOptional(destructure.defaultValue, resolver, state, walk)
-        |> (initialiser) => (initialiser,
-            _walkSpecOptional(destructure.declaredType, resolver, initialiser.state, walk))
-        |> (initialiser, declared) => (initialiser, declared,
-            _walkStatements(destructure.targets, resolver, declared.state, walk))
-        |> (initialiser, declared, targets) => (state = targets.state,
-            result = with destructure(defaultValue = initialiser.result, declaredType = declared.result,
-                targets = targets.result), changed = initialiser.changed || declared.changed || targets.changed)
-    (alias: TypeAliasStatement) => _walkSpec(alias.type, resolver, state, walk)
-        |> (aliased) => (state = aliased.state, result = with alias(type = aliased.result), changed = aliased.changed)
-    (classStatement: ClassStatement) => _walkSpecsOptional(classStatement.allParents, resolver, state, walk)
-        |> (parents) => (parents, _walkStatement(classStatement.parameters, resolver, parents.state, walk))
-        |> (parents, parameters) => (parents, parameters,
-            _walkStatements(classStatement.statements, own, parameters.state, walk))
-        |> (parents, parameters, members) => (parents, parameters, members,
-            _walkSpecs(classStatement.implements, resolver, members.state, walk))
-        |> (parents, parameters, members, implemented) => (parents, parameters, members, implemented,
-            _walkSpecs(classStatement.traitParameters, resolver, implemented.state, walk))
-        |> (parents, parameters, members, implemented, wheres) => (state = wheres.state,
-            result = with classStatement(allParents = parents.result, parameters = parameters.result,
-                statements = members.result, implements = implemented.result, traitParameters = wheres.result),
-            changed = parents.changed || parameters.changed || members.changed || implemented.changed || wheres.changed)
-    (enumStatement: EnumStatement) => _walkEnum(enumStatement, resolver, state, walk)
-    (traitInstance: TraitInstanceStatement) => _walkInstance(traitInstance,
-        genScope(traitInstance.typeParameters, traitInstance.traitParameters, resolver), state, walk)
-    (returning: ReturnStatement) => _walkExpression(returning.value, resolver, state, walk)
-        |> (value) => (state = value.state, result = with returning(value = value.result), changed = value.changed)
-    (performing: ActionStatement) => _walkExpression(performing.action, resolver, state, walk)
-        |> (action) => (state = action.state, result = with performing(action = action.result),
-            changed = action.changed)
-    (assignment: FieldAssignStatement) => _walkExpression(assignment.target, resolver, state, walk)
-        |> (target) => (target, _walkExpression(assignment.value, resolver, target.state, walk))
-        |> (target, value) => (state = value.state,
-            result = with assignment(target = target.result, value = value.result),
-            changed = target.changed || value.changed)
-    (conditional: IfStatement) => _walkIf(conditional, ifScope(conditional, resolver), state, walk)
-    (elseIf: ElseIfStatement) => _walkStatements(elseIf.lets, resolver, state, walk)
-        |> (lets) => (lets, _walkExpression(elseIf.condition, resolver, lets.state, walk))
-        |> (lets, condition) => (lets, condition, _walkStatements(elseIf.body, resolver, condition.state, walk))
-        |> (lets, condition, body) => (state = body.state,
-            result = with elseIf(lets = lets.result, condition = condition.result, body = body.result),
-            changed = lets.changed || condition.changed || body.changed)
-    (otherwise: ElseStatement) => _walkStatements(otherwise.body, resolver, state, walk)
-        |> (body) => (state = body.state, result = with otherwise(body = body.result), changed = body.changed)
-    (:ImportStatement) => (state = state, result = statement, changed = false)
-    (:NamespaceStatement) => (state = state, result = statement, changed = false)
-
-# IfStatement.search_and_replace: its leading lets, its condition and its
-# branches, all in `scope`, which holds the leading lets (control.yafl ifScope).
-fun _walkIf<S>(conditional: IfStatement, scope: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: Statement, changed: Bool)
-  ret _walkStatements(conditional.lets, scope, state, walk)
-      |> (lets) => (lets, _walkExpression(conditional.condition, scope, lets.state, walk))
-      |> (lets, condition) => (lets, condition,
-          _walkStatements(conditional.trueBlock, localScope(conditional.trueBlock, scope), condition.state, walk))
-      |> (lets, condition, whenTrue) => (lets, condition, whenTrue,
-          _walkStatements(conditional.falseBlock, localScope(conditional.falseBlock, scope), whenTrue.state, walk))
-      |> (lets, condition, whenTrue, whenFalse) => (state = whenFalse.state,
-          result = with conditional(lets = lets.result, condition = condition.result, trueBlock = whenTrue.result,
-              falseBlock = whenFalse.result),
-          changed = lets.changed || condition.changed || whenTrue.changed || whenFalse.changed)
-
-# EnumStatement.search_and_replace: its spec first (a replacement that is not
-# an enum spec becomes None), then params and variants in the generic scope.
-fun _walkEnum<S>(enumStatement: EnumStatement, resolver: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: Statement, changed: Bool)
-  let variantScope = enumScope(enumStatement, resolver)
-  ret _walkSpecOptional(enumStatement.enumSpec, resolver, state, walk)
-      |> (enumSpec) => (enumSpec, _walkStatement(enumStatement.parameters, variantScope, enumSpec.state, walk))
-      |> (enumSpec, parameters) => (enumSpec, parameters,
-          _walkStatements(enumStatement.variants, variantScope, parameters.state, walk))
-      |> (enumSpec, parameters, variants) => (state = variants.state,
-          result = with enumStatement(enumSpec = enumSpec.changed ? _enumSpecOnly(enumSpec.result)
-              : enumStatement.enumSpec, parameters = parameters.result, variants = variants.result),
-          changed = enumSpec.changed || parameters.changed || variants.changed)
-
-fun _enumSpecOnly(spec: TypeSpec|None): TypeSpec|None
-  ret match(spec)
-    (enumSpec: EnumSpec) => enumSpec
-    () => None
-
-fun _walkInstance<S>(traitInstance: TraitInstanceStatement, scoped: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: Statement, changed: Bool)
-  ret _walkSpec(traitInstance.pattern, scoped, state, walk)
-      |> (pattern) => (pattern, _walkSpecs(traitInstance.traitParameters, scoped, pattern.state, walk))
-      |> (pattern, wheres) => (pattern, wheres, _walkStatements(traitInstance.statements, scoped, wheres.state, walk))
-      |> (pattern, wheres, members) => (state = members.state,
-          result = with traitInstance(pattern = pattern.result, traitParameters = wheres.result,
-              statements = members.result), changed = pattern.changed || wheres.changed || members.changed)
-
-
-# ── expressions ──────────────────────────────────────────────────────────────
-
-fun _walkExpressionChildren<S>(expression: Expression, resolver: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: Expression, changed: Bool)
-  let children = expression.children()
-  if isEmpty(children)
-    ret (state = state, result = expression, changed = false)
-
-  let inner = expression.innerScope(resolver)
-  let walked = _walkList(children, state,
-      (childState, child) => _walkChild(childState, child, child.isInner ? inner : resolver, walk))
-  ret (state = walked.state, result = walked.changed ? expression.withChildren(walked.result) : expression,
-      changed = walked.changed)
-
 fun _walkChild<S>(state: S, child: Child, resolver: Resolver, walk: Walk<S>): (state: S, result: Child, changed: Bool)
   ret match(child)
     (one: ExpressionChild) => _walkExpression(one.expression, resolver, state, walk)
         |> (walked) => (state = walked.state, result = with one(expression = walked.result), changed = walked.changed)
     (one: StatementChild) => _walkStatement(one.statement, resolver, state, walk)
         |> (walked) => (state = walked.state, result = with one(statement = walked.result), changed = walked.changed)
+    (one: ScopeChild) => _walkStatements(one.statements, localScope(one.statements, resolver), state, walk)
+        |> (walked) => (state = walked.state, result = with one(statements = walked.result), changed = walked.changed)
     (one: TypeChild) => _walkSpec(one.spec, resolver, state, walk)
         |> (walked) => (state = walked.state, result = with one(spec = walked.result), changed = walked.changed)
     (one: EntryChild) => _walkExpression(one.entry.value, resolver, state, walk)
@@ -521,13 +367,6 @@ fun _walkSpecOptional<S>(spec: TypeSpec|None, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: TypeSpec|None, changed: Bool)
   ret match(spec)
     (present: TypeSpec) => _walkSpec(present, resolver, state, walk)
-        |> (walked) => (state = walked.state, result = walked.result, changed = walked.changed)
-    () => (state = state, result = None, changed = false)
-
-fun _walkSpecsOptional<S>(specs: List<TypeSpec>|None, resolver: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: List<TypeSpec>|None, changed: Bool)
-  ret match(specs)
-    (present: List<TypeSpec>) => _walkSpecs(present, resolver, state, walk)
         |> (walked) => (state = walked.state, result = walked.result, changed = walked.changed)
     () => (state = state, result = None, changed = false)
 

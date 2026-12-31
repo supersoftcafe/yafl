@@ -1,0 +1,50 @@
+# bootstrap/generate_stmt.yafl — Statement.generate: each kind of statement
+# generates itself, in bootstrap/nodes/statement/ (one file per kind, as pyast/);
+# this file keeps what several of them share.
+namespace Bootstrap::Frontend::GenerateStmt
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+
+# Generates a scope's statements, in order (generate_statements). A deferred-init
+# ([lazy]/[future]) let's stub is allocated at the scope's entry, so a
+# reference to it from a statement before it — a capture in another deferred
+# let, say — finds the slot already holding a real heap object; at its own
+# place the let only fills the stub. Block-local: a deferred-init let inside
+# an `if` branch is allocated only when that branch runs.
+fun generateStatements(statements: List<Statement>, resolver: Resolver, expected: TypeSpec|None,
+    prefix: String): OperationBundle
+  # Returns `statement` as the let it is, if its value is worked out later.
+  fun deferred(statement: Statement): LetStatement|None
+    ret match(statement)
+      (binding: LetStatement) if binding.isDeferred() && binding.declaredType is TypeSpec => binding
+      () => None
+
+  fun each(generated: (:Statement, :Int): OperationBundle): OperationBundle
+    ret fold(statements, (index = 0, bundle = emptyBundle()),
+        (sofar, statement) => (index = sofar.index + 1,
+            bundle = bundleJoin(sofar.bundle, generated(statement, sofar.index)))).bundle
+
+  fun stub(statement: Statement, index: Int): OperationBundle
+    ret match(deferred(statement))
+      (binding: LetStatement) => withPrefix(binding.generateStub(resolver), $"alloc_{prefix}s{index}")
+      () => emptyBundle()
+
+  fun inPlace(statement: Statement, index: Int): OperationBundle
+    let generated = match(deferred(statement))
+      (binding: LetStatement) => binding.generateFill(resolver)
+      () => statement.generate(resolver, expected)
+    ret withPrefix(generated, $"{prefix}s{index}")
+
+  ret bundleJoin(each(stub), each(inPlace))
+
+fun generateOptional(value: Expression|None, resolver: Resolver, expected: TypeSpec|None): OperationBundle
+  ret match(value)
+    (present: Expression) => present.generateTo(resolver, expected)
+    () => emptyBundle()

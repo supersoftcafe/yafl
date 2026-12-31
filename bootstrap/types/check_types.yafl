@@ -13,8 +13,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::Checks
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
-import Bootstrap::Resolve::Access
-import Bootstrap::Resolve::Inference
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
@@ -106,14 +105,9 @@ fun checkSpecs(specs: List<TypeSpec>, resolver: Resolver, acc: Set<Diagnostic>):
 # literal or a [const] value: no captures, no effects, no evaluation order.
 
 fun defaultValueErrors(default: Expression|None, resolver: Resolver, lineRef: LineRef, what: String): Set<Diagnostic>
-  fun attributes(statement: Statement): List<Attribute>
-    ret match(statement)
-      (named: NamedStatement) => named.attributes
-      () => List()
-
   fun constReference(expression: Expression): Bool
     ret match(declarationNamed(expression, resolver))
-      (found: Found) => hasAttr(attributes(found.statement), "const")
+      (found: Found) => found.statement.hasAttribute("const")
       () => false
 
   ret match(default)
@@ -139,7 +133,7 @@ fun [tail] _stripConversions(x: Expression): Expression
 # same way (a function reference with explicit type args does).
 fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, lineRef: LineRef,
     resolver: Resolver): Set<Diagnostic>
-  let typeParameters = stmtGens(statement)
+  let typeParameters = statement.generics()
   if shorterThan(typeParameters, callerParams)
     ret oneErr(lineRef, "Excess type parameters")
   if shorterThan(callerParams, typeParameters)
@@ -191,4 +185,4 @@ fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, line
         || any(traitInstanceStmts(scope), instanceSatisfies) ? noErrs()
             : oneErr(lineRef, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
 
-  ret foldWhile(stmtWheres(statement), noErrs(), (errors, constraint) => check(constraint), isEmpty)
+  ret foldWhile(statement.wheres(), noErrs(), (errors, constraint) => check(constraint), isEmpty)

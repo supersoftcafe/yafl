@@ -1,8 +1,9 @@
-# bootstrap/nodes.yafl — the statements, and a match's arms and patterns, field
-# for field as in compiler/pyast/statement/ and match.py. An expression is an
-# interface, in bootstrap/interfaces/expression.yafl. Optional strings use "" as
-# the absent marker (Python uses None; the dump prints them identically). The
-# tree must reproduce tests/astdump.py byte for byte (PORT 2 contract).
+# bootstrap/nodes.yafl — a match's arms and patterns, and what a declaration has
+# beside its name, field for field as in compiler/pyast/match.py and statement/.
+# Expressions and statements are interfaces, in bootstrap/interfaces/. Optional
+# strings use "" as the absent marker (Python uses None; the dump prints them
+# identically). The tree must reproduce tests/astdump.py byte for byte (PORT 2
+# contract).
 namespace Bootstrap::Ast::Nodes
 
 import System
@@ -110,7 +111,7 @@ fun isWildcard(p: MatchPattern): Bool
   ret p.typeSpec is None && isEmpty(p.values) && isEmpty(p.fields)
 
 
-# ── statements ───────────────────────────────────────────────────────────────
+# ── what a declaration has ───────────────────────────────────────────────────
 
 class Attribute(name: String, value: Expression|None)
 # A declaration's own position (`fun`'s, `let`'s) is what its unique `name@hash`
@@ -126,112 +127,3 @@ class GenericParameter(name: String, attributes: List<Attribute>, lineRef: LineR
 # (a fun with a body, a fun-typed field), plus every inherited slot it
 # overrides. provides has SET semantics: deduplicated, compared order-free.
 class Slot(name: String, type: TypeSpec|None, provides: List<String>)
-
-enum Statement(lineRef: LineRef)
-  # A statement that declares a name (Python's NamedStatement), with what every
-  # one carries, in Python's order.
-  # imports: the file's ImportGroup — every import AND namespace declaration, as
-  # ImportStatement nodes — attached by parse()'s fixup to each TOP-LEVEL named
-  # statement (synthesised constructors copy their class's / enum's). Program
-  # identity in Python (no compare=False), so equality sees it; None on nested
-  # statements.
-  # typeParameters, traitParameters: the declaration's own `<T>` and `where`
-  # clause, empty where it has none.
-  enum NamedStatement(name: String, imports: List<Statement>|None, attributes: List<Attribute>,
-      typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>)
-    # A statement that declares a type (Python's TypeStatement).
-    enum TypeStatement()
-      # allParents: the transitive interface closure, computed by the class's own
-      # compile. ABSENT (None) means "not worked out yet" — assignability must
-      # answer "undecided", never "no".
-      # allSlots: the vtable slot table (own callable members overriding matching
-      # parent slots), also computed by compile — one inheritance level per PASS,
-      # since a parent's own table grounded on an earlier pass. Both are program
-      # identity in Python (no compare=False), so equality sees them and the
-      # fixpoint is not settled until they are.
-      enum ClassStatement(parameters: Statement, implements: List<TypeSpec>, statements: List<Statement>,
-          isInterface: Bool, nameAt: LineRef, allParents: List<TypeSpec>|None = None, allSlots: List<Slot>|None = None)
-
-      enum EnumStatement(parameters: Statement, variants: List<Statement>, hasParameterList: Bool, nameAt: LineRef,
-          rootName: String|None = None, enumSpec: TypeSpec|None = None)
-
-      enum TypeAliasStatement(type: TypeSpec, nameAt: LineRef)
-
-    # A statement that declares a value (Python's DataStatement).
-    enum DataStatement()
-      # isNested: a function declared inside a block is an INNER function — marked by
-      # the block's own compile (never by the parser), it establishes no trait
-      # scope of its own and inherits its owner's lexically. Part of program
-      # identity (Python's is_nested has no compare=False), so equality sees it.
-      enum FunctionStatement(parameters: Statement, body: Expression|None, returnType: TypeSpec|None, nameAt: LineRef,
-          returnInferred: Bool = false, isNested: Bool = false,
-          # isGlobal: false when declared anywhere other than top level — in
-          # a block, or as a class / instance member. Set by whoever
-          # declares it; only a global function may carry type parameters,
-          # and that is what checkStmt asks. NOT program identity (Python's
-          # is_global is compare=False), so equality does not see it.
-          isGlobal: Bool = true,
-          # inlineSuffixes: how many `$inl` suffixes AST inlining has made in the
-          # body, so the next continues from there. The suffixes are unique
-          # within the function, which is all they need be (every name built
-          # from an inlined local carries the function's name), and no
-          # function waits on another for its next one. Bookkeeping, not
-          # identity: equality does not see it.
-          inlineSuffixes: Int = 0)
-
-      # A `let`, of one name or destructuring a tuple into several (Python's
-      # BindingStatement): the value and the type of the slot it fills.
-      # typeInferred: true once inference has FILLED an untyped binding's type.
-      enum BindingStatement(defaultValue: Expression|None, declaredType: TypeSpec|None, typeInferred: Bool)
-        enum LetStatement(arrayLength: String, nameAt: LineRef)
-        enum DestructureStatement(targets: List<Statement>)
-
-    # The `instance` statement as a FIRST-CLASS node (TraitInstanceStatement):
-    # survives convergence, checking, drops and linearity carrying its
-    # identity — the interface PATTERN, own type params, wheres, ambient flag
-    # and members. lower_instances.yafl lowers it to witness class + [trait]
-    # record only after checking. name is synthesized (`instance$tag`) for
-    # statement indexing only — diagnostics speak of the pattern.
-    # attributes (NamedStatement's, as on every named statement) carries NO default:
-    # the four sites that REBUILD an instance must each pass it through, and a
-    # default would let one silently swallow the attributes instead of failing to
-    # compile. ambient stays — it is the decoded `[ambient]`, not a substitute
-    # for the list (keeping only the Bool is what left the port unable to see an
-    # unknown attribute on an instance at all).
-    enum TraitInstanceStatement(ambient: Bool, pattern: TypeSpec, statements: List<Statement>)
-
-  enum ImportStatement(path: String)
-  enum NamespaceStatement(path: String)
-  # index = block_exits' per-return ordinal (0 until that stage runs).
-  enum ReturnStatement(value: Expression, index: Int = 0)
-  # lets are the lets written before the condition, `if let x = f(y); x > 0`:
-  # evaluated when the `if` is reached, before its condition, and seen by the
-  # condition and both branches — so by every `else if` and `else` after it,
-  # which folding nests in its false branch (control.py IfStatement).
-  enum IfStatement(condition: Expression, trueBlock: List<Statement>, falseBlock: List<Statement>,
-      lets: List<Statement>)
-  # lineRef is where an `if` would sit, as IfStatement's is (folding makes it
-  # one); keyword is the `else`, where an orphan is reported (as ElseStatement
-  # is); lets are as IfStatement's.
-  enum ElseIfStatement(condition: Expression, body: List<Statement>, keyword: LineRef, lets: List<Statement>)
-  enum ElseStatement(body: List<Statement>)
-  enum ActionStatement(action: Expression)
-  # `subject.field := value`: a store into a field of a [pinnable] or [mutable]
-  # class. The target is a DotExpression (checked); a statement, never an expression.
-  enum FieldAssignStatement(target: Expression, value: Expression)
-
-# A [lazy] or [future] binding: its initialiser runs on first use (a [future]'s
-# is also posted to the worker pool at bind time). Python's
-# BindingStatement.is_deferred_init.
-fun isDeferredInit(binding: BindingStatement): Bool
-  ret any(binding.attributes, (attribute) => attribute.name == "lazy" || attribute.name == "future")
-
-fun asPsLetVariant(st: Statement|None): None|LetStatement
-  ret match(st)
-    (s2: Statement) => _asPsLetVariantOf(s2)
-    () => None
-
-fun _asPsLetVariantOf(s2: Statement): None|LetStatement
-  ret match(s2)
-    (l: LetStatement) => l
-    (o: Statement) => None

@@ -8,11 +8,11 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 
@@ -91,11 +91,10 @@ fun _builtinStr(name: String): String
 # ── names referenced and bound ──────────────────────────────────────────────
 
 # Declaration order, which is the order the shadowing check reports in.
-fun bindingLets(statements: List<Statement>, lets: List<Statement>): List<Statement>
-  ret fold(statements, lets, (acc, statement) => match(statement)
-    (:DestructureStatement) => concat(acc, flattenParams(statement))
-    (:LetStatement) => append(acc, statement)
-    () => acc)
+fun bindingLets(statements: List<Statement>): List<LetStatement>
+  ret flatMap(statements, (statement) => match(statement)
+    (binding: BindingStatement) => binding.flattened()
+    () => List())
 
 # Every name a NamedExpression references anywhere inside (referenced_names): a
 # structural scan, one callback. A name set, membership-tested by its reader.
@@ -136,7 +135,12 @@ fun _referencesWalk(names: Set<String>): Walk<List<NamedExpression>>
 # function, whose body runs only when it is called — a reference there needs
 # the name's slot at the closure's construction (a capture), not its value.
 fun namesReadNow(statement: Statement): Set<String>
-  ret _withoutParts(statement, false) |> (cut) => Set(referencedInStmt(cut, List()))
+  ret rewriteStatement(statement, withoutFunctions) |> (cut) => Set(referencedInStmt(cut, List()))
+
+# Leaves out the body of each lambda and of each nested function.
+let withoutFunctions: Rewrite = Rewrite((expression) =>
+    expression is LambdaExpression ? expression.partThatAlwaysRuns() : None, keepSpec,
+    (statement) => statement is FunctionStatement ? statement.partThatAlwaysRuns() : None)
 
 # The names a statement reads on EVERY evaluation (names_always_read):
 # namesReadNow without the references in a part that runs only on some paths —
@@ -144,17 +148,6 @@ fun namesReadNow(statement: Statement): Set<String>
 # What evaluating it is certain to need, so a cycle of these can never produce
 # a value.
 fun namesAlwaysRead(statement: Statement): Set<String>
-  ret _withoutParts(statement, true) |> (cut) => Set(referencedInStmt(cut, List()))
-
-# The statement with every lambda and nested function body emptied, and with
-# `conditional` every part that runs only on some paths. Every other node is
-# kept, so its references count.
-fun _withoutParts(statement: Statement, conditional: Bool): Statement
-  fun branches(st: Statement): Statement|None
-    ret match(st)
-      (nested: FunctionStatement) => with nested(body = NothingExpression(nested.lineRef))
-      (conditionally: IfStatement) if conditional => with conditionally(trueBlock = List<Statement>(),
-          falseBlock = List<Statement>())
-      () => None
-
-  ret rewriteStatement(statement, Rewrite((expression) => expression.withoutParts(conditional), keepSpec, branches))
+  ret rewriteStatement(statement,
+      Rewrite((expression) => expression.partThatAlwaysRuns(), keepSpec, (nested) => nested.partThatAlwaysRuns()))
+      |> (cut) => Set(referencedInStmt(cut, List()))

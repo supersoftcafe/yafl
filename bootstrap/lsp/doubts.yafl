@@ -48,11 +48,10 @@ namespace Bootstrap::Lsp::Doubts
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -73,9 +72,8 @@ class Signature(names: List<String>, isType: Bool, members: List<String>, uses: 
 # The signatures of a unit's parsed statements.
 fun signaturesOf(statements: List<Statement>): List<Signature>
   fun declaresTypes(function: FunctionStatement): Bool
-    ret function.returnType is TypeSpec && all(flattenParams(function.parameters), (parameter) => match(parameter)
-      (binding: LetStatement) => binding.declaredType is TypeSpec
-      () => false)
+    ret function.returnType is TypeSpec
+        && all(function.parameters.flattened(), (parameter) => parameter.declaredType is TypeSpec)
 
   # `statement` without the parts the others do not see: the bodies of functions
   # that declare their types, a class's included, and the values of lets that do.
@@ -95,14 +93,15 @@ fun signaturesOf(statements: List<Statement>): List<Signature>
 
   # The names that what was skipped of `statement` puts in doubt.
   fun lostNames(statement: Statement): List<String>
+    if !_isBroken(statement)
+      ret isGap(statement) ? listOf(_anyDeclaration) : List()
+
     ret match(statement)
-      (named: NamedStatement) if !_isBroken(named) => List()
       (function: FunctionStatement) if declaresTypes(function) => List()
       (binding: LetStatement) if binding.declaredType is TypeSpec => List()
       (classStatement: ClassStatement) => lostInClass(classStatement)
       (:TraitInstanceStatement) => List()
-      (named: NamedStatement) => _namesOf(named)
-      () => isGap(statement) ? listOf(_anyDeclaration) : List()
+      () => _namesOf(statement)
 
   # Of a class or an interface that could be read, those of the members that a
   # parse error is in; its own as well when it could not be, or may be missing a
@@ -124,14 +123,15 @@ fun signaturesOf(statements: List<Statement>): List<Signature>
   # it. One of a type that the member gives, by its result or in a call of a
   # function it is given, comes from the member alone.
   fun memberSignature(member: FunctionStatement): Signature
-    let parameters = partition(flattenParams(member.parameters), (parameter) => match(parameter)
-      (binding: LetStatement) => binding.declaredType is CallableSpec
-      () => false)
+    let parameters = partition(member.parameters.flattened(), (parameter) => parameter.declaredType is CallableSpec)
 
-    let given = _namesUsed(with member(parameters = functionParametersStatement(parameters.yes, member.lineRef),
+    fun listed(some: List<LetStatement>): DestructureStatement
+      ret parameterList(map<LetStatement, BindingStatement>(some, (parameter) => parameter), member.lineRef)
+
+    let given = _namesUsed(with member(parameters = listed(parameters.yes),
         body = member.returnType is None ? member.body : None))
 
-    let taken = _namesUsed(functionParametersStatement(parameters.no, member.lineRef))
+    let taken = _namesUsed(listed(parameters.no))
 
     ret Signature(List(), false, List(), filter(given.names, (name) => !contains(taken.names, name)), _namesOf(member),
         List(), false)
@@ -155,13 +155,11 @@ fun signaturesOf(statements: List<Statement>): List<Signature>
   # Every declaration has the imports of its part of the file, its namespace among
   # them. One that could not be read has left no path.
   fun ofImports(): Signature
-    fun isRead(statement: Statement): Bool
-      ret match(statement)
-        (imported: ImportStatement) => imported.path != ""
-        () => true
+    fun isRead(imported: ImportStatement): Bool
+      ret imported.path != ""
 
-    let imports = flatMap(statements, stmtImports)
-    let lines = Set(map(filter(imports, isRead), (statement) => statement.lineRef.line))
+    let imports = flatMap(statements, (statement) => statement.importsInScope())
+    let lines = Set(map(filter(imports, isRead), (imported) => imported.lineRef.line))
 
     ret Signature(map(sort(lines), (line) => _anyDeclaration), false, List(), Set(), List(), List(),
         !all(imports, isRead))
@@ -228,7 +226,8 @@ fun unsureAmong(parsed: List<Statement>, analysed: List<Statement>, doubts: Set<
   fun isUnsure(statement: Statement): Bool
     ret usesDoubts(statement, _namesUsed(statement))
 
-  ret Set(map(concat(filter(parsed, isUnsureAsParsed), filter(analysed, isUnsure)), stmtName))
+  ret Set(map(concat(filter(parsed, isUnsureAsParsed), filter(analysed, isUnsure)),
+      (statement) => statement.declaredName()))
 
 
 # ── what a declaration names ─────────────────────────────────────────────────
@@ -246,13 +245,11 @@ fun _namesOf(statement: Statement): List<String>
     (enumeration: EnumStatement) => prepend(bareOfUnique(enumeration.name), flatMap(enumeration.variants, _namesOf))
     (classStatement: ClassStatement) if classStatement.isInterface => prepend(bareOfUnique(classStatement.name),
         flatMap(classStatement.statements, _namesOf))
-    (destructure: DestructureStatement) => flatMap(destructure.targets, _namesOf)
+    (destructure: DestructureStatement) => flatMap(destructure.targets, (target) => _namesOf(target))
     (:TraitInstanceStatement) => listOf(_anyDeclaration)
     (binding: LetStatement) if isNameless(binding) => List()
-    (binding: LetStatement) if hasAttr(binding.attributes, "trait") => listOf(bareOfUnique(binding.name),
-        _anyDeclaration)
-    (named: NamedStatement) => listOf(bareOfUnique(named.name))
-    () => List()
+    (binding: LetStatement) if binding.hasAttribute("trait") => listOf(bareOfUnique(binding.name), _anyDeclaration)
+    () => statement.declaredName() == "" ? List() : listOf(bareOfUnique(statement.declaredName()))
 
 
 # The names a statement uses, as written and without their namespace; and

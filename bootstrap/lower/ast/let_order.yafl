@@ -53,9 +53,9 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::Lets
-import Bootstrap::Resolve::Resolver
+import Bootstrap::Nodes::Statement
 import Bootstrap::StdlibCandidates
 
 # Every scope's statements in one file, in an order that evaluates each let
@@ -108,22 +108,15 @@ fun _ordered(written: List<Statement>): List<Statement>|None
 fun _needs(statements: Array<Statement>): Array<List<Int>>
   let indices = range(0, size(statements))
 
-  fun bound(st: Statement): List<Statement>
-    ret match(st)
-      (:BindingStatement) => flattenParams(st)
-      () => List()
-
   let binder = fold(indices, Dict<String, Int>(),
-      (acc, i) => fold(bound(statements[i]), acc, (inner, leaf) => match(leaf)
-        (l: LetStatement) => put(inner, l.name, i)
-        () => inner))
+      (acc, i) => fold(bindingLets(listOf(statements[i])), acc, (inner, binding) => put(inner, binding.name, i)))
   let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(statements[i], List()))))
   let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(statements[i])))
 
   fun building(i: Int): Set<Int>
     fun selfReference(): Bool
       ret match(statements[i])
-        (l: LetStatement(defaultValue = :LambdaExpression)) => !isDeferredInit(l)
+        (l: LetStatement(defaultValue = :LambdaExpression)) => !l.isDeferred()
         () => false
 
     fun needed(acc: Set<Int>, name: String): Set<Int>
@@ -143,10 +136,7 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
         () => statementsFound)
 
     let statement = statements[i]
-    let future = match(statement)
-      (binding: BindingStatement) => hasAttr(binding.attributes, "future")
-      () => false
-    if _deferred(statement) && !future
+    if _deferred(statement) && !statement.hasAttribute("future")
       ret Set<Int>()
 
     fun reached(seen: Set<Int>, v: Int): Set<Int>
@@ -160,14 +150,11 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
 
 fun _deferred(statement: Statement): Bool
   ret match(statement)
-    (binding: BindingStatement) => isDeferredInit(binding)
+    (binding: BindingStatement) => binding.isDeferred()
     () => false
 
 # The statement marked [lazy], the attribute the [lazy] lowering acts on (a
 # destructure is split there into one deferred slot per name).
 fun _asLazy(statement: Statement): Statement
-  if _deferred(statement)
-    ret statement
-  ret match(statement)
-    (binding: BindingStatement) => with binding(attributes = append(binding.attributes, Attribute("lazy", None)))
-    () => statement
+  ret statement is BindingStatement && !_deferred(statement) ? statement.withAttribute(Attribute("lazy", None))
+      : statement

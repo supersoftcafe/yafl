@@ -10,8 +10,10 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Frontend::GenerateStmt
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -19,7 +21,6 @@ import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Nodes::Statement
-import Bootstrap::Nodes::Statement::Control
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -48,13 +49,12 @@ class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expr
           && samePlace(lineRef, block.lineRef)
       () => false
 
-  # Its statements and its value both see its own lets.
+  # Its value sees its lets too.
   fun children(): List<Child>
-    ret append(map<Statement, Child>(statements, (statement) => StatementChild(true, statement)),
-        ExpressionChild(true, value))
+    ret listOf<Child>(ScopeChild(false, statements), ExpressionChild(true, value))
 
   fun withChildren(replacements: List<Child>): Expression
-    ret with this(statements = statementsOf(replacements), value = expressionOf(replacements))
+    ret with this(statements = forceNth(scopesOf(replacements), 0), value = expressionOf(replacements))
 
   fun innerScope(resolver: Resolver): Resolver
     ret blockScope(statements, resolver)
@@ -87,7 +87,7 @@ class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expr
     let scope = blockScope(statements, outer)
 
     let statementErrors = fold(statements, noErrs(),
-        (errors, statement) => union(errors, checkStmtKind(statement, scope, expected)))
+        (errors, statement) => union(errors, statement.check(scope, expected)))
 
     let valueErrors = value.check(scope, expected)
 

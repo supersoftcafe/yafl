@@ -1,0 +1,52 @@
+# The Python compiler's version is in pyast/statement/control.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::CheckTypes
+
+# An `else if`, with the statements under it. It becomes part of the `if` before it when the statements around them are
+# compiled, so one that is left after that has no `if`. `lineRef` is the place an `if` would have, and `keyword` that of
+# the `else`, which is where the error for one without an `if` points.
+class ElseIfStatement(lineRef: LineRef, condition: Expression, body: List<Statement>, keyword: LineRef,
+    lets: List<Statement>): Statement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "ElseIf"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (branch: ElseIfStatement) => eqStmts(lets, branch.lets)
+          && condition.equals(branch.condition)
+          && eqStmts(body, branch.body)
+          && samePlace(lineRef, branch.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret listOf<Child>(ScopeChild(false, lets), ExpressionChild(true, condition), ScopeChild(true, body))
+
+  fun withChildren(replacements: List<Child>): Statement
+    let scopes = scopesOf(replacements)
+    ret with this(lets = forceNth(scopes, 0), condition = expressionOf(replacements), body = forceNth(scopes, 1))
+
+  fun innerScope(resolver: Resolver): Resolver
+    ret localScope(lets, resolver)
+
+  fun check(_resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    ret oneErr(keyword, "`else if` without a matching preceding `if`")
+
+  fun layout(): Doc
+    ret cat(text("else if "), letsThenDoc(lets, condition), blockDoc(body))

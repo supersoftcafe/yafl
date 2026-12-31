@@ -25,7 +25,9 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
@@ -44,12 +46,12 @@ fun lowerHashed(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<
   fun isHashedType(spec: TypeSpec|None): Bool
     ret spec is EnumSpec
 
-  fun declaredType(parameter: Statement|None): TypeSpec|None
+  fun declaredType(parameter: LetStatement|None): TypeSpec|None
     ret match(parameter)
       (binding: LetStatement) => binding.declaredType
       () => None
 
-  fun nameOf(parameter: Statement|None): String
+  fun nameOf(parameter: LetStatement|None): String
     ret match(parameter)
       (binding: LetStatement) => binding.name
       () => ""
@@ -60,7 +62,7 @@ fun lowerHashed(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<
       () => false
 
   # Two parameters of one enum.
-  fun oneEnum(parameters: List<Statement>): Bool
+  fun oneEnum(parameters: List<LetStatement>): Bool
     ret match(declaredType(head(parameters)), parameters |> dropOne |> head |> declaredType)
       (left: EnumSpec, right: EnumSpec) => exactly(parameters, 2) && left.rootName == right.rootName
       () => false
@@ -74,7 +76,7 @@ fun lowerHashed(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<
     ret _Lowering(listOf(halves.wrap, halves.raw), Set(), true)
 
   fun refeq(function: FunctionStatement): _Lowering
-    let parameters = flattenParams(function.parameters)
+    let parameters = function.parameters.flattened()
     if !oneEnum(parameters)
       ret rejected(function,
           "a [refeq] function must take two parameters of one enum type — the shortcut is an identity compare, meaningful when the representation is boxed")
@@ -85,7 +87,7 @@ fun lowerHashed(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<
     ret split(_splitRefeq(function, nameOf(head(parameters)), parameters |> dropOne |> head |> nameOf))
 
   fun hashed(function: FunctionStatement): _Lowering
-    let parameters = flattenParams(function.parameters)
+    let parameters = function.parameters.flattened()
     if !exactly(parameters, 1) || !(parameters |> head |> declaredType |> isHashedType)
       ret rejected(function,
           "a [hashed] function must take exactly one parameter of an enum type — the cache lives in that value when it is boxed")

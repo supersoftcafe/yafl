@@ -9,19 +9,20 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Linearity
-import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Inference
 import Bootstrap::Resolve::Resolver
@@ -97,11 +98,12 @@ class NamedExpression(lineRef: LineRef, name: String, typeParameters: List<TypeS
     # Explicit call-site type args and a trait-scoped find's interface
     # instantiation both map the declaration's placeholders to concrete types.
     fun instantiated(found: Found, raw: TypeSpec): TypeSpec|None
-      let explicit = isEmpty(typeParameters) ? List<Binding>() : paramMapping(stmtGens(found.statement), typeParameters)
+      let explicit = isEmpty(typeParameters) ? List<Binding>()
+          : paramMapping(found.statement.generics(), typeParameters)
       ret substitute(raw, concat(explicit, instanceMapping(found)))
 
     fun typed(found: Found): TypeSpec|None
-      ret match(stmtType(found.statement))
+      ret match(found.statement.getType())
         (raw: TypeSpec) => instantiated(found, raw)
         () => None
 
@@ -290,12 +292,12 @@ class NamedExpression(lineRef: LineRef, name: String, typeParameters: List<TypeS
 
   fun generate(resolver: Resolver): OperationBundle
     fun storage(binding: LetStatement): CType
-      ret isDeferredInit(binding) ? DataPointerType(false) : specGenerateOpt(binding.declaredType, resolver)
+      ret binding.isDeferred() ? DataPointerType(false) : specGenerateOpt(binding.declaredType, resolver)
 
     fun global(statement: Statement): OperationBundle
       ret match(statement)
-        (function: FunctionStatement) => bundleValue(GlobalFunction(name, None, false, foreignSymbol(function),
-            isImpureFn(function), isSyncFn(function)))
+        (function: FunctionStatement) => bundleValue(GlobalFunction(name, None, false, function.foreignSymbol(),
+            function.hasAttribute("impure"), function.hasAttribute("sync")))
         (binding: LetStatement) => bundleValue(GlobalVariable(storage(binding), name))
         (other: Statement) => emptyBundle() # unreachable
 
@@ -317,6 +319,22 @@ class NamedExpression(lineRef: LineRef, name: String, typeParameters: List<TypeS
 
   fun label(): String
     ret $"{name}|{typeLabels(typeParameters)}"
+
+  # Returns the constant, or the address, that another global `let` has: the last of its global variables, which it emits
+  # itself. Any other name, such as that of a unit, is generated like any other expression.
+  fun staticValue(resolver: Resolver, chasing: List<String>, _name: String): StaticInitialiser
+    let borrowed = match(soleItem(findData(resolver, name)))
+      (:Found(statement = binding: LetStatement)) if !binding.isDeferred() && !contains(chasing, binding.name) =>
+          binding.staticPlan(resolver, chasing)
+              ?> (plan: List<Global>) => head(takeLastOne(plan))
+              ?> (last: Global) => last.init
+      () => None
+
+    ret match(borrowed)
+      (constant: IntegerConstant) => StaticInitialiser(constant, List())
+      (constant: FloatConstant) => StaticInitialiser(constant, List())
+      (address: StaticObjectReference) => StaticInitialiser(address, List())
+      () => staticOf(generate(resolver))
 
   fun layout(): Doc
     ret cat(text(name), typeArgumentsDoc(typeParameters))
