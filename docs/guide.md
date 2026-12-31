@@ -423,11 +423,7 @@ class StringablePoint() : Stringable<Point>
         ret "(" + System::String(t.x) + ", " + System::String(t.y) + ")"
 ```
 
-The `[final]` attribute prevents a class from being subclassed and enables direct dispatch instead of vtable lookups:
-
-```yafl
-class [final] ImmutablePoint(x: System::Int, y: System::Int)
-```
+A class can inherit only from interfaces, never from another class.
 
 ## Generic functions
 
@@ -622,8 +618,6 @@ fun [impure] writeLog(msg: System::String): System::None
 fun [impure, sync] getTimestamp(): System::Int
 
 fun [foreign("libc_write"), impure] sysWrite(fd: System::Int, data: System::String): System::Int
-
-class [final] Point(x: System::Int, y: System::Int)
 ```
 
 | Attribute | Meaning |
@@ -631,6 +625,6 @@ class [final] Point(x: System::Int, y: System::Int)
 | `[impure]` | The function has observable side effects |
 | `[sync]` | The function is safe to call from any thread without additional synchronisation |
 | `[foreign("name")]` | Binds to the C symbol `name` instead of generating YAFL code |
-| `[final]` | Prevents the class from being subclassed; enables direct dispatch instead of vtable lookup |
+| `[final]` | On an interface: no class can implement it. On a class it says nothing, as no class can be inherited from, but a `[linear]` class, a `[foreign]` class and a class with an array field must have it |
 
 Attributes can be combined: `[impure, sync]`.

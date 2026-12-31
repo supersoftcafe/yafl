@@ -353,7 +353,7 @@ class TestWhereConstraintAtTheUse(TestCase):
     def _compile(body: str) -> tuple[str, str]:
         content = ("import System\n"
                    "\n"
-                   "class [final] Plain(n: System::Int)\n"
+                   "class Plain(n: System::Int)\n"
                    "\n"
                    "fun least<T>(a: T, b: T): T where System::BasicCompare<T>\n"
                    "    ret a < b ? a : b\n"

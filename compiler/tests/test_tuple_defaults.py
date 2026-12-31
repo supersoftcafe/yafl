@@ -67,8 +67,8 @@ class TestTupleDefaultsErrors(TestCase):
 
     def test_misfit_constructor_field_with_defaults_left_to_fill_is_rejected(self):
         errs = _errors(_PRELUDE
-            + "class [final] Box(n: Int)\n"
-            + "class [final] Holder(name: String, b: Box, extra: Int = 0)\n"
+            + "class Box(n: Int)\n"
+            + "class Holder(name: String, b: Box, extra: Int = 0)\n"
             + "fun main(): Int\n  ret Holder(\"\", None).extra\n")
         self.assertIn("`Holder` does not accept arguments (String, ()) — it takes (String, Box, Int)", errs)
 
