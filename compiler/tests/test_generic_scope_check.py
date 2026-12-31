@@ -18,7 +18,7 @@ namespace Main
 import System
 import System::Containers
 
-class [final] Box<T>(v: T)
+class Box<T>(v: T)
 
 fun put<T>(box: Box<T>, value: T): Box<T>
   ret Box<T>(value)
@@ -56,7 +56,7 @@ fun inNestedFunction<U>(a: Box<U>): Box<U>
 
   ret inner(a)
 
-class [final] Holder<T>(box: Box<T>)
+class Holder<T>(box: Box<T>)
   fun inMethod(): Box<T>
     ret put<T>(box, box) # wrong: does not accept arguments
 

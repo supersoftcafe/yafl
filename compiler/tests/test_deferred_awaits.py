@@ -116,7 +116,7 @@ enum Res
   enum ResOk(items: List<Int>)
   enum ResText(text: String, code: Int)
 
-class [final] G(res: Res, warns: Set<String>)
+class G(res: Res, warns: Set<String>)
 
 fun [future] compute(n: Int): G
   ret G(ResText("t", n), add(Set<String>(), "w"))

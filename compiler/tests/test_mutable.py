@@ -73,7 +73,7 @@ class TestMutableAttribute(TestCase):
         src = """\
 import System
 
-class [final, mutable] Holder(a: System::Int32, b: System::Int32)
+class [mutable] Holder(a: System::Int32, b: System::Int32)
 
 fun main(): System::Int
   ret System::Int(Holder(1i32, 2i32).a)
@@ -89,7 +89,7 @@ fun main(): System::Int
         src = """\
 import System
 
-class [final] Holder(a: System::Int32, b: System::Int32)
+class Holder(a: System::Int32, b: System::Int32)
 
 fun main(): System::Int
   ret System::Int(Holder(1i32, 2i32).a)

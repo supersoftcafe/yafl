@@ -60,9 +60,9 @@ enum _Kind
   enum _FunctionNode()
   enum _GlobalNode()
 
-class [final] _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, globals: Dict<String, Int>,
-    functionsFrom: Int, globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>,
-    parents: Array<String>, discriminators: Array<Int>)
+class _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, globals: Dict<String, Int>, functionsFrom: Int,
+    globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>, parents: Array<String>,
+    discriminators: Array<Int>)
 
 fun _nodes(files: List<ApplicationFile>): _Nodes
   fun indexed(names: List<String>, first: Int): (index: Dict<String, Int>, next: Int)
@@ -115,13 +115,13 @@ fun _lookup(nodes: _Nodes, kind: _Kind, name: String): Int|None
 # grows by `+` (a String extends its own buffer in place); everything the walk
 # learns lives in _State, rebuilt only when it changes.
 
-class [final] _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<String, Int>, labelCount: Int,
+class _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<String, Int>, labelCount: Int,
     references: List<Int>, sets: List<List<RValue>>, setCount: Int, pins: _Pins, stray: Bool)
 
 # What a file's instance tests ask of the partition: the objects they pin, and
 # the sets of objects each must keep apart.
-class [final] _Pins(names: List<String>, separations: List<List<String>>)
-class [final] _Encoding(text: String, state: _State)
+class _Pins(names: List<String>, separations: List<List<String>>)
+class _Encoding(text: String, state: _State)
 
 # A fresh node: its own locals, labels and references; the pins and the
 # stray flag carry across the file.
@@ -456,7 +456,7 @@ fun _object(encoding: _Encoding, nodes: _Nodes, object: Object): _Encoding
       |> (encoded) => _text(encoded, "]")
 
 # One local as its number and text, for the sorted set encodings.
-class [final] _Local(number: Int, text: String)
+class _Local(number: Int, text: String)
 
 fun _local(state: _State, name: String, type: CType): _Local
   let number = get(state.variables, name) ?? -1
@@ -538,12 +538,11 @@ fun _global(encoding: _Encoding, nodes: _Nodes, variable: Global): _Encoding
 # A node's shape, and the nodes it refers to, in order. The shape is the digest
 # of its text: every text of the program at once would cost more than the IR
 # itself.
-class [final] _Shape(digest: String, references: List<Int>)
+class _Shape(digest: String, references: List<Int>)
 
 # One file's entities, each kind in the file's order; and what the file asks of
 # the partition: its pins, and whether it reads a discriminator outside `== id`.
-class [final] _FileShapes(objects: List<_Shape>, functions: List<_Shape>, globals: List<_Shape>, pins: _Pins,
-    stray: Bool)
+class _FileShapes(objects: List<_Shape>, functions: List<_Shape>, globals: List<_Shape>, pins: _Pins, stray: Bool)
 
 fun _fileShapes(application: Application, nodes: _Nodes): _FileShapes
   let objects = _described(appObjects(application), _Described(List(), _Pins(List(), List()), false),
@@ -556,7 +555,7 @@ fun _fileShapes(application: Application, nodes: _Nodes): _FileShapes
 
 # The shapes of one kind of a file's entities, in order, and the pins and the
 # stray flag after them.
-class [final] _Described(shapes: List<_Shape>, pins: _Pins, stray: Bool)
+class _Described(shapes: List<_Shape>, pins: _Pins, stray: Bool)
 
 fun _described<T>(entities: List<T>, start: _Described, encode: (:_Encoding, :T): _Encoding): _Described
   ret fold(entities, with start(shapes = List<_Shape>()),
@@ -570,7 +569,7 @@ fun _described<T>(entities: List<T>, start: _Described, encode: (:_Encoding, :T)
 # nodes that merge with nothing. conflicts: the nodes each node must never share
 # a group with.
 
-class [final] _Graph(shapes: Array<_Shape>, pinned: Array<Bool>, conflicts: Dict<Int, Set<Int>>)
+class _Graph(shapes: Array<_Shape>, pinned: Array<Bool>, conflicts: Dict<Int, Set<Int>>)
 
 fun _graph(nodes: _Nodes, described: List<_FileShapes>): _Graph
   # Every node of `group` conflicts with every other.
@@ -619,7 +618,7 @@ fun _graph(nodes: _Nodes, described: List<_FileShapes>): _Graph
 # ══ partition refinement ════════════════════════════════════════════════════
 
 # Each node's group, and how many groups there are.
-class [final] _Groups(of: Array<Int>, count: Int)
+class _Groups(of: Array<Int>, count: Int)
 
 fun _refine(nodes: _Nodes, graph: _Graph): _Groups
   fun [tail] refined(groups: _Groups): _Groups
@@ -681,7 +680,7 @@ fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
 
 # ══ rewrite: keep the first member of each group, redirect the rest to it ═══
 
-class [final] _Renames(objects: Dict<String, String>, functions: Dict<String, String>, globals: Dict<String, String>,
+class _Renames(objects: Dict<String, String>, functions: Dict<String, String>, globals: Dict<String, String>,
     ids: Dict<Int, Int>, changed: Bool)
 
 fun _rewritten(files: List<ApplicationFile>, nodes: _Nodes, groups: _Groups): List<ApplicationFile>

@@ -47,7 +47,7 @@ enum Shape
   enum Circle(r: System::Int)
   enum Square(s: System::Int)
 
-class [final] Rock()
+class Rock()
   fun weight(): System::Int
     ret 1
 
@@ -77,7 +77,7 @@ fun main(): System::Int
 _POLYMORPHIC_RECURSION = """namespace Main
 import System
 
-class [final] Wrap<T>(v: T)
+class Wrap<T>(v: T)
 
 fun depth<T>(x: T, n: System::Int): System::Int
   ret n == 0 ? 0 : depth(Wrap<T>(x), n - 1) + 1

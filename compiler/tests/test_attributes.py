@@ -613,7 +613,7 @@ typealias Int : __builtin_type__<bigint>
 interface Adder
     fun add(x: System::Int): System::Int
 
-class [final] One() : System::Adder
+class One() : System::Adder
     fun add(x: System::Int): System::Int
         ret __builtin_op__<bigint>("add", x, 1)
 
@@ -648,7 +648,7 @@ typealias Int32 : __builtin_type__<int32>
 
     def test_unknown_attribute_on_a_class_parameter(self):
         out = self._errors("""
-class [final] B(used: System::Int32, [capacty] cap: System::Int32)
+class B(used: System::Int32, [capacty] cap: System::Int32)
 
 fun main(): System::Int
     let b = System::B(1i32, 2i32)

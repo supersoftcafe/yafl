@@ -107,7 +107,7 @@ fun main(): Int
         errs = _errors("""namespace Test
 import System
 
-class [final] Box(v: Int)
+class Box(v: Int)
   fun pick<U>(x: U): Int
     ret v
 

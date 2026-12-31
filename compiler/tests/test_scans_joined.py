@@ -47,7 +47,7 @@ namespace Main
 import System
 import System::Containers
 
-class [final] Box<T>(value: T)
+class Box<T>(value: T)
 
 instance<T> BasicEquality<Box<T>> where BasicEquality<T>
   fun `==`(left: Box<T>, right: Box<T>): Bool => left.value == right.value

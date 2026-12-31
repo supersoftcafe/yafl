@@ -195,7 +195,7 @@ fun _opWrites(op: Operation): List<RValue>
 
 # An op's reads (by name) and writes (names), which never change between
 # passes: Python's rw_cache.
-class [final] _ReadsWrites(reads: Dict<String, RValue>, writes: List<String>)
+class _ReadsWrites(reads: Dict<String, RValue>, writes: List<String>)
 
 # Each op's saved set: the locals live across it. Everything that does not
 # change between passes is built ONCE: the label index, the enclosing block of
@@ -300,7 +300,7 @@ fun _calculateSavedVars(function: Function): Function
 # A block: its name (the label placed after its terminal park), its ops (the
 # park last), the locals that must be saved across the park, and the
 # register that receives the park's result.
-class [final] _BasicBlock(name: String, ops: Array<Operation>, live: Dict<String, RValue>, result: RValue|None)
+class _BasicBlock(name: String, ops: Array<Operation>, live: Dict<String, RValue>, result: RValue|None)
 
 # Parks: a call that may suspend, or an Await.
 fun _isSplitter(op: Operation): Bool
@@ -360,12 +360,12 @@ fun _nonTerminalWithCount(blocks: List<_BasicBlock>): (blocks: List<_BasicBlock>
 # structs to the array index of their first leaf (they live DECOMPOSED in the
 # maskless array, one element per leaf). The slot fields are the one ordered
 # part: they become struct fields.
-class [final] _FrameLayout(pointerSlots: Dict<String, Int>, inlineSlots: Dict<String, String>,
-    slotFields: List<StructMember>, arraySize: Int, decomposed: Dict<String, Int>)
+class _FrameLayout(pointerSlots: Dict<String, Int>, inlineSlots: Dict<String, String>, slotFields: List<StructMember>,
+    arraySize: Int, decomposed: Dict<String, Int>)
 
 # The frame fields as Python's dict collects them: a name keeps the position
 # it was first seen at and takes the type it was last seen with.
-class [final] _FrameFields(types: Dict<String, CType>, order: Dict<String, Int>)
+class _FrameFields(types: Dict<String, CType>, order: Dict<String, Int>)
 
 # Every frame-resident local — the saved live vars, sorted by name so the
 # order is reproducible, and the park result registers — over every block
@@ -390,7 +390,7 @@ fun _frameFieldTypes(blocks: List<_BasicBlock>): List<StructMember>
 
 # The graph so far, and the previous op's live-out and live-in names: every
 # pair within those is already linked.
-class [final] _Interference(graph: Dict<String, Set<String>>, previousOut: Set<String>, previousIn: Set<String>)
+class _Interference(graph: Dict<String, Set<String>>, previousOut: Set<String>, previousIn: Set<String>)
 
 # Two frame locals interfere if they are ever simultaneously live, over EVERY
 # given op sequence: the state-machine view (the authoritative layout) and the
@@ -452,7 +452,7 @@ fun _colour(names: List<String>, graph: Dict<String, Set<String>>): Dict<String,
 
 # The partly-collected leaves of a struct, until a field turns out to be
 # neither a pointer nor an all-pointer struct.
-class [final] _Leaves(paths: List<List<String>>, count: Int, allPointers: Bool)
+class _Leaves(paths: List<List<String>>, count: Int, allPointers: Bool)
 
 # The leaf field paths (root first) when every leaf of `leafType` is a strict
 # pointer, and how many; None otherwise, or when it is not a struct.
@@ -574,7 +574,7 @@ fun _loadVar(variable: RValue, state: RValue, stateName: String, layout: _FrameL
         _stateField(stackVarName(variable), getType(variable), state, stateName, layout), false))
 
 # The fields of a struct being rebuilt, and the array index of the next leaf.
-class [final] _Rebuilding(values: List<NamedValue>, next: Int)
+class _Rebuilding(values: List<NamedValue>, next: Int)
 
 # A decomposed struct rebuilt by nested NewStructs from the array elements
 # from `index` on, in field order (the order _ptrLeaves walks), and the index
@@ -598,7 +598,7 @@ fun _rebuilt(structType: CType, state: RValue, stateName: String, index: Int): (
 # and unwrapped, and every result passes a debug-build AssertNotTaskOperation.
 
 # The ops a sync call becomes, and the locals they add.
-class [final] _Expansion(ops: Array<Operation>, variables: List<StructMember>)
+class _Expansion(ops: Array<Operation>, variables: List<StructMember>)
 
 fun _expandSyncCall(call: CallOperation, wrapName: String): _Expansion
   # Received into `wrapName` in the wrapped shape, checked, and unwrapped
@@ -627,7 +627,7 @@ fun _expandSyncCall(call: CallOperation, wrapName: String): _Expansion
     () => _Expansion(arrayOf<Operation>(call), List()) # void: nothing comes back to check
 
 # The ops so far, the locals added, and the index of the next op.
-class [final] _SyncExpanding(ops: Array<Operation>, variables: List<StructMember>, index: Int)
+class _SyncExpanding(ops: Array<Operation>, variables: List<StructMember>, index: Int)
 
 # Every non-tail sync call expanded. Runs after tail discovery, so a sync call
 # in tail position stays a musttail that passes its callee's result straight
@@ -705,7 +705,7 @@ fun _returnUnparked(function: Function): Function
 # ══ musttail unroll for the state machine ═══════════════════════════════════
 
 # The ops so far, the locals the unroll declares, and the musttails seen.
-class [final] _Unrolling(ops: Array<Operation>, variables: List<StructMember>, counter: Int)
+class _Unrolling(ops: Array<Operation>, variables: List<StructMember>, counter: Int)
 
 # Each musttail Call back into Call(register = tmp) + Return(tmp), or Call +
 # ReturnVoid, so the state machine's terminal-Return handling drives
@@ -785,7 +785,7 @@ fun _terminalBlock(blocks: List<_BasicBlock>): _BasicBlock
 
 # The hot path being built: its ops, and the $wrap$<i> locals that receive a
 # call's result in its wrapped shape.
-class [final] _HotPath(ops: Array<Operation>, wrapFields: List<StructMember>)
+class _HotPath(ops: Array<Operation>, wrapFields: List<StructMember>)
 
 # Every local that ends up in the state object, each once, in Python's order:
 # per block, the live set sorted by name, then the result register. GC
@@ -1024,7 +1024,7 @@ fun _createStubLaunchFunc(function: Function, stateName: String, subtype: String
 
 # The machine being built: its body ops, the cold park blocks, and the
 # $sm_wrap$<i> locals that receive a call's result in its wrapped shape.
-class [final] _Machine(ops: Array<Operation>, cold: Array<Operation>, wrapFields: List<StructMember>)
+class _Machine(ops: Array<Operation>, cold: Array<Operation>, wrapFields: List<StructMember>)
 
 fun _createStateMachineFunc(function: Function, stateName: String, subtype: String|None, blocks: List<_BasicBlock>,
     layout: _FrameLayout, withEntryCase: Bool): Function
@@ -1193,7 +1193,7 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
 
 # The previous op, the label of the block it sits in ("" before any), and each
 # label's predecessors so far.
-class [final] _Edges(previous: Operation|None, current: String, predecessors: Dict<String, Set<String>>)
+class _Edges(previous: Operation|None, current: String, predecessors: Dict<String, Set<String>>)
 
 # Block splitting across the hot path / state machine boundary leaves Phis
 # whose source labels name predecessors now living in the other function.
@@ -1243,7 +1243,7 @@ fun _pruneUnreachablePhiSources(ops: Array<Operation>): Array<Operation>
 # ══ per-function orchestrator ═══════════════════════════════════════════════
 
 # What one function becomes: its functions and its state objects.
-class [final] _Converted(functions: List<Function>, objects: List<Object>)
+class _Converted(functions: List<Function>, objects: List<Object>)
 
 # Python's has_parking_loop: a back edge (a branch to a label already seen)
 # whose span holds a park, exactly what _createBasicBlocks splits on. A back

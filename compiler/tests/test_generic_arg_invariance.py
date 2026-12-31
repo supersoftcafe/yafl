@@ -20,8 +20,8 @@ def _diagnostics(content: str) -> str:
 _PRELUDE = """\
 import System
 
-class [final] A2(av: System::Int)
-class [final] B2(bv: System::Int)
+class A2(av: System::Int)
+class B2(bv: System::Int)
 
 enum E2
   enum L2(xs: System::Containers::List<A2>)

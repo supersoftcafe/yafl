@@ -119,8 +119,8 @@ fun [inline(never)] use(t: Tree, picked: Bool): Int => leaves(t) - (picked ? 7 :
         # linked copies the chain. So no holder of the shared literal sees a
         # cell another linked on, and every run may share it.
         self.check_static("""
-class [final, pinnable, shareable] Cell(next: Cell|None, value: Int32)
-class [final] Chain(first: Cell, last: Cell)
+class [pinnable, shareable] Cell(next: Cell|None, value: Int32)
+class Chain(first: Cell, last: Cell)
 
 fun single(v: Int32): Chain
   let c = Cell(None, v)
@@ -176,7 +176,7 @@ fun [inline(never)] use(r: Regex, picked: Bool): Int => matches(r, picked ? "x" 
         # own. Args itself is a flat struct; its list of Args is the static,
         # each Arg's closure two words of it.
         self.check_static("""
-class [final] S(a: Bool, v: String)
+class S(a: Bool, v: String)
 
 fun setV(s: S, v: String): S|String => with s(v = v)
 

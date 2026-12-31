@@ -381,11 +381,11 @@ So: the trie in YAFL, and from C only the one primitive YAFL cannot express.
 
 ### The one language feature worth adding: a write-once reference field
 
-    class [final] MemoNode<A,B>(key: A, value: B, hash: Int32,
-                                c0: [once] MemoNode<A,B>|None,
-                                c1: [once] MemoNode<A,B>|None,
-                                c2: [once] MemoNode<A,B>|None,
-                                c3: [once] MemoNode<A,B>|None)
+    class MemoNode<A,B>(key: A, value: B, hash: Int32,
+                        c0: [once] MemoNode<A,B>|None,
+                        c1: [once] MemoNode<A,B>|None,
+                        c2: [once] MemoNode<A,B>|None,
+                        c3: [once] MemoNode<A,B>|None)
 
 `[once]` on a REFERENCE field means: starts NULL, may be published exactly once
 by a CAS intrinsic, never plain-assigned. **A class with any `[once]` field is

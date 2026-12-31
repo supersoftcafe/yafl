@@ -53,8 +53,8 @@ enum Tok
   enum TkStr()
   enum TkEof()
 
-class [final] Token(kind: Tok, text: String, indent: Int, line: Int)
-class [final] Error(line: Int, message: String)
+class Token(kind: Tok, text: String, indent: Int, line: Int)
+class Error(line: Int, message: String)
 ```
 
 
@@ -228,7 +228,7 @@ blocks, the same defence `_skipWs` uses in `stdlib/json.yafl`.
 
 ## The AST
 
-The node types are plain enums and `[final]` classes. The classes (`Param`,
+The node types are plain enums and classes. The classes (`Param`,
 `MatchArm`) double as "do not flatten me" markers — see the design note below.
 
 ```yafl
@@ -238,7 +238,7 @@ enum TypeRef
   enum TUnion(members: List<TypeRef>)              # Expr|ParseError
   enum TTuple(fields: List<Param>)                 # (state: PState, v: Expr)
 
-class [final] Param(name: String, ty: TypeRef)
+class Param(name: String, ty: TypeRef)
 
 # ── Expressions ────────────────────────────────────────────────────
 enum Expr
@@ -253,7 +253,7 @@ enum Expr
   enum ELambda(params: List<Param>, body: Expr)         # (x: T) => e
   enum EMatch(subject: Expr, arms: List<MatchArm>)      # match(x) ...
 
-class [final] MatchArm(binder: String, ty: TypeRef, body: Expr)
+class MatchArm(binder: String, ty: TypeRef, body: Expr)
 
 # ── Statements / declarations ──────────────────────────────────────
 enum Stmt

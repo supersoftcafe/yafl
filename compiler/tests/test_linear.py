@@ -306,7 +306,7 @@ fun main(): System::Int
 
     def test_linear_field_in_nonlinear_class(self):
         self._reject("""
-class [final] Box(h: H)
+class Box(h: H)
 fun main(): System::Int
   ret 0
 """, "must be declared [linear]")
@@ -344,7 +344,7 @@ fun main(): System::Int
 
     def test_linear_type_param_on_class_rejected(self):
         self._reject("""
-class [final] Box<[linear] T>(v: T)
+class Box<[linear] T>(v: T)
 fun main(): System::Int
   ret 0
 """, "only supported on functions")

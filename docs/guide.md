@@ -570,7 +570,7 @@ import System
 import System::Args
 import System::Containers
 
-class [final] Options(help: Bool, level: Int, files: List<String>)
+class Options(help: Bool, level: Int, files: List<String>)
 
 fun commandLine() => Args("tool", "What the tool does", listOf<Arg<Options>>(
   Stop(listOf("-h", "--help"), "show this help message and exit",
