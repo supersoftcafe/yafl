@@ -140,7 +140,7 @@ fun main(): System::Int
 _WARNING_THEN_LINEARITY_ERROR = """\
 import System
 
-class [linear,final] Res(y: System::Int)
+class [linear] Res(y: System::Int)
 
 fun main(): System::Int
   let unused = 5

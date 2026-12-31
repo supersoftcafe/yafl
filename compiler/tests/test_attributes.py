@@ -1,9 +1,10 @@
+import re
 from io import StringIO
 from contextlib import redirect_stdout
 from tests.testutil import TimedTestCase as TestCase
 
 import compiler as c
-from tests.testutil import compile_and_run_with_c_library
+from tests.testutil import compile_and_run_with_c_library, compile_c, compile_errors
 
 
 def _compile(content: str) -> str:
@@ -20,35 +21,31 @@ def _compile_capturing_errors(content: str) -> tuple[str, str]:
 
 class TestFinal(TestCase):
 
-    def test_final_class_compiles(self):
-        """A [final] class compiles successfully."""
-        content = """namespace System
-typealias Int : __builtin_type__<bigint>
+    def test_a_call_on_a_class_is_direct(self):
+        """Nothing inherits from a class, so which function its value runs is
+        known, an inherited one too. Only `area()` in `twice` needs the vtable."""
+        c_code = compile_c("""namespace Main
+import System
 
-class [final] Point(x: System::Int, y: System::Int)
+interface Shape
+  fun area(): Int
+  fun twice(): Int
+    ret area() * 2
 
-fun main(): System::Int
-    let p: System::Point = System::Point(3, 4)
-    ret p.x
-"""
-        result = _compile(content)
-        self.assertNotEqual("", result)
+class Square(side: Int): Shape
+  fun area(): Int
+    ret side * side
 
-    def test_final_class_method_compiles(self):
-        """A [final] class with a method compiles successfully (direct dispatch path)."""
-        content = """namespace System
-typealias Int : __builtin_type__<bigint>
+class Row(count: Int): Shape
+  fun area(): Int
+    ret count
+  fun twice(): Int
+    ret count + 100
 
-class [final] Counter(n: System::Int)
-    fun value(): System::Int
-        ret n
-
-fun main(): System::Int
-    let c: System::Counter = System::Counter(42)
-    ret c.value()
-"""
-        result = _compile(content)
-        self.assertNotEqual("", result)
+fun main(): Int
+  ret Square(3).twice() + Row(2).twice()
+""")
+        self.assertEqual(1, len(re.findall(r"\bvtable_lookup\(", c_code)))
 
     def test_inherit_from_final_interface_is_error(self):
         """Implementing a [final] interface is a compile error."""
@@ -73,12 +70,12 @@ fun main(): System::Int
 class TestForeign(TestCase):
 
     def test_foreign_class_compiles(self):
-        """A [foreign, final] class with no parameters compiles successfully."""
+        """A [foreign] class with no parameters compiles successfully."""
         content = """namespace System
 typealias Int : __builtin_type__<bigint>
 typealias String : __builtin_type__<str>
 
-class [foreign, final] FileIO
+class [foreign] FileIO
 
 fun main(): System::Int
     ret 0
@@ -101,12 +98,12 @@ fun main(): System::Int
         self.assertNotEqual("", result)
 
     def test_foreign_class_with_foreign_methods_compiles(self):
-        """A [foreign, final] class with [foreign] methods compiles successfully."""
+        """A [foreign] class with [foreign] methods compiles successfully."""
         content = """namespace System
 typealias Int : __builtin_type__<bigint>
 typealias String : __builtin_type__<str>
 
-class [foreign, final] FileIO
+class [foreign] FileIO
     fun [foreign("libyafl_file_read_line")] read_line(): System::String
     fun [foreign("libyafl_file_close")]     close(): System::Int
 
@@ -118,26 +115,22 @@ fun main(): System::Int
         result = _compile(content)
         self.assertNotEqual("", result)
 
-    def test_foreign_class_without_final_is_error(self):
-        """A [foreign] class without [final] is a compile error."""
-        content = """namespace System
-typealias Int : __builtin_type__<bigint>
-
-class [foreign] FileIO
-
-fun main(): System::Int
-    ret 0
-"""
-        result, errors = _compile_capturing_errors(content)
-        self.assertEqual("", result)
-        self.assertIn("final", errors.lower())
+    def test_foreign_interface_is_error(self):
+        """A foreign object has no vtable, so no function can be looked up in it."""
+        self.assertIn("an interface cannot be [foreign]", compile_errors("""namespace Main
+import System
+interface [foreign] Handle
+  fun [foreign("libyafl_file_close")] close(): Int
+fun main(): Int
+  ret 0
+"""))
 
     def test_foreign_class_with_symbol_is_error(self):
         """[foreign("sym")] on a class is a compile error — classes take no symbol."""
         content = """namespace System
 typealias Int : __builtin_type__<bigint>
 
-class [foreign("libyafl_file_open"), final] FileIO
+class [foreign("libyafl_file_open")] FileIO
 
 fun main(): System::Int
     ret 0
@@ -147,12 +140,12 @@ fun main(): System::Int
         self.assertIn("foreign", errors.lower())
 
     def test_foreign_class_with_parameters_is_error(self):
-        """A [foreign, final] class with constructor parameters is a compile error."""
+        """A [foreign] class with constructor parameters is a compile error."""
         content = """namespace System
 typealias Int : __builtin_type__<bigint>
 typealias String : __builtin_type__<str>
 
-class [foreign, final] FileIO(path: System::String)
+class [foreign] FileIO(path: System::String)
 
 fun main(): System::Int
     ret 0
@@ -167,7 +160,7 @@ fun main(): System::Int
 typealias Int : __builtin_type__<bigint>
 typealias String : __builtin_type__<str>
 
-class [foreign, final] FileIO
+class [foreign] FileIO
     fun read(): System::String
         ret "hello"
 
@@ -215,7 +208,7 @@ fun main(): System::Int
 typealias Int : __builtin_type__<bigint>
 typealias String : __builtin_type__<str>
 
-class [foreign, final] FileIO
+class [foreign] FileIO
     fun [foreign("libyafl_file_close")] close(): System::Int
 
 fun [foreign("libyafl_file_open")] open(path: System::String): System::FileIO
@@ -230,11 +223,11 @@ fun main(): System::Int
         self.assertNotIn("FileIO_t", result)
 
     def test_comma_separated_attributes(self):
-        """[foreign, final] — multiple attributes in one block, comma-separated."""
+        """[pinnable, shareable] — multiple attributes in one block, comma-separated."""
         content = """namespace System
 typealias Int : __builtin_type__<bigint>
 
-class [foreign, final] FileIO
+class [pinnable, shareable] Cell(value: System::Int)
 
 fun main(): System::Int
     ret 0
@@ -296,7 +289,7 @@ object_t* test_counter_add(object_t* _this, object_t* n) {
 namespace System
 typealias Int : __builtin_type__<bigint>
 
-class [foreign, final] Counter
+class [foreign] Counter
     fun [foreign("test_counter_get")] get(): System::Int
     fun [foreign("test_counter_add")] add(n: System::Int): System::Int
 

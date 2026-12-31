@@ -327,7 +327,7 @@ class LazyStubSpec(TypeSpec):
 
 @dataclass(frozen=True)
 class ArrayFieldSpec(TypeSpec):
-    """Declared type of a `[final]` class's trailing variable-length array field:
+    """Declared type of a class's trailing variable-length array field:
     `array: ElemType[lengthField]`. `element` is the element type; `length_field`
     names the sibling `Int32` field giving the element count.
 

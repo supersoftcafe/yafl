@@ -450,8 +450,7 @@ def _coalesce_mutual_group(members: list[s.FunctionStatement],
               for name, captured in union_captures]
     fields_type = t.TupleSpec(line_ref, [t.TupleEntrySpec(name, captured) for name, captured in union_captures])
     parameter = s.DestructureStatement(line_ref, "_", _EMPTY_IMPORTS, {}, (), None, fields_type, fields)
-    attributes = {"final": e.IntegerExpression(line_ref, 1, 32)}
-    declaration = s.ClassStatement(line_ref, class_name, _EMPTY_IMPORTS, attributes, (),
+    declaration = s.ClassStatement(line_ref, class_name, _EMPTY_IMPORTS, {}, (),
                                    parameter, list(methods), [], False, set(), [])
 
     # One shared instance, then one let-binding per method. Sharing keeps the

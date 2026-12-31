@@ -92,7 +92,7 @@ fun fieldTakesAnotherGeneric<A, B>(slot: Slot<A>, link: Slot<B>): Int
 fun fieldFilledWithAnotherGeneric<A, B>(slot: Slot<A>, link: Slot<B>): Slot<A>|None
   ret __builtin_pin_set__(slot, slot.link, link) # wrong: Incorrect type assigned to the field
 
-class [final, mutable] Row<T>(size: Int32, items: T[size])
+class [mutable] Row<T>(size: Int32, items: T[size])
   fun elementTakesConcrete(): Int
     this.items(0i32) := 1 # wrong: Incorrect type assigned to the element
     ret 0

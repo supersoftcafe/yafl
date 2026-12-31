@@ -77,7 +77,8 @@ class ClassStatement(TypeStatement):
         return finder
 
     def occupies_slot(self, member_name: str) -> bool:
-        """Does this member have a vtable slot, and so dispatch virtually?
+        """Does this member have a vtable slot, where a call through an interface
+        looks it up?
 
         Every member the class declares does — including an abstract one, whose
         slot exists with nothing providing it yet. The table is built in
@@ -156,7 +157,7 @@ class ClassStatement(TypeStatement):
     def array_field(self, resolver: g.Resolver) -> LetStatement | None:
         """The trailing variable-length array field (declared `name: Elem[lenField]`),
         or None for an ordinary class. An array class has exactly one — enforced,
-        along with `[final]` and the length field's existence/type, in check()."""
+        along with the length field's existence/type, in check()."""
         for f in self.get_fields(resolver):
             if isinstance(f.declared_type, t.ArrayFieldSpec):
                 return f
@@ -347,8 +348,8 @@ class ClassStatement(TypeStatement):
             foreign_attr = self.attributes.get("foreign")
             if foreign_attr is not None:
                 class_foreign_err = [Error(self.line_ref, "[foreign] on a class takes no argument — instances are returned by foreign functions")]
-            elif "final" not in self.attributes:
-                class_foreign_err = [Error(self.line_ref, "[foreign] classes must also be [final]")]
+            elif self.is_interface:
+                class_foreign_err = [Error(self.line_ref, "an interface cannot be [foreign]")]
             elif self.parameters.flatten():
                 class_foreign_err = [Error(self.line_ref, "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")]
             elif any(not (isinstance(s, FunctionStatement) and "foreign" in s.attributes)
@@ -362,8 +363,8 @@ class ClassStatement(TypeStatement):
         if "linear" in self.attributes:
             if self.attributes.get("linear") is not None:
                 class_linear_err = [Error(self.line_ref, "[linear] takes no arguments")]
-            elif "final" not in self.attributes:
-                class_linear_err = [Error(self.line_ref, "[linear] classes must also be [final]")]
+            elif self.is_interface:
+                class_linear_err = [Error(self.line_ref, "an interface cannot be [linear]")]
             else:
                 class_linear_err = []
         else:
@@ -379,17 +380,14 @@ class ClassStatement(TypeStatement):
                           for tp in self.type_params if "linear" in tp.attributes])
 
         # A trailing variable-length array field (`name: Elem[lenField]`) requires
-        # the class to be [final] (its storage is last in the object, so nothing
-        # may subclass past it) and that `lenField` names an Int32 field of the
-        # class. At most one such field is allowed.
+        # that `lenField` names an Int32 field of the class. At most one such field
+        # is allowed.
         fields = self.get_fields(resolver)
         array_fields = [f for f in fields if isinstance(f.declared_type, t.ArrayFieldSpec)]
         array_err: list[Error] = []
         if array_fields:
             if len(array_fields) > 1:
                 array_err.append(Error(self.line_ref, "a class may have at most one array field"))
-            if "final" not in self.attributes:
-                array_err.append(Error(self.line_ref, "a class with an array field must be [final]"))
             for af in array_fields:
                 len_name = checked_cast(t.ArrayFieldSpec, af.declared_type).length_field
                 matches = [f for f in fields if g.name_matches(f.name, len_name)]

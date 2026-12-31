@@ -1,5 +1,5 @@
 """bootstrap lambdas stage — the post-monomorphisation driver segment must
-produce the same AST as compiler.py:588-625: the lazy segment, then closure conversion — every lambda lifts to a global function, capturing ones to a [final] class whose fields are the captures (untyped captures stay untyped), with paths disambiguating monomorphised copies — lambda_lift
+produce the same AST as compiler.py:588-625: the lazy segment, then closure conversion — every lambda lifts to a global function, capturing ones to a class whose fields are the captures (untyped captures stay untyped), with paths disambiguating monomorphised copies — lambda_lift
 (captures become parameters where the helper is only ever called),
 hoist_nested (closure-vs-global strategy, mutual SCCs coalesced into one
 class), then tail_loop ([tail] bodies wrapped as LoopExpression with each

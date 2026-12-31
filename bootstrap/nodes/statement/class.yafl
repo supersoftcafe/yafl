@@ -278,7 +278,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
     let provided = fold(own, List<String>(), (names, slot) => fold(slot.provides, names, addNameOnce))
     ret concat(own, filter(inherited, (parent) => !contains(provided, parent.name)))
 
-  # Returns true if `memberName` occupies a vtable slot, and so dispatches virtually.
+  # Returns true if `memberName` occupies a vtable slot, where a call through an interface looks it up.
   #
   # Every member the class declares does, own or inherited — including an abstract
   # one, whose slot exists with nothing providing it yet. The slot table is built
@@ -581,30 +581,29 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
         |> (errors) => union(errors, attrErrs(attributes, known, lineRef, isInterface ? "an interface" : "a class"))
         |> (errors) => union(errors, parameterAttrErrs(parameters))
 
-  # A [foreign] class is an opaque handle the runtime hands out: no argument, no
-  # subclasses, no constructor parameters, and nothing but [foreign] methods.
+  # A [foreign] class is an opaque handle the runtime hands out: not an interface,
+  # with no argument, no constructor parameters, and nothing but [foreign] methods.
   fun _foreignClassErrors(): Set<Diagnostic>
     if !hasAttribute("foreign")
       ret noErrs()
     if attrValueOf(attributes, "foreign") is Expression
       ret oneErr(lineRef, "[foreign] on a class takes no argument — instances are returned by foreign functions")
-    if !hasAttribute("final")
-      ret oneErr(lineRef, "[foreign] classes must also be [final]")
+    if isInterface
+      ret oneErr(lineRef, "an interface cannot be [foreign]")
     if !isEmpty(parameters.flattened())
       ret oneErr(lineRef,
           "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")
     ret all(statements, (member) => member is FunctionStatement && member.hasAttribute("foreign")) ? noErrs()
         : oneErr(lineRef, "[foreign] classes may only contain [foreign] methods")
 
-  # Flow analysis follows a linear value through locals, not through an object
-  # graph that may be subclassed: a [linear] class is [final], and takes no
-  # argument.
+  # Flow analysis follows a linear value through locals, not as an interface,
+  # which another class may implement too. [linear] takes no argument.
   fun _linearClassErrors(): Set<Diagnostic>
     if !hasAttribute("linear")
       ret noErrs()
     if attrValueOf(attributes, "linear") is Expression
       ret oneErr(lineRef, "[linear] takes no arguments")
-    ret hasAttribute("final") ? noErrs() : oneErr(lineRef, "[linear] classes must also be [final]")
+    ret isInterface ? oneErr(lineRef, "an interface cannot be [linear]") : noErrs()
 
   # invert_and_merge_slots: a member name provided by more than one slot is
   # overridden ambiguously. (Python also reports a slot with "no implementation",
@@ -629,8 +628,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
           fold(slots, empty, claimed) is None ? oneErr(lineRef, "One or more slots have multiple overrides") : noErrs()
       () => noErrs()
 
-  # The trailing array field: at most one, the class [final], and its length
-  # field an Int32 sibling.
+  # The trailing array field: at most one, and its length field an Int32 sibling.
   fun _arrayFieldErrors(): Set<Diagnostic>
     let arrays = _arrayFields()
 
@@ -641,12 +639,8 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
             : oneErr(array.lineRef, $"array length field '{name}' must be of type Int32")
         () => oneErr(array.lineRef, $"array length field '{name}' is not a field of this class")
 
-    if isEmpty(arrays)
-      ret noErrs()
     let counted = sizeAtLeast(arrays, 2) ? oneErr(lineRef, "a class may have at most one array field") : noErrs()
-    ret (hasAttribute("final") ? counted
-        : union(counted, oneErr(lineRef, "a class with an array field must be [final]")))
-        |> (errors) => fold(arrays, errors, (sofar, array) => union(sofar, lengthField(array)))
+    ret fold(arrays, counted, (errors, array) => union(errors, lengthField(array)))
 
   # A [capacity] field sizes the array's storage past its length: one per class,
   # an Int32, in an array class, and not the length field itself.

@@ -54,7 +54,7 @@ fun main(): System::Int
         # A never-read future of a linear value never consumes it — a
         # linearity error, not a silent leak.
         src = _HDR + """\
-class [linear,final] Tok(v: System::Int)
+class [linear] Tok(v: System::Int)
 
 fun main(): System::Int
   let [future] r = Tok(9)

@@ -18,7 +18,7 @@ from tests.testutil import compile_c_result
 _PRELUDE = """namespace Main
 import System
 
-class [linear,final] Res(x: System::Int)
+class [linear] Res(x: System::Int)
   fun [terminal] fin(): System::None
     ret None
 
@@ -41,7 +41,7 @@ class TestAffineDrop(TestCase):
         # Res2 is linear with NO Drop instance: an unused binding is still the
         # old hard error, not a silent leak.
         src = (_PRELUDE
-               + "class [linear,final] Res2(y: System::Int)\n"
+               + "class [linear] Res2(y: System::Int)\n"
                + "fun main(): System::Int\n"
                + "  let q = Res2(3)\n"
                + "  ret 0\n")

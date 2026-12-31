@@ -163,8 +163,7 @@ def __create_class_from_lambda(lmd: e.LambdaExpression, nme: str, fnc: s.Functio
         parameters = [s.LetStatement(line_ref, name, __empty_imports, {}, (), None, xtype) for name, xtype in fields]
         parameter_type = t.TupleSpec(line_ref, [t.TupleEntrySpec(name, xtype) for name, xtype in fields])
         parameter = s.DestructureStatement(line_ref, "_", __empty_imports, {}, (), None, parameter_type, parameters)
-        attributes = {"final": e.IntegerExpression(line_ref, 1, 32)}
-        xclass = s.ClassStatement(line_ref, nme, __empty_imports, attributes, (), parameter, [fnc], [], False, set(), [])
+        xclass = s.ClassStatement(line_ref, nme, __empty_imports, {}, (), parameter, [fnc], [], False, set(), [])
         return xclass
     else:
         return None

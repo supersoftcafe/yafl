@@ -290,7 +290,7 @@ these "don't flatten me" wrappers, which is convenient.
 same operator — hence a dedicated `Parse<T>` overload rather than reuse.
 
 **Token list vs streaming.** `stdlib/json.yafl` streams bytes from a *linear* `IO`
-handle, which is why its `ParseState` is `[linear,final]` and every step threads
+handle, which is why its `ParseState` is `[linear]` and every step threads
 the handle by hand. A language parser tokenises first into a `List<Token>`, so the
 state collapses to a plain non-linear cursor: free lookahead, free backtracking, no
 linear discipline. The combinator library above assumes this token-list model.

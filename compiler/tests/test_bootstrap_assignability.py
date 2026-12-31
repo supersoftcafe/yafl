@@ -102,11 +102,11 @@ _SOURCE = """namespace Test
 interface Shape<T>
   fun area(s: T): Int
 
-class [final] Circle(radius: Int): Shape<Circle>
+class Circle(radius: Int): Shape<Circle>
 
-class [final] Foo(x: Int)
+class Foo(x: Int)
 
-class [final] Bar(y: Int)
+class Bar(y: Int)
 """
 
 
