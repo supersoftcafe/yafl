@@ -249,14 +249,9 @@ fun _levelsIntoParent(value: RValue, source: TypeSpec, target: TypeSpec, resolve
 # Box a tuple value into a union that holds a single matching tuple member; no
 # match is a pass-through.
 fun _tupleIntoUnion(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
-  fun boxed(variant: TypeSpec): OperationBundle
-    let tupled = emitConversion(value, source, variant, resolver)
-    ret bundleJoin(tupled, _packVariant(mustResult(tupled), variant, target, resolver))
   ret match(matchingTupleVariant(resolver, source, target))
-    # A [final] class member matched structurally: the tuple value already IS
-    # the class's in-union representation.
-    (c: ClassSpec) => _packVariant(value, c, target, resolver)
-    (variant: TypeSpec) => boxed(variant)
+    (variant: TupleSpec) => emitConversion(value, source, variant, resolver)
+        |> (tupled) => bundleJoin(tupled, _packVariant(mustResult(tupled), variant, target, resolver))
     () => _passThrough(value)
 
 # Box a non-union value into the member of `target` that holds it — a `Car`

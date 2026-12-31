@@ -13,8 +13,7 @@ The cases are the ones that actually bite, and each has drawn blood before:
   * a tuple into a union with a matching tuple variant;
   * a NAME-DIRECTED reorder, whose ids are IDENTICAL on both sides (an id is
     positional types only) and which must still rebuild the value;
-  * a [final] class member of a union, represented structurally as its field
-    tuple (this is what simple_classes rewrites it to).
+  * a class member of a union, which a tuple of its fields does not become.
 """
 from __future__ import annotations
 

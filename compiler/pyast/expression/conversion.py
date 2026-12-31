@@ -109,36 +109,15 @@ def _passthrough(value) -> g.OperationBundle:
 
 
 def matching_tuple_variant(source: "t.TupleSpec", target: "t.CombinationSpec",
-                           resolver: g.Resolver) -> "t.TypeSpec | None":
+                           resolver: g.Resolver) -> "t.TupleSpec | None":
     """The unique tuple variant of union `target` that tuple `source` fits, or
     None. THE single home for this match — needs_conversion (the decision),
     coerce (the emission) and lowering/boxing.py (the insertion) all call it.
     More than one match means nominally distinct variants collapsed to one
     structural spec, which simple_classes' union-collision pruning must have
     prevented — assert it."""
-    def class_structural_tuple(v: "t.TypeSpec") -> "t.TypeSpec | None":
-        # A [final] class member is REPRESENTED structurally in unions; a
-        # tuple-typed value (e.g. the class's own inlined construction, whose
-        # type has become the field tuple) must box AS that class member.
-        if not isinstance(v, t.ClassSpec):
-            return None
-        found = resolver.find_type(v.name)
-        if len(found) != 1 or not isinstance(found[0].statement, s.ClassStatement):
-            return None
-        statement = found[0].statement
-        if "final" not in statement.attributes:
-            return None
-        return statement.parameters.get_type()
-
-    matching = []
-    for v in target.repr_members():
-        if isinstance(v, t.TupleSpec) and v.trivially_assignable_from(resolver, source) is True:
-            matching.append(v)
-            continue
-        struct = class_structural_tuple(v)
-        if (isinstance(struct, t.TupleSpec)
-                and struct.trivially_assignable_from(resolver, source) is True):
-            matching.append(v)
+    matching = [v for v in target.repr_members()
+                if isinstance(v, t.TupleSpec) and v.trivially_assignable_from(resolver, source) is True]
     assert len(matching) <= 1, (
         f"ambiguous union boxing: tuple value fits {len(matching)} variants of "
         f"{target.as_unique_id_str()}")
@@ -397,11 +376,6 @@ def _tuple_into_union(value, source: t.TupleSpec, target: t.CombinationSpec,
     variant = matching_tuple_variant(source, target, resolver)
     if variant is None:
         return _passthrough(value)
-    if isinstance(variant, t.ClassSpec):
-        # A [final] class member matched structurally: the tuple value IS the
-        # class's in-union representation already — pack it under the class's
-        # identity (its discriminator), no inner rebuild.
-        return _pack_variant(value, variant, target, resolver)
     tuple_bundle = emit_conversion(value, source, variant, resolver)
     box_bundle = _pack_variant(tuple_bundle.result_var, variant, target, resolver)
     return tuple_bundle + box_bundle

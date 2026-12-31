@@ -72,8 +72,7 @@ def __bound_tuple(source: t.TypeSpec | None, target: t.TypeSpec | None,
     if not isinstance(source, t.TupleSpec):
         return None
     if isinstance(target, t.CombinationSpec):
-        variant = matching_tuple_variant(source, target, resolver)
-        return variant if isinstance(variant, t.TupleSpec) else None
+        return matching_tuple_variant(source, target, resolver)
     if not isinstance(target, t.TupleSpec):
         return None
     if len(target.entries) == 1 and target.entries[0].type is not None:

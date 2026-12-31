@@ -47,6 +47,20 @@ fun main(): Int
 """)
         self.assertEqual(1, len(re.findall(r"\bvtable_lookup\(", c_code)))
 
+    def test_final_says_nothing_on_a_class(self):
+        """A tuple does not become a `Point` in a union, with [final] or without."""
+        def errors(attribute: str) -> str:
+            return compile_errors(f"""namespace Main
+import System
+class {attribute}Point(x: Int, y: Int)
+fun made(n: Int): Point|None
+  ret n > 0 ? (n, n + 1) : None
+fun main(): Int
+  ret made(1) is None ? 0 : 1
+""")
+        self.assertIn("Incorrect type", errors(""))
+        self.assertEqual(errors(""), errors("[final] "))
+
     def test_inherit_from_final_interface_is_error(self):
         """Implementing a [final] interface is a compile error."""
         content = """namespace System
