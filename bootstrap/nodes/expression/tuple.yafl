@@ -14,6 +14,7 @@ import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -112,9 +113,9 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
         () => List()
 
     if any(expressions, (unit) => unit.spread)
-      ret _expandSpreads(this, resolver, expected)
+      ret _expandSpreads(resolver, expected)
 
-    let compiled = _compileEntries(expressions, resolver, slots())
+    let compiled = _compileEntries(resolver, slots())
 
     ret ExprOut(converted(with this(expressions = compiled.entries), expected, resolver), compiled.globals,
         compiled.hints)
@@ -183,82 +184,82 @@ class TupleExpression(lineRef: LineRef, expressions: List<TupleEntryExpression>)
   fun isLiteral(): Bool
     ret all(expressions, (entry) => !entry.spread && isLiteralValue(entry.value))
 
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret fold(expressions, Uses(Dict(), errors),
+        (counted, entry) => usesAfter(counted, entry.value, owed, scope, resolver))
+
   fun renamed(names: Dict<String, String>): Expression|None
     ret any(expressions, (entry) => contains(names, entry.name))
         ? with this(expressions = map(expressions, (entry) => with entry(name = get(names, entry.name) ?? entry.name)))
         : None
+
+  # Compiles each entry to the type that `slots` has for it.
+  fun _compileEntries(resolver: Resolver, slots: List<TupleEntrySpec>): _Entries
+    fun step(sofar: (next: Int, out: _Entries), entry: TupleEntryExpression): (next: Int, out: _Entries)
+      let value = entry.value.compile(resolver, entryAt(slots, sofar.next))
+
+      ret (next = sofar.next + 1,
+          out = _Entries(append(sofar.out.entries, with entry(value = value.expression)),
+              concat(sofar.out.globals, value.globals), mergeHints(sofar.out.hints, value.hints)))
+
+    ret fold(expressions, (next = 0, out = _Entries(List(), List(), noHints())), step).out
+
+  # Compiles a tuple with a spread in it. A `let` works out each value that is spread, once, and the tuple then lists the
+  # fields of it, without their names: `(1, *pair)` becomes
+  #
+  #     let ($spread1$f0, $spread1$f1) = pair; (1, $spread1$f0, $spread1$f1)
+  #
+  # As long as such a value is not known to be a tuple, its spread stays, and the next pass tries again.
+  fun _expandSpreads(resolver: Resolver, expected: TypeSpec|None): ExprOut
+    # `$spread<index>$f<field>@<hash6 of the value's line>`, one per field.
+    fun names(value: Expression, index: Int): List<String>
+      let at = value.position()
+
+      # Every spread value is a tuple by now.
+      let arity = match(value.getType(resolver))
+        (tuple: TupleSpec) => fold(tuple.entries, 0, (count, entry) => count + 1)
+        () => 0
+
+      ret fieldNames($"$spread{index}$f", $"@{hash6(at.filename, at.line, at.offset)}", 0, arity, List())
+
+    fun spread(value: Expression, index: Int): (binder: Statement, references: List<TupleEntryExpression>)
+      let at = value.position()
+      let bound = names(value, index)
+
+      let targets = map<String, Statement>(bound,
+          (name) => LetStatement(at, name, None, List(), List(), List(), None, None, false, "", inventedAt(at)))
+
+      ret (binder = DestructureStatement(at, "_", None, List(), List(), List(), value, None, false, targets),
+          references = map<String, TupleEntryExpression>(bound,
+              (name) => madeEntry("", false, NamedExpression(at, name, List(), None))))
+
+    fun part(sofar: (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>),
+        entry: TupleEntryExpression): (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>)
+      if !entry.spread
+        ret (next = sofar.next + 1, binders = sofar.binders, entries = append(sofar.entries, entry))
+
+      let parts = spread(entry.value, sofar.next)
+
+      ret (next = sofar.next + 1, binders = append(sofar.binders, parts.binder),
+          entries = concat(sofar.entries, parts.references))
+
+    let compiled = _compileEntries(resolver, List())
+
+    if any(compiled.entries, (entry) => entry.spread && !isTupleSpec(entry.value.getType(resolver)))
+      ret ExprOut(with this(expressions = compiled.entries), compiled.globals, compiled.hints)
+
+    let parts = fold(compiled.entries, (next = 0, binders = List<Statement>(), entries = List<TupleEntryExpression>()),
+        part)
+
+    let block = BlockExpression(lineRef, parts.binders, with this(expressions = parts.entries), "")
+    let out = block.compile(resolver, expected)
+    ret with out(globals = concat(compiled.globals, out.globals))
 
 # One entry. `lineRef` is where it is written: its first token, which for `x =
 # 9` is the name `x`. An entry the compiler makes up marks nothing, and is made
 # with `madeEntry`.
 class TupleEntryExpression(name: String, spread: Bool, value: Expression, lineRef: LineRef)
 class _Entries(entries: List<TupleEntryExpression>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
-
-# Each entry compiled toward its slot's type.
-fun _compileEntries(units: List<TupleEntryExpression>, resolver: Resolver, slots: List<TupleEntrySpec>): _Entries
-  fun step(acc: (next: Int, out: _Entries), unit: TupleEntryExpression): (next: Int, out: _Entries)
-    let value = unit.value.compile(resolver, entryAt(slots, acc.next))
-
-    ret (next = acc.next + 1,
-        out = _Entries(append(acc.out.entries, with unit(value = value.expression)),
-            concat(acc.out.globals, value.globals), mergeHints(acc.out.hints, value.hints)))
-
-  let walked = fold(units, (next = 0, out = _Entries(List(), List(), noHints())), step)
-  ret walked.out
-
-# `*x` splices a tuple's fields in, positionally (names never travel through a
-# spread). Each spread value binds ONCE through a destructure, and the rebuilt
-# literal lists the bound fields in its place:
-#
-#     (1, *pair)   =>   { let _ = pair -> ($spread1$f0, $spread1$f1); (1, $spread1$f0, $spread1$f1) }
-#
-# Deferred (returned with its entries compiled but the spread kept) until every
-# spread value's tuple arity is known; the fixpoint retries.
-fun _expandSpreads(tuple: TupleExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
-  # `$spread<idx>$f<i>@<hash6 of the value's line>`, one per field.
-  fun names(value: Expression, index: Int): List<String>
-    let lineRef = value.position()
-
-    # Every spread value is a tuple by now.
-    let arity = match(value.getType(resolver))
-      (tuple: TupleSpec) => fold(tuple.entries, 0, (count, unit) => count + 1)
-      () => 0
-
-    ret fieldNames($"$spread{index}$f", $"@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}", 0, arity, List())
-
-  fun spread(value: Expression, index: Int): (binder: Statement, references: List<TupleEntryExpression>)
-    let lineRef = value.position()
-    let bound = names(value, index)
-
-    let targets = map<String, Statement>(bound,
-        (name) => LetStatement(lineRef, name, None, List(), List(), List(), None, None, false, "", inventedAt(lineRef)))
-
-    ret (binder = DestructureStatement(lineRef, "_", None, List(), List(), List(), value, None, false, targets),
-        references = map<String, TupleEntryExpression>(bound,
-            (name) => madeEntry("", false, NamedExpression(lineRef, name, List(), None))))
-
-  fun part(acc: (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>),
-      unit: TupleEntryExpression): (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>)
-    if !unit.spread
-      ret (next = acc.next + 1, binders = acc.binders, entries = append(acc.entries, unit))
-
-    let parts = spread(unit.value, acc.next)
-
-    ret (next = acc.next + 1, binders = append(acc.binders, parts.binder),
-        entries = concat(acc.entries, parts.references))
-
-  let compiled = _compileEntries(tuple.expressions, resolver, List())
-
-  if any(compiled.entries, (unit) => unit.spread && !isTupleSpec(unit.value.getType(resolver)))
-    ret ExprOut(with tuple(expressions = compiled.entries), compiled.globals, compiled.hints)
-
-  let parts = fold(compiled.entries, (next = 0, binders = List<Statement>(), entries = List<TupleEntryExpression>()),
-      part)
-
-  let out = BlockExpression(tuple.lineRef, parts.binders, with tuple(expressions = parts.entries), "").compile(resolver,
-      expected)
-
-  ret with out(globals = concat(compiled.globals, out.globals))
 
 fun isTupleSpec(spec: TypeSpec|None): Bool
   ret spec is TupleSpec

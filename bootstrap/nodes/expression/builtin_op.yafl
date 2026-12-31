@@ -124,7 +124,10 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
 
   fun generate(resolver: Resolver): OperationBundle
     let name = op.value
-    let arguments = _arguments(this)
+
+    let arguments = match(parameters)
+      (tuple: TupleExpression) => tuple.expressions
+      () => List<TupleEntryExpression>()
 
     fun generic(): OperationBundle
       let operands = parameters.generate(resolver)
@@ -177,9 +180,9 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
   fun label(): String
     ret typeLabel(type)
 
-  # The operation's name is not a child: the walk never visits it.
-  fun dumpChildren(depth: Int, out: String): String|None
-    ret dumpExpression(parameters, depth, dumpExpression(op, depth, out))
+  # Adds the operation's name, which is not a child: the walk never visits it.
+  fun dumpedChildren(): List<Child>
+    ret prepend(ExpressionChild(false, op), children())
 
   fun layout(): Doc
     let entries = match(parameters)
@@ -188,8 +191,3 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
 
     ret cat(text($"__builtin_op__<{builtinTypeText(type)}>"),
         argumentsDoc(TupleExpression(lineRef, prepend(madeEntry("", false, op), entries))))
-
-fun _arguments(operation: BuiltinOpExpression): List<TupleEntryExpression>
-  ret match(operation.parameters)
-    (tuple: TupleExpression) => tuple.expressions
-    () => List()

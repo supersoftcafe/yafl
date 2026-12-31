@@ -112,7 +112,7 @@ class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression
         (message: String) => oneErr(lineRef, message)
 
     fun fieldErrors(): Set<Diagnostic>
-      ret match(_pinSetField(this))
+      ret match(_field())
         (dot: DotExpression) => written(dot)
         () => oneErr(lineRef, $"{_pinSetWhat} takes (obj, obj.field, value): a name, then a field of it")
 
@@ -144,7 +144,7 @@ class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression
         (declaration: ClassStatement) => write(dot, declaration)
         (message: String) => emptyBundle() # unreachable: check()
 
-    ret match(_pinSetField(this))
+    ret match(_field())
       (dot: DotExpression) => field(dot)
       () => emptyBundle() # unreachable: check()
 
@@ -152,15 +152,10 @@ class PinSetExpression(lineRef: LineRef, subject: Expression, target: Expression
     ret cat(text("__builtin_pin_set__"),
         listDoc("(", listOf(expressionDoc(subject), expressionDoc(target), expressionDoc(value)), ")"))
 
-let _pinSetWhat: String = "'__builtin_pin_set__'"
-
-# The field, when the subject is a name and the target a field of that name.
-fun _pinSetField(set: PinSetExpression): DotExpression|None
-  fun ofName(name: String, dot: DotExpression): DotExpression|None
-    ret match(dot.base)
-      (base: NamedExpression) if base.name == name => dot
+  # Returns the field, or None if the subject is not a name or the target is not a field of it.
+  fun _field(): DotExpression|None
+    ret match(subject, target)
+      (name: NamedExpression, dot: DotExpression(base = base: NamedExpression)) if base.name == name.name => dot
       () => None
 
-  ret match(set.subject, set.target)
-    (name: NamedExpression, dot: DotExpression) => ofName(name.name, dot)
-    (name, dot) => None
+let _pinSetWhat: String = "'__builtin_pin_set__'"

@@ -74,10 +74,10 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
       (other, declared) => oneErr(lineRef, "parameter expression must be of TupleType")
 
   fun generate(resolver: Resolver): OperationBundle
-    ret _genNew(this, resolver, false)
+    ret _generate(resolver, false)
 
   fun generatePinned(resolver: Resolver): OperationBundle
-    ret _genNew(this, resolver, true)
+    ret _generate(resolver, true)
 
   fun label(): String
     ret typeLabel(type)
@@ -85,40 +85,40 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
   fun layout(): Doc
     ret argumentsDoc(parameter)
 
-# pinned: the object is born pinned (`new_pinned`).
-fun _genNew(created: NewExpression, resolver: Resolver, pinned: Bool): OperationBundle
-  fun construct(argumentType: TypeSpec, classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
-    let arguments = created.parameter.generate(resolver) |> (bundle) => withPrefix(bundle, "args")
-    let held = StackVariable(specGenerate(argumentType, resolver), "params")
-    let result = StackVariable(specGenerate(classSpec, resolver), "result")
+  # Generates the object, already pinned if `pinned`.
+  fun _generate(resolver: Resolver, pinned: Bool): OperationBundle
+    fun construct(argumentType: TypeSpec, classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
+      let arguments = parameter.generate(resolver) |> (bundle) => withPrefix(bundle, "args")
+      let held = StackVariable(specGenerate(argumentType, resolver), "params")
+      let result = StackVariable(specGenerate(classSpec, resolver), "result")
 
-    fun fieldMove(field: Statement, index: Int): Operation
-      ret _fieldMoveOp(field, classSpec.name, result, held, index, resolver)
+      fun fieldMove(field: Statement, index: Int): Operation
+        ret _fieldMoveOp(field, classSpec.name, result, held, index, resolver)
 
-    fun plain(): OperationBundle
-      let start = arrayOf<Operation>(MoveOperation(Dict(), held, mustResult(arguments), false),
-          NewObjectOperation(Dict(), classSpec.name, result, None, pinned))
+      fun plain(): OperationBundle
+        let start = arrayOf<Operation>(MoveOperation(Dict(), held, mustResult(arguments), false),
+            NewObjectOperation(Dict(), classSpec.name, result, None, pinned))
 
-      let operations = fold(classFields(declaration), (operations = start, index = 0),
-          (sofar, field) => (operations = push<Operation>(sofar.operations, fieldMove(field, sofar.index)),
-              index = sofar.index + 1)).operations
+        let operations = fold(classFields(declaration), (operations = start, index = 0),
+            (sofar, field) => (operations = push<Operation>(sofar.operations, fieldMove(field, sofar.index)),
+                index = sofar.index + 1)).operations
 
-      ret bundleJoin(arguments, bundleFull(listOf(held, result), operations, result))
+        ret bundleJoin(arguments, bundleFull(listOf(held, result), operations, result))
 
-    # An array class pins itself for its fill (Python rejects new_pinned on one).
-    ret match(asPsLetVariant(classArrayField(declaration)))
-      (arrayField: LetStatement) => _genNewArray(declaration, arrayField, classSpec.name, held, mustResult(arguments),
-          result, resolver)
-          |> (filled) => bundleJoin(arguments, filled)
-      () => plain()
+      # An array class pins itself for its fill (Python rejects new_pinned on one).
+      ret match(asPsLetVariant(classArrayField(declaration)))
+        (arrayField: LetStatement) => _genNewArray(declaration, arrayField, classSpec.name, held, mustResult(arguments),
+            result, resolver)
+            |> (filled) => bundleJoin(arguments, filled)
+        () => plain()
 
-  ret match(created.parameter.getType(resolver), created.type)
-    (argumentType: TypeSpec, classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
-      (found: Found) => match(found.statement)
-        (declaration: ClassStatement) => construct(argumentType, classSpec, declaration)
-        (other: Statement) => emptyBundle() # unreachable
-      () => emptyBundle() # unreachable
-    (other, spec) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
+    ret match(parameter.getType(resolver), type)
+      (argumentType: TypeSpec, classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
+        (found: Found) => match(found.statement)
+          (declaration: ClassStatement) => construct(argumentType, classSpec, declaration)
+          (other: Statement) => emptyBundle() # unreachable
+        () => emptyBundle() # unreachable
+      (other, spec) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
 
 fun _fieldMoveOp(field: Statement, cname: String, resultVar: RValue, paramsVar: RValue, index: Int,
     resolver: Resolver): Operation

@@ -69,7 +69,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
         () => None
 
     fun entry(entries: List<TupleEntrySpec>): TypeSpec|None
-      ret match(dotTupleEntry(this, entries))
+      ret match(_positionIn(entries))
         (position: Int) => entryAt(entries, position)
         () => None
 
@@ -156,7 +156,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
     fun memberErrors(): Set<Diagnostic>
       ret match(base.getType(resolver))
         (tuple: TupleSpec) =>
-            dotTupleEntry(this, tuple.entries) is Int ? noErrs() : oneErr(lineRef, $"Could not find field {member}")
+            _positionIn(tuple.entries) is Int ? noErrs() : oneErr(lineRef, $"Could not find field {member}")
         (classSpec: ClassSpec) => classMember(classSpec)
         (enumeration: EnumSpec) => enumField(enumeration)
         () => noErrs()
@@ -261,15 +261,15 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
   fun usedName(): String|None
     ret member
 
-  fun countedUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
+  fun countUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
     ret Uses(countPath(this, owed, resolver), errors)
 
   fun isCheap(): Bool
     ret base.isCheap()
 
-# The position of the tuple entry a read names: by position once names are
-# erased, by name before; None when there is none.
-fun dotTupleEntry(dot: DotExpression, entries: List<TupleEntrySpec>): Int|None
-  ret match(dot.index)
-    (position: Int) => position >= 0 && sizeAtLeast(entries, position + 1) ? position : None
-    () => findIndex(entries, (entry) => entry.name == dot.member)
+  # Returns the position of the entry it reads: `index` once names are erased, and before that the one called `member`.
+  # Returns None if there is no such entry.
+  fun _positionIn(entries: List<TupleEntrySpec>): Int|None
+    ret match(index)
+      (position: Int) => position >= 0 && sizeAtLeast(entries, position + 1) ? position : None
+      () => findIndex(entries, (entry) => entry.name == member)

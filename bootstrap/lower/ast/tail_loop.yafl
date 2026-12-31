@@ -112,7 +112,7 @@ fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Express
   let ownBody = rewriteExpression(body, onExpressions((expression) => expression.withoutParts(false)))
   let total = walkExpression(ownBody, emptyResolver, 0,
       Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
-  let rewritten = withTailJumps(body, name, 0)
+  let rewritten = body.withTailJumps(name, 0)
   if total == 0
     ret (body = None,
         errors = add(errors,
@@ -149,13 +149,6 @@ fun isSelfCall(expression: Expression, name: String): Bool
     (:CallExpression(function = member: DotExpression)) => ofReceiver(member)
     () => false
 
-# Each tail self-call a RecurExpression, with how many so far. The ordinals follow
-# rewrite order — statements before the block value, the true branch before
-# the false, arms in order — the order Python's counter produces.
-fun withTailJumps(expression: Expression, name: String, count: Int): (expression: Expression, count: Int)
-  ret expression.withJumps(name, count) ?? (expression = expression, count = count)
-
-
 # Early returns in tail position: every `ret expr` inside, including inside
 # `if` branches (which are scopes, not blocks), is a tail exit. Other
 # statements run BEFORE the block's result and are left alone.
@@ -169,7 +162,7 @@ fun withReturnJumps(statements: List<Statement>, name: String, count: Int): (sta
 
   fun returned(acc: (statements: List<Statement>, count: Int),
       exit: ReturnStatement): (statements: List<Statement>, count: Int)
-    let value = withTailJumps(exit.value, name, acc.count)
+    let value = exit.value.withTailJumps(name, acc.count)
     ret (statements = append(acc.statements, with exit(value = value.expression)), count = value.count)
 
   fun rewritten(acc: (statements: List<Statement>, count: Int),

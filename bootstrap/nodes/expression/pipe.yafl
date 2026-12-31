@@ -105,14 +105,11 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
       () => CallExpression(place, stage,
           subject is TupleExpression ? subject : oneEntryTuple(subject, subject.position()), None)
 
-  fun shape(): Shape|None
-    ret chainShape(this)
+  fun shape(): Shape
+    ret withStage(subject, "|>", stage)
 
   fun layout(): Doc
-    ret shapeDoc(shapeOf(this))
-
-  fun chain(): Chain|None
-    ret withStage(chainOf(subject), "|>", stage)
+    ret shapeDoc(shape())
 
 # The name of a pipeline's intermediate is `$pipe@<position hash>`, which no
 # source can write, so nothing in the piped value can resolve to it.
@@ -120,15 +117,10 @@ let _pipeTemporaryPrefix = "$pipe@"
 
 # How many `_` placeholders a call stage's arguments hold.
 fun placeholderCount(stage: Expression): Int
-  ret match(_stageArguments(stage))
-    (tuple: TupleExpression) => fold(tuple.expressions, 0, (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
-    () => 0
-
-# Returns a call stage's arguments.
-fun _stageArguments(stage: Expression): TupleExpression|None
   ret match(stage)
-    (:CallExpression(parameter = arguments: TupleExpression)) => arguments
-    () => None
+    (:CallExpression(parameter = tuple: TupleExpression)) => fold(tuple.expressions, 0,
+        (count, entry) => count + (_isHole(entry.value) ? 1 : 0))
+    () => 0
 
 fun _isHole(expression: Expression): Bool
   ret match(expression)

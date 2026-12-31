@@ -132,12 +132,23 @@ fun _renameBoundNames(body: Expression, parameters: Set<String>, suffix: String)
       () => names
 
   fun boundInArms(names: Set<String>, node: Expression): Set<String>
-    ret fold(node.binders(), names, (bound, pattern) => bindsName(pattern.name) ? add(bound, pattern.name) : bound)
+    ret match(node)
+      (matched: MatchExpression) => fold(matched.binders(), names,
+          (bound, pattern) => bindsName(pattern.name) ? add(bound, pattern.name) : bound)
+      () => names
 
   let renames = foldExpression(body, boundLet, boundInArms, parameters)
       |> (bound) => fold(bound, Dict<String, String>(), (renaming, name) => put(renaming, name, name + suffix))
-  ret rewriteExpression(body,
-      Rewrite((node) => node.renamedLocal(renames), keepSpec, (statement) => _renamedLet(statement, renames)))
+
+  # Renames uses and patterns alone. A construction's fields have the same
+  # names as its constructor's parameters, and have to keep them.
+  fun renamed(node: Expression): Expression|None
+    ret match(node)
+      (name: NamedExpression) => name.renamed(renames)
+      (matched: MatchExpression) => matched.renamedBinders(renames)
+      () => None
+
+  ret rewriteExpression(body, Rewrite(renamed, keepSpec, (statement) => _renamedLet(statement, renames)))
 
 
 # ══ inlinability ════════════════════════════════════════════════════════════

@@ -280,7 +280,7 @@ fun _checkFunction(function: FunctionStatement, receiver: TypeSpec|None, resolve
 # A function/lambda body: every linear binding discharged once.
 fun _analyzeScope(body: Expression, env: Dict<String, Owed>, line: LineRef, scope: Resolver, resolver: Resolver,
     errors: Set<Diagnostic>): Set<Diagnostic>
-  let counted = countUses(body, env, scope, resolver, errors)
+  let counted = body.countUses(env, scope, resolver, errors)
   ret fold(sort(keys(env)), counted.errors,
       (acc, name) => _discharge(name, _envLeaves(env, name, resolver), counted.counts, line, true, acc))
 
@@ -294,21 +294,9 @@ fun _envLeaves(env: Dict<String, Owed>, name: String, resolver: Resolver): Set<S
 
 # ══ the count flow analysis ═════════════════════════════════════════════════
 
-# Per-execution-path consumption of `env`'s obligations by `expression`.
-fun countUses(expression: Expression, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
-    errors: Set<Diagnostic>): Uses
-  fun child(counted: Uses, one: Child): Uses
-    ret match(one)
-      (part: ExpressionChild) => usesAfter(counted, part.expression, env, scope, resolver)
-      (part: EntryChild) => usesAfter(counted, part.entry.value, env, scope, resolver)
-      () => counted
-
-  ret expression.countedUses(env, scope, resolver, errors) ?? fold(expression.children(), Uses(Dict(), errors), child)
-
-
 # `first`'s counts plus those of `expression`, counted after it.
 fun usesAfter(first: Uses, expression: Expression, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver): Uses
-  let next = countUses(expression, env, scope, resolver, first.errors)
+  let next = expression.countUses(env, scope, resolver, first.errors)
   ret with next(counts = addedCounts(first.counts, next.counts))
 
 fun isLinearFunction(env: Dict<String, Owed>, name: String): Bool
@@ -386,14 +374,14 @@ fun countArm(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: 
 fun _countGuardedBody(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
     errors: Set<Diagnostic>): Uses
   if isEmpty(arm.lets)
-    ret countUses(arm.body, env, scope, resolver, errors)
+    ret arm.body.countUses(env, scope, resolver, errors)
   let lets = _countSuffix(arm.lets, env, scope, resolver, None, List(), errors)
   let letsEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, _Value(local.spec)))
   let guard = match(arm.guard)
-    (present: Expression) => countUses(present, letsEnv, scope, resolver, lets.counted.errors)
+    (present: Expression) => present.countUses(letsEnv, scope, resolver, lets.counted.errors)
     () => Uses(Dict(), lets.counted.errors)
   let head = addedCounts(lets.counted.counts, guard.counts)
-  let body = countUses(arm.body, letsEnv, scope, resolver, guard.errors)
+  let body = arm.body.countUses(letsEnv, scope, resolver, guard.errors)
   let owned = Set(map(lets.locals, (local) => local.name))
   let own = mergedUses(_owned(addedCounts(head, body.counts), owned), _owned(head, owned), arm.lineRef, body.errors)
   let ownChecked = fold(lets.locals, own.errors,
@@ -436,7 +424,7 @@ fun _countSuffix(statements: List<Statement>, env: Dict<String, Owed>, scope: Re
     (statement: Statement) => _countStatement(statement, dropOne(statements), env, scope, resolver, trailing, locals,
         errors)
     () => match(trailing)
-      (value: Expression) => _Suffix(countUses(value, env, scope, resolver, errors), locals)
+      (value: Expression) => _Suffix(value.countUses(env, scope, resolver, errors), locals)
       () => _Suffix(Uses(Dict(), errors), locals)
 
 fun _countStatement(statement: Statement, rest: List<Statement>, env: Dict<String, Owed>, scope: Resolver,
@@ -456,7 +444,7 @@ fun _countStatement(statement: Statement, rest: List<Statement>, env: Dict<Strin
 
   fun initialised(value: Expression|None, checked: Set<Diagnostic>): Uses
     ret match(value)
-      (present: Expression) => countUses(present, env, scope, resolver, checked)
+      (present: Expression) => present.countUses(env, scope, resolver, checked)
       () => Uses(Dict(), checked)
 
   fun nested(function: FunctionStatement): Set<Diagnostic>
@@ -467,7 +455,7 @@ fun _countStatement(statement: Statement, rest: List<Statement>, env: Dict<Strin
 
   # A FRESH linear value produced and dropped leaks.
   fun discarded(action: ActionStatement): Uses
-    let counted = countUses(action.action, env, scope, resolver, errors)
+    let counted = action.action.countUses(env, scope, resolver, errors)
     ret _exprIsLinear(action.action, scope, resolver)
         ? with counted(errors = add(counted.errors,
             Diagnostic(action.lineRef, "linear value is discarded; bind it and consume it")))
@@ -485,13 +473,13 @@ fun _countStatement(statement: Statement, rest: List<Statement>, env: Dict<Strin
         |> (grown) => after(initialised(variable.defaultValue, _checkDeferred(variable, env, resolver, errors)),
             grown.env, grown.locals)
     # Terminates this path; anything after it is unreachable.
-    (returned: ReturnStatement) => _Suffix(countUses(returned.value, env, scope, resolver, errors), locals)
+    (returned: ReturnStatement) => _Suffix(returned.value.countUses(env, scope, resolver, errors), locals)
     # A statement-expression may consume a linear binding (`io.close()`).
     (action: ActionStatement) => after(discarded(action), env, locals)
     # The subject and the stored value are each evaluated once; storing a
     # linear value into a field moves it, exactly as passing it on. An element
     # target (an ArrayReadExpression) counts whole: its subject and its index.
-    (assigned: FieldAssignStatement) => after(usesAfter(countUses(_assignedSubject(assigned), env, scope, resolver,
+    (assigned: FieldAssignStatement) => after(usesAfter(_assignedSubject(assigned).countUses(env, scope, resolver,
         errors), assigned.value, env, scope, resolver), env, locals)
     (branch: IfStatement) => _Suffix(_countIf(branch, rest, env, scope, resolver, trailing, errors), locals)
     # A nested type declaration is checked as its own scope.
@@ -549,7 +537,7 @@ fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, Owed>
   let headScope = ifScope(branch, scope)
   let lets = _countSuffix(branch.lets, env, headScope, resolver, None, List(), errors)
   let headEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, _Value(local.spec)))
-  let condition = countUses(branch.condition, headEnv, headScope, resolver, lets.counted.errors)
+  let condition = branch.condition.countUses(headEnv, headScope, resolver, lets.counted.errors)
   let head = addedCounts(lets.counted.counts, condition.counts)
   let whenTrue = countStatementList(branch.trueBlock, None, headEnv, blockScope(branch.trueBlock, headScope), resolver,
       condition.errors)

@@ -85,18 +85,17 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
     ret fold(fieldArguments, noErrs(), (errors, argument) => union(errors, argument.value.check(resolver, None)))
 
   fun generate(resolver: Resolver): OperationBundle
-    ret _genNewEnum(this, resolver, false)
+    ret _generate(resolver, false)
 
   fun generatePinned(resolver: Resolver): OperationBundle
-    ret _genNewEnum(this, resolver, true)
+    ret _generate(resolver, true)
 
-  # Shows the names only, sorted: the values are deliberately not dumped
-  # (astdump.py prints the dict's keys).
+  # Shows the fields' names, sorted, without their values, as astdump.py does.
   fun label(): String
     ret $"{rootName}|{leafName}|{join(sort(map(fieldArguments, (argument) => argument.name)), ",")}"
 
-  fun dumpChildren(_depth: Int, out: String): String|None
-    ret out
+  fun dumpedChildren(): List<Child>
+    ret List()
 
   fun layout(): Doc
     ret text(leafName)
@@ -122,20 +121,19 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
     ret with this(rootName = specialisedName(rootName, typeParameters),
         leafName = specialisedName(leafName, typeParameters), typeParameters = List())
 
+  # Generates the value, already pinned if `pinned`.
+  fun _generate(resolver: Resolver, pinned: Bool): OperationBundle
+    fun construct(rootSpec: TypeSpec): OperationBundle
+      ret classifyRepr(rootSpec, resolver)
+          |> (repr) => reprConstructEnumValue(repr, leafName, fieldArguments, resolver, pinned)
+
+    ret match(findEnum(resolver, rootName))
+      (root: EnumStatement) => match(root.enumSpec)
+        (rootSpec: TypeSpec) => construct(rootSpec)
+        () => emptyBundle() # unreachable: compile always fills enumSpec before generate
+      () => emptyBundle() # unreachable
+
 # One constructor argument: the declared field's name, and the argument. Never a
 # bare name: what renames expressions rewrites this one like any other (Python's
 # NewEnumExpression.field_args dict entry).
 class FieldArgument(name: String, value: Expression)
-
-fun _genNewEnum(created: NewEnumExpression, resolver: Resolver, pinned: Bool): OperationBundle
-  fun construct(rootSpec: TypeSpec): OperationBundle
-    let arguments = created.fieldArguments
-
-    ret classifyRepr(rootSpec, resolver)
-        |> (repr) => reprConstructEnumValue(repr, created.leafName, arguments, resolver, pinned)
-
-  ret match(findEnum(resolver, created.rootName))
-    (root: EnumStatement) => match(root.enumSpec)
-      (rootSpec: TypeSpec) => construct(rootSpec)
-      () => emptyBundle() # unreachable: compile always fills enumSpec before generate
-    () => emptyBundle() # unreachable

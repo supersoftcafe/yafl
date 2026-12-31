@@ -2,8 +2,8 @@
 # layout the language has (issue #91).
 #
 # It prints the tree the parser built, before fixupProgram (parseWhole), and
-# picks the SHORTEST spelling of every node — so what the parser desugared
-# comes back as the sugar:
+# picks the SHORTEST form of every node — so what the parser desugared comes
+# back as the sugar:
 #
 #   a ? b : false            a && b          a ? true : b      a || b
 #   match(x) (_: T) => true; () => false     x is T  (and x !is T)
@@ -13,10 +13,10 @@
 #
 # A function body that is one value is `=> e` when the function declares no
 # return type and that takes at most two lines; otherwise it is a block
-# ending in `ret e` — whichever way the source spelled it.
+# ending in `ret e` — whichever way the source has it.
 #
 # Parentheses appear only where precedence needs them. Literals print as they
-# were spelled. Names lose the `@hash` the parser gave each declaration.
+# were written. Names lose the `@hash` the parser gave each declaration.
 #
 # The printer leaves a position marker (`anchor`) just before the break ahead
 # of each statement, list item and pipeline stage; comments.yafl puts the
@@ -392,12 +392,12 @@ let precedencePostfix = 14
 
 
 fun expressionDoc(x: Expression): Doc
-  ret shapeDoc(shapeOf(x))
+  ret shapeDoc(x.shape())
 
 # An operand: bracketed when looser than `min`, or when it ends in a lambda
 # whose body would swallow what follows it.
 fun operandDoc(x: Expression, min: Int, followed: Bool): Doc
-  let s = shapeOf(x)
+  let s = x.shape()
   ret _shapePrec(s) < min || followed && _endsOpen(s) ? cat(text("("), shapeDoc(s), text(")")) : shapeDoc(s)
 
 # What a node prints as, once its sugar is recovered.
@@ -413,27 +413,20 @@ enum Shape
 # One pipeline stage: its operator (`|>` or `?>`) and what it applies.
 class [final] Stage(stOp: String, stFn: Expression)
 
-fun shapeOf(x: Expression): Shape
-  ret x.shape() ?? ShOther(x)
-
 
 # ── pipelines ────────────────────────────────────────────────────────────────
 # A written pipeline prints as one; so does a chain of three or more nested
 # single-argument calls (USER RULING #91), from the innermost argument out:
 # f(g(h(x))) is x |> h |> g |> f.
 
-class Chain(first: Expression, stages: List<Stage>)
+# Returns the pipeline `subject |> applied`, or with `?>`. If `subject` is a
+# pipeline too, they are one.
+fun withStage(subject: Expression, operator: String, applied: Expression): Shape
+  let stage = Stage(operator, applied)
 
-fun chainShape(x: Expression): Shape|None
-  ret x.chain() ?> (chain: Chain) => ShChain(chain.first, chain.stages)
-
-# Returns the chain a node ends: its head, and the stages applied to it in
-# order.
-fun chainOf(x: Expression): Chain
-  ret x.chain() ?? Chain(x, List())
-
-fun withStage(chain: Chain, operator: String, applied: Expression): Chain
-  ret with chain(stages = append(chain.stages, Stage(operator, applied)))
+  ret match(subject.shape())
+    (before: ShChain) => with before(chStages = append(before.chStages, stage))
+    () => ShChain(subject, listOf(stage))
 
 # Once a chain wraps, every stage is on its own line, four in.
 fun _chainDoc(h: Expression, stages: List<Stage>): Doc
@@ -450,7 +443,7 @@ fun _stageDocs(stages: List<Stage>): List<Doc>
 # though the parser nests the second stage inside the lambda.
 fun _lastStageDocs(s: Stage): List<Doc>
   ret match(s.stFn)
-    (lm: LambdaExpression) => match(shapeOf(lm.expression))
+    (lm: LambdaExpression) => match(lm.expression.shape())
       (c: ShChain) => prepend(_stageDoc(s,
           cat(parametersDoc(lm.parameters, lm.returnType), text(" => "), operandDoc(c.chHead, precedenceBind, true))),
           _stageDocs(c.chStages))
@@ -477,11 +470,11 @@ fun _shapePrec(s: Shape): Int
 # anything printed after it.
 fun _endsOpen(s: Shape): Bool
   ret match(s)
-    (b: ShBinary) => _endsOpen(shapeOf(b.bRight))
-    (u: ShUnary) => _endsOpen(shapeOf(u.uOperand))
-    (t: ShTernary) => _endsOpen(shapeOf(t.tElse))
+    (b: ShBinary) => _endsOpen(b.bRight.shape())
+    (u: ShUnary) => _endsOpen(u.uOperand.shape())
+    (t: ShTernary) => _endsOpen(t.tElse.shape())
     (c: ShChain) => match(head(takeLastOne(c.chStages)))
-      (st: Stage) => _endsOpen(shapeOf(st.stFn))
+      (st: Stage) => _endsOpen(st.stFn.shape())
       () => false
     (o: ShOther) => o.oExpr is LambdaExpression
     () => false
@@ -512,7 +505,7 @@ class [final] Link(lkOp: String, lkOperand: Expression)
 
 # The leftmost operand of a run, and each operator after it with its operand.
 fun _binaryRun(b: ShBinary): (first: Expression, links: List<Link>)
-  ret match(shapeOf(b.bLeft))
+  ret match(b.bLeft.shape())
     (l: ShBinary) if l.bPrec == b.bPrec => _binaryRun(l)
         |> (r) => (first = r.first, links = append(r.links, Link(b.bOp, b.bRight)))
     () => (first = b.bLeft, links = listOf(Link(b.bOp, b.bRight)))
@@ -553,7 +546,7 @@ fun _ternaryLines(t: ShTernary): (first: _TernaryLine, rest: List<_TernaryLine>)
   ret (first = _TernaryLine(t.tCond, t.tThen), rest = _elseLines(t.tElse))
 
 fun _elseLines(x: Expression): List<_TernaryLine>
-  ret match(shapeOf(x))
+  ret match(x.shape())
     (t: ShTernary) => prepend(_TernaryLine(t.tCond, t.tThen), _elseLines(t.tElse))
     () => listOf(_TernaryLine(None, x))
 
@@ -580,7 +573,7 @@ fun arrowDoc(body: Expression): Doc
   fun whole(moved: Doc, wrapped: Doc): Doc
     ret fewer(group(cat(text(" =>"), nest(4, cat(anchorBreak(body.start()), line(), moved)))),
         breakNest(arrow, wrapped, 4))
-  ret match(shapeOf(body))
+  ret match(body.shape())
     (t: ShTernary) => whole(_ternaryDoc(t, false), _ternaryDoc(t, true))
     (b: ShBinary) => whole(_binaryDoc(b, false), _binaryDoc(b, true))
     () => breakNest(arrow, expressionDoc(body), 4)

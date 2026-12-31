@@ -21,7 +21,6 @@ import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
-import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Nodes::Statement::Control
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -245,8 +244,8 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
     ret cat(text("match"), argumentsDoc(subject),
         nest(2, cat(flatMap(arms, (arm) => listOf(anchorBreak(arm.lineRef), hardLine(), armDoc(arm))))))
 
-  # `x is T` is the two-arm match the parser built: the typed arm, then the else.
-  fun shape(): Shape|None
+  # Returns an `x is T` if it is the two-arm match that the parser makes of one: the typed arm, then the else.
+  fun shape(): Shape
     # Returns true if `value` is written as the truth value `wanted`.
     fun isTruth(value: Expression, wanted: Bool): Bool
       ret match(value.truth())
@@ -257,7 +256,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
       ret isTruth(first, true) && isTruth(second, false) || isTruth(first, false) && isTruth(second, true)
 
     if !exactly(arms, 2)
-      ret None
+      ret ShOther(this)
 
     ret match(head(arms), head(dropOne(arms)))
       (typed: MatchArm, otherwise: MatchArm) => match(typed.pattern.typeSpec)
@@ -268,8 +267,8 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
             && typed.guard is None
             && otherwise.guard is None
             && areOpposite(typed.body, otherwise.body) => ShIs(subject, spec, isTruth(typed.body, false))
-        () => None
-      () => None
+        () => ShOther(this)
+      () => ShOther(this)
 
   # Returns every pattern, at every depth: each is where the name it binds is
   # declared.
@@ -284,18 +283,19 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
 
   # The subject, then each arm as an alternative path: the arms' counts must
   # agree.
-  fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
     fun arm(acc: (merged: Uses, first: Bool), one: MatchArm): (merged: Uses, first: Bool)
       let counted = countArm(one, owed, scope, resolver, acc.merged.errors)
 
       ret (merged = acc.first ? counted : mergedUses(acc.merged.counts, counted.counts, lineRef, counted.errors),
           first = false)
 
-    let before = countUses(subject, owed, scope, resolver, errors)
+    let before = subject.countUses(owed, scope, resolver, errors)
     let merged = fold(arms, (merged = Uses(Dict(), before.errors), first = true), arm).merged
     ret with merged(counts = addedCounts(before.counts, merged.counts))
 
-  fun renamedLocal(renames: Dict<String, String>): Expression|None
+  # Returns a copy with its patterns' names changed to those that `renames` gives for them.
+  fun renamedBinders(renames: Dict<String, String>): MatchExpression
     ret with this(arms = map(arms, (arm) => with arm(pattern = renamedPattern(arm.pattern, renames))))
 
   # A drop goes in each arm that does not consume it when others do. The subject
@@ -318,9 +318,9 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
         replacement = with this(arms = map(arms,
             (arm) => consuming(arm) ? arm : with arm(body = withDrops(arm.body, listOf(variable))))))
 
-  fun withJumps(name: String, count: Int): (expression: Expression, count: Int)|None
+  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
     fun rewritten(acc: (arms: List<MatchArm>, count: Int), arm: MatchArm): (arms: List<MatchArm>, count: Int)
-      let body = withTailJumps(arm.body, name, acc.count)
+      let body = arm.body.withTailJumps(name, acc.count)
       ret (arms = append(acc.arms, with arm(body = body.expression)), count = body.count)
 
     let done = fold(arms, (arms = List<MatchArm>(), count = count), rewritten)

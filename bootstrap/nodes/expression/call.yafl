@@ -127,8 +127,17 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
         () => None
 
     fun notCallable(given: TypeSpec, calleeType: String): Diagnostic
+      fun errorFor(name: NamedExpression): Diagnostic
+        let candidates = findData(resolver, name.name).items
+
+        if isEmpty(candidates)
+          ret Diagnostic(lineRef, $"no function named {_backTicked(bareOfUnique(name.name))} is in scope")
+
+        ret _noOverloadError(lineRef, name.name, CallableSpec(lineRef, given, None),
+            map(candidates, candidateSignature))
+
       ret match(function)
-        (name: NamedExpression) => _namedCallError(this, name, given, resolver)
+        (name: NamedExpression) => errorFor(name)
         () => Diagnostic(lineRef, $"the value being called is not a function (its type is {calleeType})")
 
     # The callee resolved to one function, and its parameters do not take these
@@ -201,9 +210,10 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
   fun layout(): Doc
     ret cat(operandDoc(function, precedencePostfix, true), argumentsDoc(parameter))
 
-  # An operator-named call with its operator's arity is the operator; a chain of
-  # calls is a pipeline.
-  fun shape(): Shape|None
+  # Returns the operator, such as `left + right`, if the call has an operator's name and number of arguments.
+  # `value ?> stage` is a pipeline, and so are three or more calls inside one another: `h(g(f(x)))` is
+  # `x |> f |> g |> h`.
+  fun shape(): Shape
     fun ofTwo(operator: String, left: Expression, right: Expression): Shape|None
       if operator == "[]"
         ret ShIndex(left, right)
@@ -216,62 +226,58 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
       let level = _binaryPrecedence(operator)
       ret level < 0 ? None : ShBinary(operator, left, right, level)
 
-    fun operation(operator: String): Shape|None
-      let arguments = _positionalArguments(parameter)
+    let arguments = _positionalArguments(parameter)
 
+    fun operation(operator: String): Shape|None
       ret match(head(arguments), head(dropOne(arguments)))
         (only: Expression, :None) => _isUnaryOperator(operator) ? ShUnary(operator, only) : None
         (left: Expression, right: Expression) if exactly(arguments, 2) => ofTwo(operator, left, right)
         () => None
 
     let operator = match(function)
+      (name: NamedExpression) if name.name == "`?>`" && exactly(arguments, 2) => withStage(forceNth(arguments, 0), "?>",
+          forceNth(arguments, 1))
       (name: NamedExpression) if isEmpty(name.typeParameters) => operation(_operatorOf(name.name))
       () => None
 
-    ret operator ?? chainShape(this)
-
-  # `value ?> stage` is a stage of a pipeline, and so is each of three or more
-  # single-argument plain calls, one in the argument of another.
-  fun chain(): Chain|None
-    fun depth(expression: Expression): Int
-      ret match(_singleArgumentCall(expression))
-        (call: (function: Expression, argument: Expression)) => 1 + depth(call.argument)
-        () => 0
-
-    # Builds it from the innermost argument out.
-    fun chained(expression: Expression): Chain
-      ret match(_singleArgumentCall(expression))
-        (call: (function: Expression, argument: Expression)) => withStage(chained(call.argument), "|>", call.function)
-        () => Chain(expression, List())
-
-    let arguments = _positionalArguments(parameter)
-
-    let isBind = match(function)
-      (name: NamedExpression) => name.name == "`?>`" && exactly(arguments, 2)
-      () => false
-
-    if isBind
-      ret withStage(chainOf(forceNth(arguments, 0)), "?>", forceNth(arguments, 1))
-
-    ret depth(this) >= 3 ? chained(this) : None
+    let pipeline = _pipeline()
+    ret operator ?? (sizeAtLeast(pipeline.chStages, 3) ? pipeline : ShOther(this))
 
   # A method call `receiver.method(arguments)` passes the receiver as `this`:
   # counting the method-access dot would read it as a borrow, so the receiver
   # itself is counted. Calling a [linear] function parameter is its one use.
-  fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
     ret match(function)
-      (dot: DotExpression) => usesAfter(countUses(dot.base, owed, scope, resolver, errors), parameter, owed, scope,
+      (dot: DotExpression) => usesAfter(dot.base.countUses(owed, scope, resolver, errors), parameter, owed, scope,
           resolver)
       (name: NamedExpression) if isLinearFunction(owed, name.name) => usesAfter(Uses(countPath(name, owed, resolver),
           errors), parameter, owed, scope, resolver)
       () => countArguments(function, parameter, owed, scope, resolver,
-          countUses(function, owed, scope, resolver, errors))
+          function.countUses(owed, scope, resolver, errors))
 
-  fun withJumps(name: String, count: Int): (expression: Expression, count: Int)|None
+  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
     ret match(parameter)
       (arguments: TupleExpression) if isSelfCall(this, name) => (expression = RecurExpression(lineRef,
           map(arguments.expressions, (entry) => entry.value), count), count = count + 1)
-      () => None
+      () => (expression = this, count = count)
+
+  # Returns `h(g(f(x)))` as the pipeline `x |> f |> g |> h`. A call can be a stage if it is of a plain function, not of an
+  # operator, and has one argument that is not a tuple, as a pipeline would spread that over the parameters. Any other
+  # call is a pipeline with no stages.
+  fun _pipeline(): ShChain
+    let isPlain = match(function)
+      (name: NamedExpression) => _operatorOf(name.name) == ""
+      () => function is DotExpression
+
+    fun applied(before: ShChain): ShChain
+      ret with before(chStages = append(before.chStages, Stage("|>", function)))
+
+    let arguments = _positionalArguments(parameter)
+
+    ret match(isPlain && exactly(arguments, 1) ? forceNth(arguments, 0) : None)
+      (:TupleExpression|None) => ShChain(this, List())
+      (call: CallExpression) => applied(call._pipeline())
+      (argument: Expression) => applied(ShChain(argument, List()))
 
 # What a call was lowered from (CallExpression.origin). Error reporting reads it
 # to phrase its message and point at the source the user wrote.
@@ -352,12 +358,6 @@ fun _noOverloadError(line: LineRef, name: String, shape: CallableSpec, types: Li
     (other: TypeSpec) => Diagnostic(line, $"{shown} is not a function — it is a {typeStr(other)}")
     () => noneFits
 
-fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, resolver: Resolver): Diagnostic
-  let cands = findData(resolver, nm.name).items
-  if isEmpty(cands)
-    ret Diagnostic(c.lineRef, $"no function named {_backTicked(bareOfUnique(nm.name))} is in scope")
-  ret _noOverloadError(c.lineRef, nm.name, CallableSpec(c.lineRef, ptype, None), map(cands, candidateSignature))
-
 # The positional entries of an argument tuple, or nothing when any entry is
 # named or spread (those print as a call).
 fun _positionalArguments(parameter: Expression): List<Expression>
@@ -365,27 +365,6 @@ fun _positionalArguments(parameter: Expression): List<Expression>
     (tuple: TupleExpression) if all(tuple.expressions, (entry) => entry.name == "" && !entry.spread) =>
         map(tuple.expressions, (entry) => entry.value)
     () => List()
-
-# Returns the two parts of `f(argument)`, when f is a plain function (not an
-# operator) and the argument is one positional value that is not itself a tuple —
-# a piped tuple spreads into the arguments, so `(a, b) |> h` is not `h((a, b))`.
-fun _singleArgumentCall(expression: Expression): (function: Expression, argument: Expression)|None
-  fun plain(function: Expression): Bool
-    ret match(function)
-      (name: NamedExpression) => _operatorOf(name.name) == ""
-      (:DotExpression) => true
-      () => false
-
-  fun single(call: CallExpression): (function: Expression, argument: Expression)|None
-    let arguments = _positionalArguments(call.parameter)
-    ret match(head(arguments))
-      (only: Expression) if plain(call.function) && isEmpty(dropOne(arguments)) && only !is TupleExpression =>
-          (function = call.function, argument = only)
-      () => None
-
-  ret match(expression)
-    (call: CallExpression) => single(call)
-    () => None
 
 # A backticked operator name's operator, or "".
 fun _operatorOf(name: String): String

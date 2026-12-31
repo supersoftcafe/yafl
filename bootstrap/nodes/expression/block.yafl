@@ -116,7 +116,7 @@ class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expr
       (wanted: TypeSpec) => expected
       () => getType(resolver)
 
-    let tag = _blockTag(this)
+    let tag = _exitTag()
     let nested = localScope(statements, RGen(resolver, FrBlock(tag, slotType)))
     let before = generateStatements(statements, nested, None, "")
 
@@ -179,7 +179,7 @@ class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expr
   # statements, then the trailing construction born pinned — only the plain
   # statements-then-value shape.
   fun generatePinned(resolver: Resolver): OperationBundle
-    let frame = FrBlock(_blockTag(this), value.getType(resolver))
+    let frame = FrBlock(_exitTag(), value.getType(resolver))
     let nested = localScope(statements, RGen(resolver, frame))
     let before = generateStatements(statements, nested, None, "")
 
@@ -198,7 +198,7 @@ class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expr
   fun layout(): Doc
     ret letsThenDoc(statements, value)
 
-  fun countedUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses|None
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
     ret countStatementList(statements, value, owed, innerScope(scope), resolver, errors)
 
   fun opened(): Opened|None
@@ -206,14 +206,14 @@ class BlockExpression(lineRef: LineRef, statements: List<Statement>, value: Expr
 
   # Its value is in tail position, and so is every `ret` of its statements that
   # ends this block.
-  fun withJumps(name: String, count: Int): (expression: Expression, count: Int)|None
+  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
     let before = withReturnJumps(statements, name, count)
-    let last = withTailJumps(value, name, before.count)
+    let last = value.withTailJumps(name, before.count)
     ret (expression = with this(statements = before.statements, value = last.expression), count = last.count)
 
-fun _blockTag(block: BlockExpression): String
-  ret length(block.tag) == 0 ? $"blk@{hash6(block.lineRef.filename, block.lineRef.line, block.lineRef.offset)}"
-      : block.tag
+  # Returns `tag`, or a name made from the block's place if it has none yet.
+  fun _exitTag(): String
+    ret length(tag) == 0 ? $"blk@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}" : tag
 
 # Can control reach the end of these statements, or does every path through
 # them `return`?

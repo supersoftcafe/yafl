@@ -41,6 +41,7 @@ import Bootstrap::Lsp::Positions
 import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
 import Bootstrap::Lsp::Workspace
+import Bootstrap::Nodes::Expression
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -92,8 +93,10 @@ fun placed(places: Dict<String, Place>, name: String, at: LineRef,
 # A match's arms each declare their names, at every depth.
 fun _armsDeclared(places: Dict<String, Place>, expression: Expression,
     pathOf: (:String): String): Dict<String, Place>
-  ret fold(expression.binders(), places,
-      (found: Dict<String, Place>, pattern: MatchPattern) => placed(found, pattern.name, pattern.nameAt, pathOf))
+  ret match(expression)
+    (matched: MatchExpression) => fold(matched.binders(), places,
+        (found, pattern) => placed(found, pattern.name, pattern.nameAt, pathOf))
+    () => places
 
 # Every use in the converged `statements`, and every declaration as a use of
 # itself; with the type names in `parsed`, resolved over `root`.
@@ -106,10 +109,12 @@ fun uses(statements: List<Statement>, parsed: List<Statement>, root: Resolver): 
       |> (everything) => _usesIndexed(everything)
 
 fun _usedIn(found: List<Use>, expression: Expression): List<Use>
-  ret match(expression.usedName())
-    (name: String) => _notedUse(found, name, expression.position())
-    () => fold(expression.binders(), found,
-        (inArms: List<Use>, pattern: MatchPattern) => _notedUse(inArms, pattern.name, pattern.nameAt))
+  ret match(expression)
+    (matched: MatchExpression) => fold(matched.binders(), found,
+        (inArms, pattern) => _notedUse(inArms, pattern.name, pattern.nameAt))
+    () => match(expression.usedName())
+      (name: String) => _notedUse(found, name, expression.position())
+      () => found
 
 
 # Every type named in a parsed statement, in that statement's scope: its
