@@ -38,8 +38,11 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CompileTypes
 
-# What compiling one statement or several gives: the statements, any global statements that their code needs, and what
-# they show of the types of the names they use.
+# What compiling a statement gives: the statement, any global statements that its code needs, and what it shows of the
+# types of the names it uses.
+class CompiledStatement(statement: Statement, globals: List<Statement>, hints: Dict<String, List<Hint>>)
+
+# The same for several statements, in order, with their globals and hints joined.
 class CompiledStatements(statements: List<Statement>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 
@@ -155,13 +158,13 @@ fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<Els
 
 # ── lists and optional results ──────────────────────────────────────────────
 
-fun compileStmts(statements: List<Statement>, resolver: Resolver, returnType: TypeSpec|None): CompiledStatements
+fun compileStatements(statements: List<Statement>, resolver: Resolver, returnType: TypeSpec|None): CompiledStatements
   ret fold(statements, CompiledStatements(List(), List(), noHints()),
-      (before, statement) => _joined(before, statement.compile(resolver, returnType)))
+      (before, statement) => _withStatement(before, statement.compile(resolver, returnType)))
 
-fun _joined(before: CompiledStatements, after: CompiledStatements): CompiledStatements
-  ret CompiledStatements(concat(before.statements, after.statements), concat(before.globals, after.globals),
-      mergeHints(before.hints, after.hints))
+fun _withStatement(before: CompiledStatements, one: CompiledStatement): CompiledStatements
+  ret CompiledStatements(append(before.statements, one.statement), concat(before.globals, one.globals),
+      mergeHints(before.hints, one.hints))
 
 # control.py::inner_functions_marked. A scope inside a function, its functions
 # marked INNER: each establishes no trait scope of its own (it carries no
@@ -187,7 +190,7 @@ fun compileScoped(statements: List<Statement>, outer: Resolver, retType: TypeSpe
   fun [tail] next(rest: List<Statement>, acc: CompiledStatements): CompiledStatements
     ret match(head(rest))
       (statement: Statement) => statement.compile(blockScope(concat(acc.statements, rest), outer), retType)
-          |> (one) => next(dropOne(rest), _joined(acc, one))
+          |> (one) => next(dropOne(rest), _withStatement(acc, one))
       () => acc
 
   ret next(statements, CompiledStatements(List(), List(), noHints()))

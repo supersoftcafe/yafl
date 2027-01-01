@@ -263,17 +263,17 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
   # Each node, root and variants alike, gets an EnumSpec whose valid leaves are
   # ITS OWN subtree's. Both derived caches are compare=False metadata: equality
   # ignores them, so the layout settling never keeps the loop spinning.
-  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatements
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatement
     let scope = innerScope(outer)
     let compiledParameters = parameters.compiled(scope)
-    let compiled = compileStmts(variants, scope, None)
+    let compiled = compileStatements(variants, scope, None)
     # Derived equality: a qualifying enum brings its BasicEquality instance with
     # it, placed right after it, once, since an enum that has an instance no
     # longer qualifies. Synthesis reads only names and leaves, which compiling
     # does not change.
     let derived = derivesEquality(scope, name) ? listOf(derivedInstance(this)) : List<Statement>()
-    let typed = with this(parameters = compiledParameters.destructure, variants = compiled.statements)
-    ret CompiledStatements(listOf<Statement>(typed.withLayout()),
+    ret CompiledStatement(
+        (with this(parameters = compiledParameters.destructure, variants = compiled.statements)).withLayout(),
         concat(concat(compiledParameters.globals, compiled.globals), derived), noHints())
 
   # Returns the root of an enum with its layout worked out: the root's name, the SHARED

@@ -471,7 +471,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
   # Baz<Int>). Both tables ground one inheritance level per PASS (a parent's own
   # tables settled on an earlier pass) and both are program identity, so the
   # fixpoint is not done until they are.
-  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatements
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatement
     let scope = genericScope(outer)
     let inherited = parentsOrErrors(scope)
 
@@ -513,10 +513,9 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
     # class wrote is only a name.
     let resolved = with this(implements = map(inherited, (found) => found.spec),
         allParents = fold(inherited, List<TypeSpec>(), closure))
-    let members = compileStmts(withOwnerWheres(statements, traitParameters), resolved.innerScope(outer), None)
-    let typed = with resolved(parameters = compiledParameters.destructure, traitParameters = wheres.psSpecs,
-        statements = stripOwnerWheres(members.statements, traitParameters), allSlots = slots)
-    ret CompiledStatements(listOf<Statement>(typed),
+    let members = compileStatements(withOwnerWheres(statements, traitParameters), resolved.innerScope(outer), None)
+    ret CompiledStatement(with resolved(parameters = compiledParameters.destructure, traitParameters = wheres.psSpecs,
+        statements = stripOwnerWheres(members.statements, traitParameters), allSlots = slots),
         concat(compiledParameters.globals, concat(wheres.psGlobals, members.globals)), noHints())
 
 
