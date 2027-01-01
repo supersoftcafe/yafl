@@ -8,7 +8,7 @@
 #                                               variant-wise mix
 #
 # directly after the enum — emitted by the enum's own compile, inside the
-# fixpoint (compileEnum asks derivesEquality). The internals are
+# fixpoint (EnumStatement.compile asks derivesEquality). The internals are
 # representation-aware at codegen, so nothing forces boxing. A user instance
 # suppresses derivation.
 #
@@ -21,7 +21,7 @@
 # BasicMath<Int> provides BasicEquality<Int> through the interface closure.
 # Anything no instance covers — unions, function types, generic
 # instantiations — blocks; `TypeSpec` never derives because LineRef has no
-# instance, so eqSpec keeps sole ownership of spec equality.
+# instance, so its `equals` keeps sole ownership of spec equality.
 #
 # One exception (#136): a member whose type is an enum, at any level, needs
 # its root declaration to have equality. The synthesised `==` on two Pay1s
@@ -42,6 +42,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -72,7 +73,7 @@ fun derivedInstance(declaration: EnumStatement): Statement
   let tag = hash6(line.filename, line.line, line.offset)
   let owner = split(simpleName(declaration.name), "::") |> (parts) => join(dropLastOne(parts), "::")
   let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
-  let pattern = NamedSpec(line, "System::BasicEquality", listOf(NamedSpec(line, declaration.name, List())))
+  let pattern = NamedSpec(line, "System::BasicEquality", listOf<TypeSpec>(NamedSpec(line, declaration.name, List())))
   let leaves = _leaves(declaration, List()) ?? List()
   ret TraitInstanceStatement(line, name, declaration.imports, List(), List(), List(), true, pattern,
       listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)))
@@ -221,7 +222,7 @@ fun _providers(statements: List<Statement>, resolver: Resolver): List<_Provider>
 # binding — or it is a candidate enum, assumed to while the fixpoint runs. A
 # level of an enum is not its root (#136).
 fun _hasEquality(spec: TypeSpec, ok: Set<String>, providers: List<_Provider>, resolver: Resolver): Bool
-  let unique = uid(spec)
+  let unique = spec.uniqueId() ?? ""
 
   fun holds(constraint: TypeSpec, mapping: List<Binding>): Bool
     ret match(constraint)
@@ -235,7 +236,7 @@ fun _hasEquality(spec: TypeSpec, ok: Set<String>, providers: List<_Provider>, re
     ret match(provider)
       (monomorphised: _Monomorphised) => monomorphised.unique == unique
       (covers: _Covers) => match(patternBinding(covers.pattern, spec, covers.parameters, resolver))
-        (mapping: List<Binding>) => uid(substitute(covers.pattern, mapping)) == unique
+        (mapping: List<Binding>) => isSameType(substitute(covers.pattern, mapping), spec)
             && all(covers.wheres, (constraint) => holds(constraint, mapping))
         () => false
 

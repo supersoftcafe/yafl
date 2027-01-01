@@ -47,6 +47,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 
@@ -316,42 +317,9 @@ fun _walkPatternField<S>(state: S, field: MatchField, holder: Resolver,
 
 fun _walkSpecChildren<S>(spec: TypeSpec, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: TypeSpec, changed: Bool)
-  ret match(spec)
-    (callable: CallableSpec) => _walkSpec(callable.parameters, resolver, state, walk)
-        |> (parameters) => (parameters, _walkSpecOptional(callable.result, resolver, parameters.state, walk))
-        |> (parameters, returned) => (state = returned.state,
-            result = with callable(parameters = parameters.result, result = returned.result),
-            changed = parameters.changed || returned.changed)
-    (stub: LazyStubSpec) => _walkSpecOptional(stub.targetType, resolver, state, walk)
-        |> (target) => (state = target.state, result = with stub(targetType = target.result), changed = target.changed)
-    (arrayField: ArrayFieldSpec) => _walkSpec(arrayField.element, resolver, state, walk)
-        |> (element) => (state = element.state, result = with arrayField(element = element.result),
-            changed = element.changed)
-    (classSpec: ClassSpec) => _walkSpecs(classSpec.typeParameters, resolver, state, walk)
-        |> (parameters) => (state = parameters.state, result = with classSpec(typeParameters = parameters.result),
-            changed = parameters.changed)
-    (enumSpec: EnumSpec) => _walkSpecs(enumSpec.typeParameters, resolver, state, walk)
-        |> (parameters) => (state = parameters.state, result = with enumSpec(typeParameters = parameters.result),
-            changed = parameters.changed)
-    (combination: CombinationSpec) => _walkSpecs(combination.types, resolver, state, walk)
-        |> (members) => (state = members.state, result = with combination(types = members.result),
-            changed = members.changed)
-    (tuple: TupleSpec) => _walkEntries(tuple.entries, resolver, state, walk)
-        |> (entries) => (state = entries.state, result = with tuple(entries = entries.result),
-            changed = entries.changed)
-    (:BuiltinSpec) => (state = state, result = spec, changed = false)
-    (named: NamedSpec) => _walkSpecs(named.typeParameters, resolver, state, walk)
-        |> (parameters) => (state = parameters.state, result = with named(typeParameters = parameters.result),
-            changed = parameters.changed)
-    (:GenericPlaceholderSpec) => (state = state, result = spec, changed = false)
-
-fun _walkEntry<S>(state: S, entry: TupleEntrySpec, resolver: Resolver,
-    walk: Walk<S>): (state: S, result: TupleEntrySpec, changed: Bool)
-  ret _walkSpecOptional(entry.type, resolver, state, walk)
-      |> (entryType) => (entryType, _walkExpressionOptional(entry.default, resolver, entryType.state, walk))
-      |> (entryType, initialiser) => (state = initialiser.state,
-          result = with entry(type = entryType.result, default = initialiser.result),
-          changed = entryType.changed || initialiser.changed)
+  let children = _walkChildren(spec, resolver, state, walk)
+  ret (state = children.state, result = children.changed ? spec.withChildren(children.result) : spec,
+      changed = children.changed)
 
 
 # ── optionals and lists ──────────────────────────────────────────────────────
@@ -377,10 +345,6 @@ fun _walkStatements<S>(statements: List<Statement>, resolver: Resolver, state: S
 fun _walkSpecs<S>(specs: List<TypeSpec>, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: List<TypeSpec>, changed: Bool)
   ret _walkList(specs, state, (itemState, item) => _walkSpec(item, resolver, itemState, walk))
-
-fun _walkEntries<S>(entries: List<TupleEntrySpec>, resolver: Resolver, state: S,
-    walk: Walk<S>): (state: S, result: List<TupleEntrySpec>, changed: Bool)
-  ret _walkList(entries, state, (itemState, item) => _walkEntry(itemState, item, resolver, walk))
 
 # rw.seq: each element in order; the ORIGINAL list when none changed. The new
 # list is started only at the first change, from the unchanged prefix.

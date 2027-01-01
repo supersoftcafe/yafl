@@ -20,6 +20,8 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 
@@ -32,10 +34,8 @@ fun _needsConversion(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bo
   # An uninhabited source (Never) is dead code, but its SHAPE must still change
   # unless the target is identical.
   if isNever(source)
-    ret uid(source) != uid(target)
-  let sourceId = uid(source)
-  let targetId = uid(target)
-  if sourceId == "" || targetId == ""
+    ret !isSameType(source, target)
+  if source.uniqueId() is None || target.uniqueId() is None
     ret _bindsByName(resolver, source, target) # not ground yet — ask again
 
   # Tuple-into-tuple is decided by the field BINDING, BEFORE the id shortcut: a
@@ -50,8 +50,8 @@ fun _needsConversion(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bo
       if !tupleSingle(target)
         ret false
       ret match(entryTypeAt(target, 0))
-        (entry: TypeSpec) => uid(entry) == "" ? false
-            : uid(entry) == sourceId || isUnion(entry) && hasMatchingVariant(resolver, source, entry)
+        (entry: TypeSpec) => !(entry.uniqueId() is None)
+            && (isSameType(entry, source) || isUnion(entry) && hasMatchingVariant(resolver, source, entry))
         () => false
 
     if wrapsWhole()
@@ -62,8 +62,8 @@ fun _needsConversion(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bo
       # Reorder and/or default fill, but only of fields that FIT. A
       # conversion's type reports its target, so wrapping a tuple holding a
       # mis-typed field hid it from the receiver's check.
-      (binding: List<Int>) => !isIdentityBinding(binding) ? triTrue(assignableFrom(resolver, target, source))
-          : sourceId != targetId
+      (binding: List<Int>) => !isIdentityBinding(binding) ? triTrue(target.isAssignableFrom(resolver, source))
+          : !isSameType(source, target)
               && zipFold(sources, targets, false,
                   (any, from, to) => any || needsConversion(resolver, from.type, to.type))
       () => false # not assignable — not our call
@@ -72,7 +72,7 @@ fun _needsConversion(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bo
     if isTuple(source)
       # A tuple that fits one of the union's tuple variants BOXES into it; a
       # 1-tuple that genuinely WRAPS a union value unwraps to its element.
-      ret hasMatchingVariant(resolver, source, target) || _isWrapperOf(source, targetId)
+      ret hasMatchingVariant(resolver, source, target) || _isWrapperOf(source, target)
     # Two distinct union ids ⇒ widening / re-slotting, but only a genuine
     # WIDENING (every source member assignable into the target) is a
     # conversion. Anything else must NOT wrap: the conversion node reports the
@@ -85,7 +85,7 @@ fun _needsConversion(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bo
 
   if isTuple(source) && isTuple(target)
     ret tupleIntoTuple()
-  if sourceId == targetId
+  if isSameType(source, target)
     ret false
   # A 1-tuple and its element are one TYPE with two REPRESENTATIONS (the tuple
   # is a one-field struct), so a non-tuple source must WRAP. A wider tuple with
@@ -97,7 +97,7 @@ fun _needsConversion(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bo
   if isUnion(source) && levelsOf(source, target)
     ret true
   # A genuine 1-tuple WRAPPER of the target: unwrap.
-  ret _isWrapperOf(source, targetId)
+  ret _isWrapperOf(source, target)
 
 # A tuple whose fields bind into `target` OUT OF PLACE (by name, or with a
 # default filled in) is a conversion even inside a generic template, where
@@ -112,14 +112,14 @@ fun _bindsByName(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bool
     if !isUnion(target)
       ret None
     let fits = filter(reprMembersOf(unionMembers(target)),
-        (v) => isTuple(v) && triTrue(assignableFrom(resolver, v, source)))
+        (v) => isTuple(v) && triTrue(v.isAssignableFrom(resolver, source)))
     ret exactly(fits, 1) ? head(fits) : None
 
   if !isTuple(source)
     ret false
   ret match(nameBound())
     (tuple: TypeSpec) => match(bindTupleEntries(tupleEntries(tuple), entryNames(tupleEntries(source))))
-      (binding: List<Int>) => !isIdentityBinding(binding) && triTrue(assignableFrom(resolver, tuple, source))
+      (binding: List<Int>) => !isIdentityBinding(binding) && triTrue(tuple.isAssignableFrom(resolver, source))
       () => false
     () => false
 
@@ -149,7 +149,7 @@ fun levelsOf(source: TypeSpec, target: TypeSpec): Bool
 fun matchingTupleVariant(resolver: Resolver, source: TypeSpec, target: TypeSpec): TupleSpec|None
   fun fitting(found: TupleSpec|None, member: TypeSpec): TupleSpec|None
     ret match(member)
-      (tuple: TupleSpec) if triTrue(assignableFrom(resolver, tuple, source)) => tuple
+      (tuple: TupleSpec) if triTrue(tuple.isAssignableFrom(resolver, source)) => tuple
       () => found
 
   let none: TupleSpec|None = None
@@ -173,10 +173,10 @@ fun tupleSingle(sp: TypeSpec): Bool
 fun entryTypeAt(sp: TypeSpec, index: Int): TypeSpec|None
   ret entryAt(tupleEntries(sp), index)
 
-# A genuine 1-tuple wrapper of the type with id `id`.
-fun _isWrapperOf(source: TypeSpec, id: String): Bool
+# A genuine 1-tuple wrapper of the type `inner`.
+fun _isWrapperOf(source: TypeSpec, inner: TypeSpec): Bool
   if !isTuple(source) || !tupleSingle(source)
     ret false
   ret match(entryTypeAt(source, 0))
-    (entry: TypeSpec) => uid(entry) == id
+    (entry: TypeSpec) => isSameType(entry, inner)
     () => false

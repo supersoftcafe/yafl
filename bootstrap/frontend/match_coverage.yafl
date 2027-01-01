@@ -23,9 +23,10 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
@@ -116,7 +117,7 @@ fun _typeCovers(pt: TypeSpec, vt: TypeSpec, sp: Space, resolver: Resolver): Set<
       (e2: EnumSpec) => match(pt)
         (pe: EnumSpec) => Set(filter(sp.keys, (k) => contains(pe.validLeafNames, k)))
         (x: TypeSpec) => Set<String>()
-      (:CombinationSpec) => filter(sp.members, (member) => triTrue(assignableFrom(resolver, pt, member.typeSpec)))
+      (:CombinationSpec) => filter(sp.members, (member) => triTrue(pt.isAssignableFrom(resolver, member.typeSpec)))
           |> (members) => Set(map(members, (member) => member.uid))
       (x: TypeSpec) => Set<String>()
 
@@ -129,7 +130,7 @@ fun canMatch(pt: TypeSpec, vt: TypeSpec, resolver: Resolver): Bool
     ret match(space(vt, listOf<TypeSpec|None>(pt), resolver))
       (sp: Space) => !isEmpty(_typeCovers(pt, vt, sp, resolver))
       () => true
-  ret !triFalse(assignableFrom(resolver, vt, pt)) || !triFalse(assignableFrom(resolver, pt, vt))
+  ret !triFalse(vt.isAssignableFrom(resolver, pt)) || !triFalse(pt.isAssignableFrom(resolver, vt))
 
 # Whether a pattern matches every value of its value's type: no values
 # compared, no type narrower than the value's, and every field's pattern
@@ -138,7 +139,7 @@ fun _irrefutable(p: MatchPattern, resolver: Resolver): Bool
   if !isEmpty(p.values)
     ret false
   let typeOk = match(p.typeSpec, p.valueType)
-    (pt: TypeSpec, vt: TypeSpec) => triTrue(assignableFrom(resolver, pt, vt))
+    (pt: TypeSpec, vt: TypeSpec) => triTrue(pt.isAssignableFrom(resolver, vt))
     (pt: TypeSpec, :None) => false
     () => true
   ret typeOk && _fieldsIrrefutable(p, resolver)

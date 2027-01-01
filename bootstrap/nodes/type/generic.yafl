@@ -1,0 +1,57 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Format::Layout
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Resolver
+
+# A generic type is the `T` of a declaration such as `class Box<T>`, where nothing has taken its place yet.
+class GenericPlaceholderSpec(lineRef: LineRef, name: String, isLinear: Bool): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "GenericPlaceholderSpec"
+
+  fun label(): String
+    ret $"G({name})"
+
+  fun layout(): Doc
+    ret text(bareOf(name))
+
+  fun description(): String
+    ret bareOfUnique(name)
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (generic: GenericPlaceholderSpec) => name == generic.name && isLinear == generic.isLinear
+      () => false
+
+  # It is a real type inside its owner's scope, but has no layout, and so no
+  # unique id, until it is bound.
+  fun isConcrete(): Bool
+    ret true
+
+  fun generate(_resolver: Resolver): CType
+    ret VoidType() # unreachable: every generic has been replaced by then
+
+  # A candidate-side placeholder has not been bound yet: it MIGHT accept this
+  # right after substitution. Undecided, never a blanket false, which would
+  # filter a valid generic candidate out of overload resolution.
+  fun isAssignableFrom(_resolver: Resolver, right: TypeSpec): Bool|None
+    ret match(right)
+      (supplied: GenericPlaceholderSpec) => name == supplied.name || None
+      () => None
+
+  fun uniqueId(): String|None
+    ret None
+
+  fun identity(): TypeId
+    ret TiPlaceholder(name)

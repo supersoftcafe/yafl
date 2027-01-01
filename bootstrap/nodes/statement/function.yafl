@@ -8,7 +8,6 @@ import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckExpr
@@ -24,6 +23,7 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -188,7 +188,7 @@ class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStat
     let result = compileSpecOpt(returnType, scope)
     let declaredResult = specOf(result)
     let compiledParameters = parameters.compiled(scope)
-    let wheres = compileParams(traitParameters, scope)
+    let wheres = compileTypes(traitParameters, scope)
     # The body scope reads the PASS-INPUT parameters (Python's __body_resolver
     # closes over self.parameters): a type the parameters resolved THIS pass only
     # becomes visible to the body on the NEXT pass, and the fixpoint's pass count
@@ -213,11 +213,11 @@ class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStat
           scope)
       () => declaredResult
     ret CompiledStatement(with this(parameters = typedParameters, body = exprOf(body), returnType = finalResult,
-        traitParameters = wheres.psSpecs, returnInferred = declared || !settled ? returnInferred : hasBody),
+        traitParameters = wheres.types, returnInferred = declared || !settled ? returnInferred : hasBody),
         globalsOfSpec(result)
             |> (globals) => concat(globalsOf(body), globals)
             |> (globals) => concat(globals, compiledParameters.globals)
-            |> (globals) => concat(globals, wheres.psGlobals),
+            |> (globals) => concat(globals, wheres.globals),
         hintsWithout(hints, namesOf(parameters.flattened()), Set(map(typeParameters, (generic) => generic.name))))
 
   fun _hasDeclaredResult(): Bool
@@ -406,7 +406,7 @@ class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStat
     # tuple root and unpacks off it.
     fun unpacked(target: BindingStatement, index: Int): OperationBundle
       ret match(target)
-        (inner: DestructureStatement) => StackVariable(specGenerate(inner.tupleType(), scope), inner.name)
+        (inner: DestructureStatement) => StackVariable(inner.tupleType().generate(scope), inner.name)
             |> (root) => withPrefix(inner.unpackedFrom(root, scope), $"p{index}")
         () => emptyBundle()
 

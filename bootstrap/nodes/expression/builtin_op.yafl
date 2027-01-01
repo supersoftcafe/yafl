@@ -8,7 +8,6 @@ import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckExpr
@@ -16,13 +15,12 @@ import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
-import Bootstrap::Types::CompileTypes
-import Bootstrap::Types::Generate
 
 # `__builtin_op__<bigint>("integer_add", left, right)` is an operation that is built into the language. `op` is its
 # name, and `type` is the type of its result. The library is made with these: `+` on an `Int` is a function that uses
@@ -36,7 +34,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
 
   fun equals(other: Expression): Bool
     ret match(other)
-      (operation: BuiltinOpExpression) => eqSpec(type, operation.type)
+      (operation: BuiltinOpExpression) => type.equals(operation.type)
           && op.equals(operation.op)
           && parameters.equals(operation.parameters)
           && samePlace(lineRef, operation.lineRef)
@@ -59,8 +57,8 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
     let compiled = parameters.compile(resolver, None)
     # The declared type may be a full spec (new_pinned's T): compiled so its
     # name resolves like any declared type.
-    let declared = compileSpec(type, resolver)
-    let out = with this(type = declared.soSpec, parameters = compiled.expression)
+    let declared = type.compile(resolver)
+    let out = with this(type = declared.type, parameters = compiled.expression)
 
     fun compared(name: String, left: Int, right: Int): Expression
       ret BoolExpression(out.lineRef,
@@ -90,7 +88,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
             && exactly(tuple.expressions, 2) => operands(name, tuple.expressions)
         (builtin, other) => None
 
-    let globals = concat(compiled.globals, declared.soGlobals)
+    let globals = concat(compiled.globals, declared.globals)
 
     ret match(folded())
       (literal: Expression) => with compiled(expression = literal, globals = globals)
@@ -131,7 +129,7 @@ class BuiltinOpExpression(lineRef: LineRef, type: TypeSpec, op: StringExpression
 
     fun generic(): OperationBundle
       let operands = parameters.generate(resolver)
-      let call = RuntimeInvoke(name, mustResult(operands), specGenerate(type, resolver))
+      let call = RuntimeInvoke(name, mustResult(operands), type.generate(resolver))
       ret bundleJoin(operands, bundleValue(call))
 
     # `__builtin_op__<T>("new_pinned", C(...))`: the construction C, its heap

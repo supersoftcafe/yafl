@@ -16,7 +16,7 @@ own idea of what a hole is:
 | `join(a, b)` | `join` | set union (branch arms) | branch_type, coalesce |
 | `branch_type` + `fits_shape` | `branchType` + `fitsShape` | arm typing, unbound-shape filling | match, ternary, coalesce |
 | `hints.verdict` | `verdict` | reconcile a parameter's upper and lower bounds | inferred params |
-| `trivially_assignable_from` | `assignableFrom` | three-valued assignability | 38 call sites |
+| `trivially_assignable_from` | `isAssignableFrom` | three-valued assignability | 38 call sites |
 
 The bugs found while moving `derive_eq` into the compile walk (2026-09-24/25)
 all sit in the gaps between these:

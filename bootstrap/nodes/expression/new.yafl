@@ -7,7 +7,6 @@ import System::Containers
 import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
@@ -17,10 +16,10 @@ import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
-import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Generate
 
 # This makes an object of a class. A program can't write one: it calls `Box(2)`, a function that the compiler makes for
@@ -35,7 +34,7 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
   fun equals(other: Expression): Bool
     ret match(other)
       (new: NewExpression) =>
-          eqSpec(type, new.type) && parameter.equals(new.parameter) && samePlace(lineRef, new.lineRef)
+          type.equals(new.type) && parameter.equals(new.parameter) && samePlace(lineRef, new.lineRef)
       () => false
 
   fun children(): List<Child>
@@ -54,14 +53,14 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
         (tuple: TupleSpec) => tuple
         (other: TypeSpec) => None
 
-    let declared = compileSpec(type, resolver)
-    let argument = parameter.compile(resolver, tupleOf(declared.soSpec))
+    let declared = type.compile(resolver)
+    let argument = parameter.compile(resolver, tupleOf(declared.type))
 
-    ret with argument(expression = converted(with this(type = declared.soSpec, parameter = argument.expression),
-        expected, resolver), globals = concat(declared.soGlobals, argument.globals))
+    ret with argument(expression = converted(with this(type = declared.type, parameter = argument.expression),
+        expected, resolver), globals = concat(declared.globals, argument.globals))
 
   fun check(resolver: Resolver, _expected: TypeSpec|None): Set<Diagnostic>
-    let errors = union(checkSpec(type, resolver), parameter.check(resolver, None))
+    let errors = union(type.check(resolver), parameter.check(resolver, None))
 
     if !isEmpty(errors)
       ret errors
@@ -92,8 +91,8 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
   fun _generate(resolver: Resolver, pinned: Bool): OperationBundle
     fun construct(argumentType: TypeSpec, classSpec: ClassSpec, declaration: ClassStatement): OperationBundle
       let arguments = parameter.generate(resolver) |> (bundle) => withPrefix(bundle, "args")
-      let held = StackVariable(specGenerate(argumentType, resolver), "params")
-      let result = StackVariable(specGenerate(classSpec, resolver), "result")
+      let held = StackVariable(argumentType.generate(resolver), "params")
+      let result = StackVariable(classSpec.generate(resolver), "result")
 
       fun fieldMove(field: LetStatement, index: Int): Operation
         ret _fieldMoveOp(field, classSpec.name, result, held, index, resolver)
@@ -135,7 +134,7 @@ fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar:
     resultVar: RValue, resolver: Resolver): OperationBundle
   fun fill(afSpec: ArrayFieldSpec): OperationBundle
     let parameters = cs.parameters.flattened()
-    let elemCtype = specGenerate(afSpec.element, resolver)
+    let elemCtype = afSpec.element.generate(resolver)
     let arrIdx = findIndex(parameters, (field) => field.elementType() is TypeSpec) ?? -1 # arrayField already found one
     let lenIdx = findIndex(parameters, (field) => nameMatches(field.name, afSpec.lengthField))
         ?? -1 # check() guarantees it

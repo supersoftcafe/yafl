@@ -1,12 +1,7 @@
-# bootstrap/specs.yafl — the TypeSpec representations, ported from
-# compiler/pyast/typespec/specs.py. This is the ONE type tree: the parser
-# builds the unresolved subset of it, and the compile fixpoint refines those
-# in place — a NamedSpec becomes a ClassSpec/EnumSpec/BuiltinSpec once its name resolves.
-#
-# Ported here: the spec tree, as_unique_id_str (THE structural identity used
-# for layout, mangling and union dedup), is_concrete, repr_members with the
-# union flattening/subsumption rules, and bind_tuple_entries (the one binding
-# shared by assignability, unification, conversion and calls).
+# What is common to the kinds of types, from compiler/pyast/typespec/specs.py: the entries of a tuple, what makes two
+# types the same, the members of a union (repr_members) and how the entries of one tuple go with those of another
+# (bind_tuple_entries). Each kind of type is a class in bootstrap/nodes/type/. There is ONE type tree: the parser builds
+# a NamedSpec for a name, and compiling puts the class, enum or builtin type that it stands for in its place.
 namespace Bootstrap::Ast::Specs
 
 import System
@@ -19,33 +14,11 @@ import Bootstrap::Driver::Cli
 import Bootstrap::Driver::Main
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types::Algebra
 
 
-# ── the spec tree ────────────────────────────────────────────────────────────
-
-# TypeSpec is recursive, hence boxed — and every boxed enum carries the hidden
-# hash slot by default, so the deep structural hash the memo keys need is
-# O(fanout) per node and computed once per object — see
-# lower/ast/complex_enums.yafl (CeKey) and plan §3b/§4.
-enum TypeSpec(lineRef: LineRef)
-  enum BuiltinSpec(typeName: String)
-  enum NamedSpec(name: String, typeParameters: List<TypeSpec>)
-  enum ClassSpec(name: String, typeParameters: List<TypeSpec>)
-
-  # path: the declaration this type IS — the variant names from the root
-  # down to it (empty for the root). Part of identity; members are the fields
-  # declared along it, and the value fits every prefix (a parent).
-  enum EnumSpec(rootName: String, validLeafNames: List<String>, allLeafNames: List<String>,
-      typeParameters: List<TypeSpec>, path: List<String>)
-
-  enum GenericPlaceholderSpec(name: String, isLinear: Bool)
-  enum CallableSpec(parameters: TypeSpec, result: TypeSpec|None)
-  enum CombinationSpec(types: List<TypeSpec>)
-  enum TupleSpec(entries: List<TupleEntrySpec>)
-  enum ArrayFieldSpec(element: TypeSpec, lengthField: String)
-  enum LazyStubSpec(targetType: TypeSpec|None)
+# ── the entries of a type ────────────────────────────────────────────────────────────
 
 class TupleEntrySpec(name: String, type: TypeSpec|None, default: Expression|None)
 class EnumFieldSpec(name: String, type: TypeSpec)
@@ -53,88 +26,18 @@ class EnumFieldSpec(name: String, type: TypeSpec)
 
 # ── structural identity ─────────────────────────────────────────────────────
 
-# as_unique_id_str: "" while a spec is not yet ground. Every layout, name mangle
-# and union dedup reads identity through this.
-fun uid(sp: TypeSpec): String
-  # A union's identity is its SORTED member ids (set semantics: `A|B` and `B|A`
-  # are the same type), so the order they are gathered in is not observable.
-  fun union(combination: CombinationSpec): String
-    ret match(mapAll(reprMembers(combination), _groundUid))
-      (ids: List<String>) => $"union({join(sort(ids), ",")})"
-      () => ""
+# Returns true if they are one type, and no part of either is unknown.
+fun isSameType(left: TypeSpec, right: TypeSpec): Bool
+  ret match(left.uniqueId(), right.uniqueId())
+    (mine: String, its: String) => mine == its
+    () => false
 
-  # POSITIONAL: a tuple's identity is its entry uids IN ORDER.
-  fun tuple(written: TupleSpec): String
-    fun entry(unit: TupleEntrySpec): String|None
-      ret match(unit.type)
-        (ty: TypeSpec) => _groundUid(ty)
-        () => None
-
-    ret match(mapAll(written.entries, entry))
-      (ids: List<String>) => $"({join(ids, ",")})"
-      () => ""
-
-  fun prefixed(prefix: String, inner: String): String
-    ret inner == "" ? "" : prefix + inner
-
-  # An enum's identity is its root, the root's type arguments (a generic enum's
-  # parameters belong to the whole tree), and its level: `Shape/Circle` and
-  # `Shape` are two types, so two instantiations and two union members.
-  fun enumeration(written: EnumSpec): String
-    let base = _instantiationUid($"enum({written.rootName})", written.typeParameters)
-    ret base == "" ? "" : base + join(map(written.path, (name) => $"/{name}"), "")
-
-  ret match(sp)
-    (builtin: BuiltinSpec) => builtin.typeName
-    (:NamedSpec|GenericPlaceholderSpec) => "" # an unresolved alias, an unbound placeholder
-    (cls: ClassSpec) => _instantiationUid(cls.name, cls.typeParameters)
-    (written: EnumSpec) => contains(written.rootName, "@") ? enumeration(written) : ""
-    (function: CallableSpec) => prefixed("f", uid(function.parameters))
-    (combination: CombinationSpec) => union(combination)
-    (written: TupleSpec) => tuple(written)
-    (field: ArrayFieldSpec) => prefixed($"$array${field.lengthField}$", uid(field.element))
-    (stub: LazyStubSpec) => match(stub.targetType)
-      (target: TypeSpec) => prefixed("$lazy$", uid(target))
-      () => "$lazy$"
-
-# A ground spec's uid, or None when it is not ground.
-fun _groundUid(sp: TypeSpec): String|None
-  let id = uid(sp)
-  ret id == "" ? None : id
-
-# A generic instantiation is its root's id plus EVERY type argument's (identity
-# = name + all type args): `List<Int>` and `List<String>` are two types. An
-# argument not yet ground leaves the whole id "" (not ground). Monomorphised
-# specs carry no params, so their ids are the root's alone.
-fun _instantiationUid(base: String, parameters: List<TypeSpec>): String
-  ret isEmpty(parameters) ? base : match(mapAll(parameters, _groundUid))
-        (ids: List<String>) => $"{base}<{join(ids, ",")}>"
-        () => ""
-
-# is_concrete: does this type still NAME something unresolved? Distinct from
-# being ground: a generic placeholder is concrete (it is a real type inside its
-# owner's scope) but not ground (it has no layout until it is bound).
-fun isConcrete(sp: TypeSpec): Bool
-  fun optional(each: TypeSpec|None): Bool
-    ret match(each)
-      (present: TypeSpec) => isConcrete(present)
-      () => true
-
-  ret match(sp)
-    (:BuiltinSpec|GenericPlaceholderSpec) => true
-    (:NamedSpec) => false
-    (cls: ClassSpec) => all(cls.typeParameters, isConcrete)
-    # Its arguments too, as a ClassSpec's: `List<_N<T>>` with `_N<T>` not yet
-    # resolved still names something unresolved.
-    (enumeration: EnumSpec) => contains(enumeration.rootName, "@") && all(enumeration.typeParameters, isConcrete)
-    (function: CallableSpec) => isConcrete(function.parameters) && optional(function.result)
-    (combination: CombinationSpec) => all(combination.types, isConcrete)
-    # A tuple entry with NO type is not concrete: an untyped field is unresolved.
-    (tuple: TupleSpec) => all(tuple.entries, (entry) => match(entry.type)
-      (ty: TypeSpec) => isConcrete(ty)
-      () => false)
-    (field: ArrayFieldSpec) => isConcrete(field.element)
-    (stub: LazyStubSpec) => optional(stub.targetType)
+# Returns the unique id of a class or an enum: that of its declaration, and then that of EVERY type given for its
+# generics, as `List<Int>` and `List<String>` are two types. Returns None while one of them is unknown. A type that was
+# made for its generics already has none left, so its id is that of the declaration alone.
+fun instantiationId(base: String, parameters: List<TypeSpec>): String|None
+  ret isEmpty(parameters) ? base
+      : mapAll(parameters, (parameter) => parameter.uniqueId()) ?> (ids: List<String>) => $"{base}<{join(ids, ",")}>"
 
 
 # ── union canonical members ─────────────────────────────────────────────────
@@ -166,8 +69,9 @@ fun reprMembersOf(types: List<TypeSpec>): List<TypeSpec>
   # the members in, so the converged tree depended on which pass settled what
   # (#136).
   fun canonical(members: List<TypeSpec>): List<TypeSpec>
-    let ground = sortBy(filter(members, (member) => uid(member) != ""), (a, b) => uid(a) < uid(b))
-    ret concat(ground, filter(members, (member) => uid(member) == ""))
+    let ground = sortBy(filter(members, (member) => !(member.uniqueId() is None)),
+        (left, right) => (left.uniqueId() ?? "") < (right.uniqueId() ?? ""))
+    ret concat(ground, filter(members, (member) => member.uniqueId() is None))
 
   ret _flattened(types, List<TypeSpec>()) |> (flat) => unheld(flat) |> (kept) => canonical(kept)
 
@@ -178,7 +82,7 @@ fun _flattened(types: List<TypeSpec>, acc: List<TypeSpec>): List<TypeSpec>
 fun _addMember(members: List<TypeSpec>, sp: TypeSpec): List<TypeSpec>
   ret match(sp)
     (combination: CombinationSpec) => _flattened(combination.types, members)
-    () => uid(sp) != "" && any(members, (other) => uid(other) == uid(sp)) ? members : append(members, sp)
+    () => any(members, (other) => isSameType(other, sp)) ? members : append(members, sp)
 
 # `sp` minus its None member (the unit type, `typealias None : ()`, which `??`
 # eliminates and a bare `()` arm catches), or None when that is not yet
@@ -218,8 +122,10 @@ fun _isPrefix(prefix: List<String>, path: List<String>): Bool
 # holds: a value of `level` can be stored, unchanged, as `parent`: the same enum
 # and type arguments, at `parent`'s level or below.
 fun holds(parent: EnumSpec, level: EnumSpec): Bool
-  let own = _instantiationUid(parent.rootName, parent.typeParameters)
-  ret descendsFrom(level, parent) && own != "" && own == _instantiationUid(level.rootName, level.typeParameters)
+  ret match(instantiationId(parent.rootName, parent.typeParameters),
+      instantiationId(level.rootName, level.typeParameters))
+    (own: String, its: String) => own == its && descendsFrom(level, parent)
+    () => false
 
 # strictly_holds, of a union member: `holds`, with `level` strictly below.
 fun strictlyHoldsMember(member: TypeSpec, level: EnumSpec): Bool
@@ -235,8 +141,6 @@ class HeldMember(index: Int, member: TypeSpec)
 # stored in the `Thing` of `Thing|Int`). None if no member holds it, or `sp` is
 # not yet ground.
 fun memberHolding(members: List<TypeSpec>, sp: TypeSpec): HeldMember|None
-  let id = uid(sp)
-
   fun at(index: Int): HeldMember|None
     ret match(head(drop(members, index)))
       (member: TypeSpec) => HeldMember(index, member)
@@ -247,9 +151,9 @@ fun memberHolding(members: List<TypeSpec>, sp: TypeSpec): HeldMember|None
       (parent: EnumSpec) => holds(parent, level)
       () => false
 
-  if id == ""
+  if sp.uniqueId() is None
     ret None
-  ret match(findIndex(members, (member) => uid(member) == id), sp)
+  ret match(findIndex(members, (member) => isSameType(member, sp)), sp)
     (index: Int, :TypeSpec) => at(index)
     (:None, level: EnumSpec) => match(findIndex(members, (member) => holding(member, level)))
       (index: Int) => at(index)

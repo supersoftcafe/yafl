@@ -21,7 +21,6 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Scopes
@@ -31,34 +30,9 @@ import Bootstrap::Resolve::Scopes
 
 fun eqSpecOpt(a: TypeSpec|None, b: TypeSpec|None)
   ret match(a, b)
-    (x: TypeSpec, y: TypeSpec) => eqSpec(x, y)
+    (x: TypeSpec, y: TypeSpec) => x.equals(y)
     (:None, :None) => true
     () => false
-
-fun eqSpec(a: TypeSpec, b: TypeSpec)
-  ret match(a, b)
-    (x: BuiltinSpec, y: BuiltinSpec) => x.typeName == y.typeName
-    (x: NamedSpec, y: NamedSpec) => x.name == y.name && eqSpecs(x.typeParameters, y.typeParameters)
-    (x: ClassSpec, y: ClassSpec) => x.name == y.name && eqSpecs(x.typeParameters, y.typeParameters)
-    # typeParameters ARE identity (identity vs state, user ruling): a complete
-    # spec's identity is its name plus ALL its type arguments. The family
-    # question (same root, params aside) is asked by NAME where it is meant
-    # — never through equality.
-    (x: EnumSpec, y: EnumSpec) => x.rootName == y.rootName
-        && eqStrs(x.validLeafNames, y.validLeafNames)
-        && eqStrs(x.allLeafNames, y.allLeafNames)
-        && eqSpecs(x.typeParameters, y.typeParameters)
-        && eqStrs(x.path, y.path)
-    (x: GenericPlaceholderSpec, y: GenericPlaceholderSpec) => x.name == y.name && x.isLinear == y.isLinear
-    (x: CallableSpec, y: CallableSpec) => eqSpec(x.parameters, y.parameters) && eqSpecOpt(x.result, y.result)
-    (x: CombinationSpec, y: CombinationSpec) => eqSpecs(x.types, y.types)
-    (x: TupleSpec, y: TupleSpec) => _eqEntries(x.entries, y.entries)
-    (x: ArrayFieldSpec, y: ArrayFieldSpec) => x.lengthField == y.lengthField && eqSpec(x.element, y.element)
-    (x: LazyStubSpec, y: LazyStubSpec) => eqSpecOpt(x.targetType, y.targetType)
-    () => false
-
-fun _eqEntry(a: TupleEntrySpec, b: TupleEntrySpec) =>
-    a.name == b.name && eqSpecOpt(a.type, b.type) && sameExpression(a.default, b.default)
 
 
 # ── expressions ─────────────────────────────────────────────────────────────
@@ -106,8 +80,7 @@ fun sameImports(left: List<ImportStatement>|None, right: List<ImportStatement>|N
 # both clearer and safe from the generic-lambda instantiation gap.
 
 fun eqStrs(a: List<String>, b: List<String>) => eqBy(a, b, (x, y) => x == y)
-fun eqSpecs(a: List<TypeSpec>, b: List<TypeSpec>) => eqBy(a, b, eqSpec)
-fun _eqEntries(a: List<TupleEntrySpec>, b: List<TupleEntrySpec>) => eqBy(a, b, _eqEntry)
+fun eqSpecs(a: List<TypeSpec>, b: List<TypeSpec>) => eqBy(a, b, (mine, its) => mine.equals(its))
 fun eqStmts(left: List<Statement>, right: List<Statement>) => eqBy(left, right, (mine, its) => mine.equals(its))
 
 

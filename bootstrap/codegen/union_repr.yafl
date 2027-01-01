@@ -31,9 +31,9 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
-import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
@@ -67,6 +67,9 @@ fun indexOfString(xs: List<String>, target: String): Int
 
 fun getOr0(d: Dict<String, Int>, key: String): Int
   ret get(d, key) ?? 0
+
+fun discriminatorOf(discriminators: Dict<String, Int>, member: TypeSpec): Int
+  ret getOr0(discriminators, member.uniqueId() ?? "")
 
 
 # ── what a value's words can hold ───────────────────────────────────────────
@@ -108,7 +111,7 @@ fun isInterface(member: TypeSpec|None, resolver: Resolver): Bool
 # The type a match tells a value of `valueType` apart at. An interface is a union
 # of that one member: the value can be any class that implements it.
 fun toldApart(valueType: TypeSpec, resolver: Resolver): TypeSpec
-  ret isInterface(valueType, resolver) ? CombinationSpec(valueType.lineRef, listOf(valueType)) : valueType
+  ret isInterface(valueType, resolver) ? CombinationSpec(valueType.position(), listOf(valueType)) : valueType
 
 
 # Whether `pattern` accepts some values of `member`, an interface, and not all: a
@@ -118,8 +121,8 @@ fun narrows(pattern: TypeSpec, member: TypeSpec, resolver: Resolver): Bool
   if pattern !is ClassSpec || !isInterface(member, resolver)
     ret false
 
-  ret isInterface(pattern, resolver) ? !triTrue(assignableFrom(resolver, pattern, member))
-      : !triFalse(assignableFrom(resolver, member, pattern))
+  ret isInterface(pattern, resolver) ? !triTrue(pattern.isAssignableFrom(resolver, member))
+      : !triFalse(member.isAssignableFrom(resolver, pattern))
 
 fun _pointerWordKind(member: TypeSpec, resolver: Resolver): PtrKind|None
   # Spare word-0 codes exist for these scalar members of a wide union.
@@ -148,7 +151,7 @@ fun _pointerWordKind(member: TypeSpec, resolver: Resolver): PtrKind|None
       (e: EnumSpec) => isComplexRoot(resolver, e.rootName) ? PkEnum(e.rootName) : None
       (o: TypeSpec) => None
 
-  ret match(specGenerate(member, resolver))
+  ret match(member.generate(resolver))
     (:FunctionPointerType) => PkFun()
     (ct: CType) => eqCgType(ct, StructType(List())) ? PkUnit() : valued()
 
@@ -401,7 +404,7 @@ fun classifyRepr(sp: TypeSpec, resolver: Resolver): UnionRepresentation
     ret TaggedRepresentation(e, layout.fieldsStruct, layout.variantMap, layout.nullTests)
 
   fun fallback(e: EnumSpec): UnionRepresentation
-    let fields = map(enumFieldsVia(resolver, e.rootName), (f) => StructMember(f.name, specGenerate(f.type, resolver)))
+    let fields = map(enumFieldsVia(resolver, e.rootName), (f) => StructMember(f.name, f.type.generate(resolver)))
     ret TaggedRepresentation(e, StructType(fields), List(), None)
 
   fun flat(e: EnumSpec): UnionRepresentation
@@ -417,7 +420,7 @@ fun classifyRepr(sp: TypeSpec, resolver: Resolver): UnionRepresentation
         any(kinds, (k) => k is PkScalar || k is PkFun), !any(kinds, (k) => k is PkUnit))
 
   fun tagged(u: CombinationSpec, members: List<TypeSpec>): UnionRepresentation
-    let layout = computeUnionSlots(map(members, (m) => specGenerate(m, resolver)), maxTag)
+    let layout = computeUnionSlots(map(members, (m) => m.generate(resolver)), maxTag)
     ret TaggedRepresentation(u, layout.fieldsStruct, layout.variantMap, layout.nullTests)
 
   fun union2(u: CombinationSpec): UnionRepresentation
@@ -644,7 +647,7 @@ fun _taggedSelections(members: List<TypeSpec>, pattern: TypeSpec, resolver: Reso
             (each) => Selection(each.position, each.item, narrows(pattern, each.item, resolver)))
         |> (selections) => filter(selections,
             (selection) =>
-                selection.selNeedsVariantTest || triTrue(assignableFrom(resolver, pattern, selection.selHolder)))
+                selection.selNeedsVariantTest || triTrue(pattern.isAssignableFrom(resolver, selection.selHolder)))
 
   if pattern is ClassSpec
     ret ofClass()
@@ -668,10 +671,10 @@ fun _combinationEntries(gt: TaggedRepresentation, sv: RValue, pattern: TypeSpec,
 
   # The value of the member `sel` names, reassembled from the slots.
   fun held(sel: Selection): RValue
-    ret _valueFromSlots(specGenerate(sel.selHolder, resolver), slotsOf(sel), slotFields, sv, 0).rfValue
+    ret _valueFromSlots(sel.selHolder.generate(resolver), slotsOf(sel), slotFields, sv, 0).rfValue
 
   fun stages(sel: Selection, wanted: TypeSpec): List<List<RValue>>
-    let tag = IntegerEqualsConstant(StructField(sv, "$tag"), getOr0(discs, uid(sel.selHolder)))
+    let tag = IntegerEqualsConstant(StructField(sv, "$tag"), discriminatorOf(discs, sel.selHolder))
     let tagStage: List<RValue> = listOf(tag)
     ret sel.selNeedsVariantTest
         ? listOf(tagStage, _taggedVariantGuards(sel.selHolder, slotsOf(sel), slotFields, sv, wanted, resolver))
@@ -714,18 +717,17 @@ fun _taggedVariantGuards(member: TypeSpec, slots: List<SlotEntry>, slotFields: L
     (gp: PointerRepresentation) => listOf(_guardOrNever(_ptrGuard(gp, pattern, value(head(slots)), resolver)))
 
 fun _taggedBoxValue(gt: TaggedRepresentation, value: RValue, sourceType: TypeSpec, resolver: Resolver): OperationBundle
-  let ctype = specGenerate(sourceType, resolver)
+  let ctype = sourceType.generate(resolver)
   if eqCgType(ctype, gt.container)
     ret bundleValue(value)
-  let su = uid(sourceType)
 
   fun boxed(index: Int): OperationBundle
     let slotFields = _containerFields(gt.container)
     let filled = _variantSlots(value, ctype, forceNth(gt.variantMap, index), slotFields)
-    ret _withTagField(filled, getOr0(getDiscriminators(resolver), su))
+    ret _withTagField(filled, discriminatorOf(getDiscriminators(resolver), sourceType))
         |> (named) => bundleValue(unionStruct(gt.container, named))
 
-  ret match(findIndex(reprMembersOf(unionMembers(gt.type)), (m) => uid(m) == su))
+  ret match(findIndex(reprMembersOf(unionMembers(gt.type)), (m) => isSameType(m, sourceType)))
     (index: Int) => boxed(index)
     () => bundleValue(value) # unreachable: only an actual member is boxed
 
@@ -735,7 +737,7 @@ fun _taggedBoxValue(gt: TaggedRepresentation, value: RValue, sourceType: TypeSpe
 # of dispatching as another member.
 fun _widenedTag(held: HeldMember|None, discs: Dict<String, Int>): Int
   ret match(held)
-    (h: HeldMember) => getOr0(discs, uid(h.member))
+    (h: HeldMember) => discriminatorOf(discs, h.member)
     () => -1
 
 class WidenOut(woBundles: List<OperationBundle>, woSources: List<PhiSource>)
@@ -769,7 +771,7 @@ fun _widenFromPointer(sv: RValue, gp: PointerRepresentation, gt: TaggedRepresent
 
   fun slotted(member: TypeSpec, held: HeldMember|None): List<NamedValue>
     ret match(held)
-      (h: HeldMember) => _variantSlots(_ptrMemberValue(gp, member, sv, resolver), specGenerate(member, resolver),
+      (h: HeldMember) => _variantSlots(_ptrMemberValue(gp, member, sv, resolver), member.generate(resolver),
           forceNth(gt.variantMap, h.index), slotFields)
       () => List()
 
@@ -821,7 +823,7 @@ fun _widenFromTagged(sv: RValue, source: TaggedRepresentation, gt: TaggedReprese
     let slots = match(held)
       (h: HeldMember) => moved(st.i, h, tag)
       () => listOf(NamedValue("$tag", IntegerConstant(tag, 32)))
-    let test = IntegerEqualsConstant(StructField(sv, "$tag"), getOr0(discs, uid(member)))
+    let test = IntegerEqualsConstant(StructField(sv, "$tag"), discriminatorOf(discs, member))
     let enter = arrayOf<Operation>(JumpIfOperation(Dict(), armLabel, test, false), JumpOperation(Dict(), nextLabel),
         LabelOperation(Dict(), armLabel))
     let leave = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), endLabel))
@@ -1020,7 +1022,7 @@ fun _ptrGuard(gp: PointerRepresentation, member: TypeSpec, word: RValue, resolve
       (e: PkEnum) => ObjectVtableEquals(word, e.pkRoot, None, None)
       (:PkUnit|PkForeign) => None
 
-  if eqCgType(specGenerate(member, resolver), StructType(List()))
+  if eqCgType(member.generate(resolver), StructType(List()))
     ret IntegerEqualsConstant(word, 0)
   ret match(_pointerWordKind(member, resolver))
     (k: PtrKind) => ofKind(k)
@@ -1029,7 +1031,7 @@ fun _ptrGuard(gp: PointerRepresentation, member: TypeSpec, word: RValue, resolve
 # A value of this union, known to hold `member`, as that member's own
 # representation (newtype nesting included).
 fun _ptrMemberValue(gp: PointerRepresentation, member: TypeSpec, value: RValue, resolver: Resolver): RValue
-  let ctype = specGenerate(member, resolver)
+  let ctype = member.generate(resolver)
   if eqCgType(ctype, StructType(List()))
     ret ZeroOf(ctype)
 
@@ -1126,7 +1128,7 @@ fun _pointerEntries(gp: PointerRepresentation, sv: RValue, pattern: TypeSpec, re
   # The value seen at a union pattern that is a pointer union too: the whole
   # String value when the pattern is wide as well, else the dispatch word.
   fun asUnion(u: CombinationSpec): RValue
-    ret !gp.wide || _isString(specGenerate(u, resolver)) ? sv : word
+    ret !gp.wide || _isString(u.generate(resolver)) ? sv : word
 
   fun pointers(u: CombinationSpec, members: List<TypeSpec>): List<Entry>
     fun several(m: TypeSpec): Bool
@@ -1156,7 +1158,7 @@ fun _pointerEntries(gp: PointerRepresentation, sv: RValue, pattern: TypeSpec, re
 # and payload, a function's environment and code, else the bare word — in word
 # 0 of a String value when the union is wide and the member is one word.
 fun _pointerBoxLeaf(gp: PointerRepresentation, leaf: RValue, sourceType: TypeSpec, resolver: Resolver): RValue
-  let ctype = specGenerate(sourceType, resolver)
+  let ctype = sourceType.generate(resolver)
   if eqCgType(ctype, StructType(List()))
     ret gp.wide ? _strWord(NullPointer()) : NullPointer()
 
@@ -1174,7 +1176,7 @@ fun _pointerBoxLeaf(gp: PointerRepresentation, leaf: RValue, sourceType: TypeSpe
 
 fun _pointerBoxValue(gp: PointerRepresentation, value: RValue, sourceType: TypeSpec,
     resolver: Resolver): OperationBundle
-  ret _unwrapToPointerWord(value, specGenerate(sourceType, resolver))
+  ret _unwrapToPointerWord(value, sourceType.generate(resolver))
       |> (leaf) => bundleValue(_pointerBoxLeaf(gp, leaf, sourceType, resolver))
 
 # Both pointer unions share the word encoding and every source member is a
@@ -1199,7 +1201,7 @@ fun _pointerWidenFromTagged(gp: PointerRepresentation, source: TaggedRepresentat
   # A function from its two slots (code, environment), any other leaf from its
   # one. The unit member has none: NULL stands in, and boxing ignores it.
   fun leafAt(member: TypeSpec, slots: List<SlotEntry>): RValue
-    let ctype = _peeledCtype(specGenerate(member, resolver))
+    let ctype = _peeledCtype(member.generate(resolver))
     if eqCgType(ctype, StructType(List()))
       ret NullPointer()
     ret match(ctype)
@@ -1212,7 +1214,7 @@ fun _pointerWidenFromTagged(gp: PointerRepresentation, source: TaggedRepresentat
           sources: List<PhiSource>)
     let last = isEmpty(dropOne(st.rest))
     let label = $"widen_t{st.k}"
-    let test = IntegerEqualsConstant(StructField(value, "$tag"), getOr0(discs, uid(member)))
+    let test = IntegerEqualsConstant(StructField(value, "$tag"), discriminatorOf(discs, member))
     let jumpIf = JumpIfOperation(Dict(), label, test, false)
     let jumps = last ? arrayOf<Operation>(jumpIf, JumpOperation(Dict(), label)) : arrayOf<Operation>(jumpIf)
     let body = last ? arrayOf<Operation>(LabelOperation(Dict(), label))

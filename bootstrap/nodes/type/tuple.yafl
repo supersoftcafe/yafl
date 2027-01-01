@@ -1,0 +1,165 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::Checks
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
+
+# A tuple type is that of several values together, such as `(name: String, age: Int)`.
+class TupleSpec(lineRef: LineRef, entries: List<TupleEntrySpec>): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "TupleSpec"
+
+  fun label(): String
+    fun entry(unit: TupleEntrySpec): String
+      ret $"{unit.name}:{typeLabel(unit.type)}{unit.default is None ? "" : "=D"}"
+
+    ret $"T({join(map(entries, entry), ",")})"
+
+  fun layout(): Doc
+    fun entry(unit: TupleEntrySpec): Doc
+      let type = match(unit.type)
+        (present: TypeSpec) => cat(text(unit.name == "" ? ":" : ": "), present.layout())
+        () => nothing()
+      ret cat(text(bareOf(unit.name)), type, initialiserDoc(unit.default))
+
+    ret listDoc("(", map(entries, entry), ")")
+
+  fun description(): String
+    ret $"({join(map(entries, (entry) => typeStr(entry.type)), ", ")})"
+
+  # Of each entry the type, if it has one, and then its default.
+  fun children(): List<Child>
+    fun entry(unit: TupleEntrySpec): List<Child>
+      let type = match(unit.type)
+        (present: TypeSpec) => listOf<Child>(TypeChild(false, present))
+        () => List()
+      ret match(unit.default)
+        (present: Expression) => append(type, ExpressionChild(false, present))
+        () => type
+
+    ret flatMap(entries, entry)
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    fun entry(before: (types: List<TypeSpec>, defaults: List<Expression>, entries: List<TupleEntrySpec>),
+        unit: TupleEntrySpec): (types: List<TypeSpec>, defaults: List<Expression>, entries: List<TupleEntrySpec>)
+      let replaced = with unit(type = unit.type is None ? None : head(before.types),
+          default = unit.default is None ? None : head(before.defaults))
+      ret (types = unit.type is None ? before.types : dropOne(before.types),
+          defaults = unit.default is None ? before.defaults : dropOne(before.defaults),
+          entries = append(before.entries, replaced))
+
+    ret with this(entries = fold(entries,
+        (types = typesOf(replacements), defaults = expressionsOf(replacements), entries = List<TupleEntrySpec>()),
+        entry).entries)
+
+  fun equals(other: TypeSpec): Bool
+    fun sameEntry(mine: TupleEntrySpec, its: TupleEntrySpec): Bool
+      ret mine.name == its.name && eqSpecOpt(mine.type, its.type) && sameExpression(mine.default, its.default)
+
+    ret match(other)
+      (tuple: TupleSpec) => eqBy(entries, tuple.entries, sameEntry)
+      () => false
+
+  # A tuple entry with NO type is not concrete: an untyped field is unresolved.
+  fun isConcrete(): Bool
+    ret all(entries, (entry) => match(entry.type)
+      (type: TypeSpec) => type.isConcrete()
+      () => false)
+
+  # An entry's TYPE compiles here. Its DEFAULT is an ordinary expression, which
+  # the expression pass compiles; until then it is carried through untouched.
+  fun compile(resolver: Resolver): CompiledType
+    let compiled = map(entries, (entry) => (entry = entry, type = compileSpecOpt(entry.type, resolver)))
+    ret CompiledType(with this(entries = map(compiled, (one) => with one.entry(type = specOf(one.type)))),
+        flatMap(compiled, (one) => globalsOfSpec(one.type)))
+
+  # All named entries come after all positional ones; then each entry.
+  fun check(resolver: Resolver): Set<Diagnostic>
+    # Does an unnamed entry follow a named one? One flag-carrying walk.
+    fun namedBeforePositional(): Bool
+      ret foldWhile(entries, (seen = false, hit = false),
+          (state, entry) => entry.name == "" ? (seen = state.seen, hit = state.seen) : (seen = true, hit = false),
+          (state) => !state.hit).hit
+
+    fun entryErrors(unit: TupleEntrySpec): Set<Diagnostic>
+      let line = match(unit.type)
+        (type: TypeSpec) => type.position()
+        () => syntheticLine("", 0, 0)
+      ret union(checkSpecOpt(unit.type, resolver),
+          union(checkExprOpt(unit.default, resolver, unit.type),
+              defaultValueErrors(unit.default, resolver, line, "tuple field")))
+
+    if namedBeforePositional()
+      ret oneErr(lineRef, "Named parameters are not allowed before positional parameters")
+    ret fold(entries, noErrs(), (errors, unit) => union(errors, entryErrors(unit)))
+
+  fun generate(resolver: Resolver): CType
+    ret StructType(zipMap(entries, indices(entries),
+        (entry, index) => StructMember($"_{index}", specGenerateOpt(entry.type, resolver))))
+
+  # Fields correspond via the SHARED binding (positional, then by name, unbound
+  # fields covered by their defaults). Only the BOUND pairs are type-compared: a
+  # default's type was already checked at its declaration.
+  #
+  # A false from a PLACEHOLDER left is not structural (it may fit once bound), so
+  # it is promoted to undecided. But if EVERY pair failed, nothing offered
+  # structural grounding and the answer is false.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    fun compared(supplied: TupleSpec, binding: List<Int>): Bool|None
+      fun tally(acc: _Tally, pair: (entry: TupleEntrySpec, slot: Int)): _Tally
+        let result = assignableEq(resolver, pair.entry.type, entryAt(supplied.entries, pair.slot))
+        let isFalse = triFalse(result)
+        let structural = isFalse && !(pair.entry.type is GenericPlaceholderSpec)
+        ret _Tally(acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural,
+            acc.allFalse && isFalse, acc.count + 1)
+
+      # A binding below 0 is a field filled by its default.
+      let pairs = zipFold(entries, binding, List<(entry: TupleEntrySpec, slot: Int)>(),
+          (acc, entry, slot) => slot < 0 ? acc : append(acc, (entry = entry, slot = slot)))
+      let total = fold(pairs, _Tally(false, false, true, 0), tally)
+      ret total.structural ? false : total.count > 0 && total.allFalse ? false : total.anyUndecided ? None : true
+
+    ret match(right)
+      (:NamedSpec) => None # not resolved yet
+      (supplied: TupleSpec) => match(bindTupleEntries(entries, entryNames(supplied.entries)))
+        (binding: List<Int>) => compared(supplied, binding)
+        () => false # does not bind at all
+      () => false
+
+  # POSITIONAL: a tuple's identity is its entry ids IN ORDER.
+  fun uniqueId(): String|None
+    fun entryId(unit: TupleEntrySpec): String|None
+      ret match(unit.type)
+        (type: TypeSpec) => type.uniqueId()
+        () => None
+
+    ret mapAll(entries, entryId) ?> (ids: List<String>) => $"({join(ids, ",")})"
+
+  fun identity(): TypeId
+    ret TiTuple(map(entries, (entry) => identityOrNone(entry.type)))
+
+class _Tally(structural: Bool, anyUndecided: Bool, allFalse: Bool, count: Int)

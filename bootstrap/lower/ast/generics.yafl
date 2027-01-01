@@ -20,11 +20,11 @@ import Bootstrap::Ast::Identity
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
-import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -53,7 +53,7 @@ class Instantiation(name: String, arguments: List<TypeSpec>)
 # The identity key of an instantiation request. Callers gate on
 # _isConcreteTypeArgs first, where the total spelling IS the identity.
 fun _instanceKey(name: String, arguments: List<TypeSpec>): String
-  ret $"{name}|{tiJoin(spellList(arguments))}"
+  ret $"{name}|{tiJoin(identitiesOf(arguments))}"
 
 # A first-wins merge: an identity already requested keeps its original request.
 fun _mergeRefs(base: Dict<String, Instantiation>, extra: Dict<String, Instantiation>): Dict<String, Instantiation>
@@ -74,20 +74,20 @@ fun specialisedName(baseName: String, arguments: List<TypeSpec>): String
   ret isEmpty(arguments) ? baseName : $"{baseName}$generic${typeSignature(arguments)}"
 
 fun typeSignature(arguments: List<TypeSpec>): String
-  ret join(map(arguments, (argument) => uid(argument) == "" ? "unknown" : uid(argument)), "_")
+  ret join(map(arguments, (argument) => argument.uniqueId() ?? "unknown"), "_")
 
-# The TOTAL spelling of a spec, for the instantiation sort's tie-break: uid
-# collapses id-less specs, so structurally DIFFERENT argument lists can share
-# a sort key. The serialised TypeId — one identity spelling, ast/identity.yafl.
+# The identity of a spec as text, for the instantiation sort's tie-break: specs
+# without a unique id all sort alike, so structurally DIFFERENT argument lists
+# can share a sort key (ast/identity.yafl).
 fun _deepId(spec: TypeSpec): String
-  ret tiSerialise(spellingOf(spec))
+  ret tiSerialise(spec.identity())
 
 
 # ══ concreteness ════════════════════════════════════════════════════════════
 
 # Are the arguments concrete AND ready to name an instantiation? A bare
 # placeholder is not; neither is a spec still carrying its own type params
-# (its uid ignores the pending arguments, so using it would name the
+# (its unique id ignores the pending arguments, so using it would name the
 # instantiation after the raw template — a runaway
 # `_N$generic$enum(_N$generic$enum(...))` cascade). Such an argument is
 # usable on a later round, once its own specialisation is redirected. ANY
@@ -285,8 +285,8 @@ fun _keyOf(name: String, statement: Statement): String
 
 # The specialisations of every generic statement at every request naming it,
 # in the order of the statements and then of the SORTED requests — by name,
-# the arguments' uids, then their deep ids: uid collapses id-less
-# specs, and a tie left to hash order is unreproducible. A specialisation
+# the arguments' unique ids, then their deep ids: specs without a unique
+# id all sort alike, and a tie left to hash order is unreproducible. A specialisation
 # made in an earlier round is not made again. Each file's specialisations, in
 # file order: a specialisation belongs to its generic's file.
 fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<List<Statement>>
@@ -303,8 +303,8 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
   fun before(a: Instantiation, b: Instantiation): Bool
     if a.name != b.name
       ret a.name < b.name
-    let aUids = map(a.arguments, uid)
-    let bUids = map(b.arguments, uid)
+    let aUids = map(a.arguments, (argument) => argument.uniqueId() ?? "")
+    let bUids = map(b.arguments, (argument) => argument.uniqueId() ?? "")
     if _stringsBefore(aUids, bUids)
       ret true
     if _stringsBefore(bUids, aUids)
@@ -470,7 +470,7 @@ fun _witnessParents(witness: LetStatement, resolver: Resolver): List<ClassSpec>
 fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, ClassSpec>
   fun constraint(acc: Dict<String, ClassSpec>, one: TypeSpec): Dict<String, ClassSpec>
     ret match(one)
-      (declared: ClassSpec) if isConcrete(declared) && !contains(acc, _deepId(declared)) => put(acc, _deepId(declared),
+      (declared: ClassSpec) if declared.isConcrete() && !contains(acc, _deepId(declared)) => put(acc, _deepId(declared),
           declared)
       () => acc
 
@@ -536,7 +536,7 @@ fun _concreteInstanceInterfaces(statements: List<Statement>, resolver: Resolver)
   fun implemented(acc: List<ClassSpec>, statement: Statement): List<ClassSpec>
     ret match(statement)
       (witness: LetStatement) if isEmpty(witness.typeParameters) && hasAttr(witness.attributes, "trait") => concat(acc,
-          filter(_witnessParents(witness, resolver), isConcrete))
+          filter(_witnessParents(witness, resolver), (parent) => parent.isConcrete()))
       () => acc
 
   ret fold(statements, List<ClassSpec>(), implemented)

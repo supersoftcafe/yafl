@@ -25,13 +25,11 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 
@@ -147,14 +145,14 @@ class AmbEntries(aeEntries: List<TraitEntry>, aeBlocked: Bool)
 fun traitScope(wheres: List<TypeSpec>, resolver: Resolver): Resolver
   fun plainEntry(entries: List<TraitEntry>, sp: TypeSpec): List<TraitEntry>
     ret match(sp)
-      (:ClassSpec) => isConcrete(sp) ? append(entries, TraitEntry(sp, List())) : entries
+      (:ClassSpec) => sp.isConcrete() ? append(entries, TraitEntry(sp, List())) : entries
       () => entries
 
   let ambient = ambientEntries(resolver)
   let plain = fold(wheres, List<TraitEntry>(), plainEntry)
 
   fun seen(entry: TraitEntry): Bool
-    ret any(plain, (other) => eqSpec(other.teSpec, entry.teSpec) && eqNameList(other.teOwn, entry.teOwn))
+    ret any(plain, (other) => other.teSpec.equals(entry.teSpec) && eqNameList(other.teOwn, entry.teOwn))
 
   # The ambient list is deduplicated once per pass at build time; here only the
   # (tiny) where-clause list screens against it, Python's `add` order: where
@@ -178,7 +176,7 @@ fun eqNameList(a: List<String>, b: List<String>): Bool
   ret eqBy(a, b, (x, y) => x == y)
 
 fun containsSpec(specs: List<TypeSpec>, sp: TypeSpec): Bool
-  ret any(specs, (each) => eqSpec(each, sp))
+  ret any(specs, (each) => each.equals(sp))
 
 fun anyNamed(specs: List<TypeSpec>): Bool
   ret any(specs, (sp) => sp is NamedSpec)

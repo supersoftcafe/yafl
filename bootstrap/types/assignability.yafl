@@ -20,14 +20,12 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
-import Bootstrap::StdlibCandidates
-import Bootstrap::Types::CompileTypes
 
 # `Bool|None` IS the three-valued answer — None means undecided.
 typealias Tri: Bool|None
@@ -58,7 +56,7 @@ fun _assignableBoth(resolver: Resolver, left: TypeSpec, right: TypeSpec): Tri
   # first would turn `(x = 5)` against `(x: Int, y: Int = 10)` into a spurious
   # element-vs-tuple mismatch.
   if isTuple(left) && isTuple(right)
-    ret assignableFrom(resolver, left, right)
+    ret left.isAssignableFrom(resolver, right)
   # A 1-tuple IS its element (recursively). The unwrap must be SYMMETRIC: if
   # either side is a 1-tuple whose entry type is unknown, the comparison is
   # undecided; unwrapping only the known side yields a spurious mismatch.
@@ -68,7 +66,7 @@ fun _assignableBoth(resolver: Resolver, left: TypeSpec, right: TypeSpec): Tri
     # its own memberwise rule.)
     (l: TypeSpec, rt: TypeSpec) =>
         isUnion(rt) && !isUnion(l) ? _allMembersAssignable(resolver, l, unionMembers(rt), false)
-        : assignableFrom(resolver, l, rt)
+        : l.isAssignableFrom(resolver, rt)
     () => None
 
 fun [tail] _allMembersAssignable(resolver: Resolver, left: TypeSpec, members: List<TypeSpec>, sawUnknown: Bool): Tri
@@ -95,102 +93,16 @@ fun _unwrapOne(sp: TypeSpec): TypeSpec|None
 
 # ── the per-type rules ──────────────────────────────────────────────────────
 
-fun assignableFrom(resolver: Resolver, left: TypeSpec, right: TypeSpec): Tri
-  # A class accepts itself and its descendants. `_all_parents` is computed by
-  # the class's own compile; while it is absent the hierarchy is not known yet.
-  fun cls(expected: ClassSpec): Tri
-    fun inherits(supplied: ClassSpec): Tri
-      ret match(soleItem(findType(resolver, supplied.name)))
-        (found: Found) => match(parentsOf(found.statement))
-          (parents: List<TypeSpec>) => anyNamed(parents, expected.name)
-          () => None # parents not resolved yet
-        () => None
-
-    if !contains(expected.name, "@")
-      ret None # left not resolved yet
-    ret match(right)
-      (supplied: ClassSpec) =>
-          expected.name == supplied.name ? _argsInvariant(resolver, expected.typeParameters, supplied.typeParameters)
-          : inherits(supplied)
-      () => false
-
-  # An enum accepts its own level and every level below it: same root, and our
-  # path a prefix of the right's.
-  fun enumeration(expected: EnumSpec): Tri
-    ret match(right)
-      (supplied: EnumSpec) => !contains(expected.rootName, "@") || !contains(supplied.rootName, "@") ? None
-          : supplied.rootName != expected.rootName ? false
-          : !descendsFrom(supplied, expected) ? false
-          : _argsInvariant(resolver, expected.typeParameters, supplied.typeParameters)
-      () => false
-
-  fun array(expected: ArrayFieldSpec): Tri
-    ret match(right)
-      (supplied: ArrayFieldSpec) => expected.lengthField != supplied.lengthField ? false
-          : assignableFrom(resolver, expected.element, supplied.element)
-      () => false
-
-  # Return types must be EQUIVALENT (assignable both ways): callables do not
-  # auto-widen results (no implicit thunk), and EITHER direction undecided
-  # defers the whole result verdict. Parameters swap direction (contravariance)
-  # and are compared DIRECTLY by the tuple rule, never via the 1-tuple unwrap:
-  # a parameter list's ARITY is significant, so an N-vs-1 mismatch rejects on
-  # the arguments alone even while the lone parameter's type is unresolved.
-  fun callable(expected: CallableSpec): Tri
-    fun equivalent(a: TypeSpec|None, b: TypeSpec|None): Tri
-      let forward = assignableEq(resolver, a, b)
-      let backward = assignableEq(resolver, b, a)
-      ret forward is None || backward is None ? None : triTrue(forward) && triTrue(backward) || false
-
-    fun verdict(result: Tri, parameters: Tri): Tri
-      ret triFalse(result) || triFalse(parameters) ? false : triTrue(result) && triTrue(parameters) || None
-
-    ret match(right)
-      (:NamedSpec) => None # not resolved yet
-      (supplied: CallableSpec) => verdict(equivalent(expected.result, supplied.result),
-          assignableFrom(resolver, supplied.parameters, expected.parameters))
-      () => false
-
-  # A left that names a type resolves its own name and delegates to the
-  # resolved kind's rule (NamedSpec.trivially_assignable_from): a candidate
-  # whose parameter is the name `Int`, or `Set<..>`, can never accept a `Bool`.
-  fun named(expected: NamedSpec): Tri
-    ret match(compileNamed(expected, resolver).soSpec)
-      (:NamedSpec) => None # not resolvable yet
-      (resolved: TypeSpec) => assignableFrom(resolver, resolved, right)
-
-  # An unresolved RIGHT tells us nothing yet, whatever the left is.
-  if right is NamedSpec
-    ret None
-  ret match(left)
-    (expected: BuiltinSpec) => match(right)
-      (supplied: BuiltinSpec) => expected.typeName == supplied.typeName
-      () => false
-    (expected: ClassSpec) => cls(expected)
-    (expected: EnumSpec) => enumeration(expected)
-    (expected: TupleSpec) => _tupleFrom(resolver, expected, right)
-    (expected: CombinationSpec) => _unionFrom(resolver, expected, right)
-    (expected: ArrayFieldSpec) => array(expected)
-    (expected: CallableSpec) => callable(expected)
-    (:LazyStubSpec) => right is LazyStubSpec
-    # A candidate-side placeholder has not been bound yet: it MIGHT accept this
-    # right after substitution. Undecided, never a blanket false, which would
-    # filter a valid generic candidate out of overload resolution.
-    (expected: GenericPlaceholderSpec) => match(right)
-      (supplied: GenericPlaceholderSpec) => expected.name == supplied.name || None
-      () => None
-    (expected: NamedSpec) => named(expected)
-
 # Same class or enum root, but generic type arguments are INVARIANT, and enum
 # EQUALITY deliberately excludes type_params (convergence metadata), so
 # assignability compares them itself: pre-monomorphisation, List<A> and List<B>
 # share root and leaves and differ ONLY here. Three-valued: placeholders and
 # unresolved arguments are Unknown, never a rejection, since template bodies
 # are checked before monomorphisation grounds them.
-fun [tail] _argsInvariant(resolver: Resolver, lefts: List<TypeSpec>, rights: List<TypeSpec>): Tri
+fun [tail] sameArguments(resolver: Resolver, lefts: List<TypeSpec>, rights: List<TypeSpec>): Tri
   ret match(head(lefts), head(rights))
     (l: TypeSpec, rt: TypeSpec) => _argPairSame(resolver, l, rt)
-        |> (same) => same == 1 ? _argsInvariant(resolver, dropOne(lefts), dropOne(rights))
+        |> (same) => same == 1 ? sameArguments(resolver, dropOne(lefts), dropOne(rights))
             : same == 0 && _argsRestUnknown(resolver, dropOne(lefts), dropOne(rights))
     (:TypeSpec, :None) => None
     () => isEmpty(rights) || None # arity mismatch here is convergence noise
@@ -213,12 +125,12 @@ fun [tail] _argsRestUnknown(resolver: Resolver, lefts: List<TypeSpec>, rights: L
 # narrower view is assignable to the root but not the other way, so the mutual
 # check rejects the pair.
 fun _argPairSame(resolver: Resolver, a: TypeSpec, b: TypeSpec): Int
-  if eqSpec(a, b)
+  if a.equals(b)
     ret 1
   if _specUnresolved(a) || _specUnresolved(b)
     ret 0
-  ret match(assignableFrom(resolver, a, b))
-    (forward: Bool) => !forward ? -1 : match(assignableFrom(resolver, b, a))
+  ret match(a.isAssignableFrom(resolver, b))
+    (forward: Bool) => !forward ? -1 : match(b.isAssignableFrom(resolver, a))
           (backward: Bool) => backward ? 1 : -1
           () => 0
     () => 0
@@ -255,37 +167,6 @@ fun specName(sp: TypeSpec): String
     () => ""
 
 
-# ── the tuple rule ──────────────────────────────────────────────────────────
-# Fields correspond via the SHARED binding (positional, then by name, unbound
-# fields covered by their defaults). Only the BOUND pairs are type-compared: a
-# default's type was already checked at its declaration.
-#
-# A false from a PLACEHOLDER left is not structural (it may fit once bound), so
-# it is promoted to undecided. But if EVERY pair failed, nothing offered
-# structural grounding and the answer is false.
-class _Tally(structural: Bool, anyUndecided: Bool, allFalse: Bool, count: Int)
-
-fun _tupleFrom(resolver: Resolver, left: TupleSpec, right: TypeSpec): Tri
-  fun compared(supplied: TupleSpec, binding: List<Int>): Tri
-    fun tally(acc: _Tally, pair: (entry: TupleEntrySpec, slot: Int)): _Tally
-      let result = assignableEq(resolver, pair.entry.type, entryAt(supplied.entries, pair.slot))
-      let isFalse = triFalse(result)
-      let structural = isFalse && !(pair.entry.type is GenericPlaceholderSpec)
-      ret _Tally(acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural,
-          acc.allFalse && isFalse, acc.count + 1)
-
-    # A binding below 0 is a field filled by its default.
-    let pairs = zipFold(left.entries, binding, List<(entry: TupleEntrySpec, slot: Int)>(),
-        (acc, entry, slot) => slot < 0 ? acc : append(acc, (entry = entry, slot = slot)))
-    let total = fold(pairs, _Tally(false, false, true, 0), tally)
-    ret total.structural ? false : total.count > 0 && total.allFalse ? false : total.anyUndecided ? None : true
-
-  ret match(right)
-    (supplied: TupleSpec) => match(bindTupleEntries(left.entries, entryNames(supplied.entries)))
-      (binding: List<Int>) => compared(supplied, binding)
-      () => false # does not bind at all
-    () => false
-
 fun entryNames(entries: List<TupleEntrySpec>): List<String>
   ret map(entries, (entry) => entry.name)
 
@@ -293,27 +174,6 @@ fun entryAt(entries: List<TupleEntrySpec>, index: Int): TypeSpec|None
   ret match(head(drop(entries, index)))
     (entry: TupleEntrySpec) => entry.type
     () => None
-
-
-# ── the union rule (union on the LEFT) ──────────────────────────────────────
-
-# Every member of the right must be assignable to SOME member of the left.
-fun _unionFrom(resolver: Resolver, left: CombinationSpec, right: TypeSpec): Tri
-  ret _everyFits(resolver, unionMembers(right), left.types, true)
-
-fun [tail] _everyFits(resolver: Resolver, rights: List<TypeSpec>, lefts: List<TypeSpec>, allTrue: Bool): Tri
-  ret match(head(rights))
-    (member: TypeSpec) => _fitsAny(resolver, lefts, member, true)
-        |> (result) =>
-            triFalse(result) ? false : _everyFits(resolver, dropOne(rights), lefts, allTrue && triTrue(result))
-    () => allTrue || None
-
-# Fits SOME left member: one true wins, all false loses, otherwise undecided.
-fun [tail] _fitsAny(resolver: Resolver, lefts: List<TypeSpec>, right: TypeSpec, allFalse: Bool): Tri
-  ret match(head(lefts))
-    (member: TypeSpec) => assignableEq(resolver, member, right)
-        |> (result) => triTrue(result) || _fitsAny(resolver, dropOne(lefts), right, allFalse && triFalse(result))
-    () => allFalse ? false : None
 
 
 # ── shape helpers ───────────────────────────────────────────────────────────

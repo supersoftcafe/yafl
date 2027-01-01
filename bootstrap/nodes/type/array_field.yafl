@@ -1,0 +1,69 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Format::Layout
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# An array field type is that of a field with many values, such as `values: T[count]`. `lengthField` is that `count`.
+class ArrayFieldSpec(lineRef: LineRef, element: TypeSpec, lengthField: String): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "ArrayFieldSpec"
+
+  fun label(): String
+    ret kind()
+
+  fun layout(): Doc
+    ret element.layout()
+
+  fun description(): String
+    ret kind()
+
+  fun children(): List<Child>
+    ret typeChildren(listOf(element))
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    ret with this(element = typeOf(replacements))
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (field: ArrayFieldSpec) => lengthField == field.lengthField && element.equals(field.element)
+      () => false
+
+  fun isConcrete(): Bool
+    ret element.isConcrete()
+
+  fun compile(resolver: Resolver): CompiledType
+    let compiled = element.compile(resolver)
+    ret with compiled(type = with this(element = compiled.type))
+
+  fun check(resolver: Resolver): Set<Diagnostic>
+    ret element.check(resolver)
+
+  fun generate(resolver: Resolver): CType
+    ret element.generate(resolver)
+
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    ret match(right)
+      (:NamedSpec) => None # not resolved yet
+      (supplied: ArrayFieldSpec) => lengthField != supplied.lengthField ? false
+          : element.isAssignableFrom(resolver, supplied.element)
+      () => false
+
+  fun uniqueId(): String|None
+    ret element.uniqueId() ?> (id: String) => $"$array${lengthField}${id}"
+
+  fun identity(): TypeId
+    ret TiArray(element.identity(), lengthField)

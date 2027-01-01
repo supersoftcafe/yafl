@@ -1,0 +1,65 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Format::Layout
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A lazy type is that of the object that holds a `let [lazy]` until its value is worked out.
+class LazyStubSpec(lineRef: LineRef, targetType: TypeSpec|None): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "LazyStubSpec"
+
+  fun label(): String
+    ret kind()
+
+  fun layout(): Doc
+    ret text("")
+
+  fun description(): String
+    ret kind()
+
+  fun children(): List<Child>
+    ret match(targetType)
+      (target: TypeSpec) => typeChildren(listOf(target))
+      () => List()
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    ret with this(targetType = head(typesOf(replacements)))
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (stub: LazyStubSpec) => eqSpecOpt(targetType, stub.targetType)
+      () => false
+
+  fun isConcrete(): Bool
+    ret all(typesOf(children()), (type) => type.isConcrete())
+
+  fun check(resolver: Resolver): Set<Diagnostic>
+    ret checkSpecOpt(targetType, resolver)
+
+  fun generate(_resolver: Resolver): CType
+    ret DataPointerType(false)
+
+  fun isAssignableFrom(_resolver: Resolver, right: TypeSpec): Bool|None
+    ret right is NamedSpec ? None : right is LazyStubSpec
+
+  fun uniqueId(): String|None
+    ret match(targetType)
+      (target: TypeSpec) => target.uniqueId() ?> (id: String) => $"$lazy${id}"
+      () => "$lazy$"
+
+  fun identity(): TypeId
+    ret TiLazy(identityOrNone(targetType))

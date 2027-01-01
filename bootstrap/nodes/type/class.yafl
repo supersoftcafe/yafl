@@ -1,0 +1,105 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# A class type is a class or an interface, with the types given for its generics, such as `Box<Int>`.
+class ClassSpec(lineRef: LineRef, name: String, typeParameters: List<TypeSpec>): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "ClassSpec"
+
+  fun label(): String
+    ret $"C({name}{typeArgumentLabels(typeParameters)})"
+
+  fun layout(): Doc
+    ret cat(text(bareOf(name)), typeArgumentsDoc(typeParameters))
+
+  fun description(): String
+    ret specName(name, typeParameters)
+
+  fun children(): List<Child>
+    ret typeChildren(typeParameters)
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    ret with this(typeParameters = typesOf(replacements))
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (cls: ClassSpec) => name == cls.name && eqSpecs(typeParameters, cls.typeParameters)
+      () => false
+
+  fun isConcrete(): Bool
+    ret all(typeParameters, (parameter) => parameter.isConcrete())
+
+  # A ClassSpec keeps resolving its own name: the parser writes the bare name,
+  # and it must settle to the declaration's unique (hashed) one.
+  fun compile(resolver: Resolver): CompiledType
+    ret match(soleItem(findType(resolver, name)))
+      (found: Found) => compileTypes(typeParameters, resolver)
+          |> (arguments) => CompiledType(with this(name = found.uniqueName, typeParameters = arguments.types),
+              arguments.globals)
+      () => CompiledType(this, List())
+
+  fun check(resolver: Resolver): Set<Diagnostic>
+    let params = checkSpecs(typeParameters, resolver, noErrs())
+    let found = findType(resolver, name)
+    if isEmpty(found.items)
+      ret union(oneErr(lineRef, $"Failed to resolve class {name}"), params)
+    if sizeAtLeast(found.items, 2)
+      ret union(oneErr(lineRef, $"Found too many classes named {name}"), params)
+    ret match(soleItem(found))
+      (:Found(statement = declared: ClassStatement)) => union(callerTypeParamErrs(declared, typeParameters, lineRef,
+          resolver), params)
+      (:Found) => union(oneErr(lineRef, $"Not a class {name}"), params)
+      () => params
+
+  # A class value is always an object: absence is written `|None`, and a
+  # foreign call that can fail says so in its result type (`_IO|Int`).
+  fun generate(_resolver: Resolver): CType
+    ret DataPointerType(true)
+
+  # A class accepts itself and its descendants. `_all_parents` is computed by
+  # the class's own compile; while it is absent the hierarchy is not known yet.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    fun inherits(supplied: ClassSpec): Bool|None
+      ret match(soleItem(findType(resolver, supplied.name)))
+        (found: Found) => match(parentsOf(found.statement))
+          (parents: List<TypeSpec>) => anyNamed(parents, name)
+          () => None # parents not resolved yet
+        () => None
+
+    if !contains(name, "@")
+      ret None # left not resolved yet
+    ret match(right)
+      (:NamedSpec) => None # not resolved yet
+      (supplied: ClassSpec) => name == supplied.name ? sameArguments(resolver, typeParameters, supplied.typeParameters)
+          : inherits(supplied)
+      () => false
+
+  fun uniqueId(): String|None
+    ret instantiationId(name, typeParameters)
+
+  fun identity(): TypeId
+    ret TiClass(name, identitiesOf(typeParameters))

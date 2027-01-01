@@ -7,7 +7,6 @@ import System::Containers
 import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
@@ -23,6 +22,7 @@ import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::LazyThunks
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -133,7 +133,7 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
   fun compile(resolver: Resolver, _returnType: TypeSpec|None): CompiledStatement
     let written = compileSpecOpt(declaredType, resolver)
     let value = compileExprOpt(defaultValue, resolver, specOf(written))
-    let wheres = compileParams(traitParameters, resolver)
+    let wheres = compileTypes(traitParameters, resolver)
     # A value that cannot say all it will yet (a name in it did not resolve this
     # pass) must not be stored: its type is only the part that did, and refinement
     # only ever widens, so it would latch.
@@ -141,10 +141,10 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
     let finalType = settled ? inferType(specOf(written), typeOfExpr(value, resolver), hasDeclaredType(), resolver)
         : specOf(written)
     ret CompiledStatement(with this(declaredType = finalType, defaultValue = exprOf(value),
-        traitParameters = wheres.psSpecs, typeInferred = settled && !hasDeclaredType() || typeInferred),
+        traitParameters = wheres.types, typeInferred = settled && !hasDeclaredType() || typeInferred),
         globalsOfSpec(written)
             |> (globals) => concat(globalsOf(value), globals)
-            |> (globals) => concat(globals, wheres.psGlobals), hintsOf(value))
+            |> (globals) => concat(globals, wheres.globals), hintsOf(value))
 
   fun check(resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
     ret bindingErrors(defaultValue, declaredType, attributes, traitParameters, lineRef, resolver)
@@ -249,8 +249,8 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
 
   fun _typeDoc(): Doc
     ret match(declaredType)
-      (array: ArrayFieldSpec) => cat(text(": "), typeDoc(array.element), text($"[{array.lengthField}]"))
-      (type: TypeSpec) => cat(text(": "), typeDoc(type))
+      (array: ArrayFieldSpec) => cat(text(": "), array.element.layout(), text($"[{array.lengthField}]"))
+      (type: TypeSpec) => cat(text(": "), type.layout())
       () => nothing()
 
   fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses

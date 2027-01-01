@@ -22,12 +22,12 @@ import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
-import Bootstrap::Types::Generate
 
 # A match has the value of the first of its `arms` whose pattern fits `subject`. The subject of `match(a, b)` is the
 # tuple of both.
@@ -170,7 +170,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
           |> (errors) => union(errors, unusedBindingWarnings(arm.lets, arm.lets, read))
 
     fun arms(valueType: TypeSpec): Set<Diagnostic>
-      let start = isConcrete(valueType)
+      let start = valueType.isConcrete()
           ? union(subjectErrors, coverageWarnings(this, toldApart(valueType, resolver), resolver))
           : subjectErrors
 
@@ -194,7 +194,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
       () => getType(resolver)
 
     let result = match(resultType)
-      (slot: TypeSpec) => StackVariable(specGenerate(slot, resolver), "result")
+      (slot: TypeSpec) => StackVariable(slot.generate(resolver), "result")
       () => None
 
     fun emitArm(emission: ArmEmission, arm: MatchArm, index: Int): ArmEmission
@@ -371,7 +371,7 @@ fun _patternErrors(p: MatchPattern, resolver: Resolver): Set<Diagnostic>
     ret match(p.typeSpec, p.valueType)
       (pt: TypeSpec, valueType: TypeSpec) => let vt = toldApart(valueType, resolver);
           !canMatch(pt, vt, resolver) ? oneErr(p.lineRef, "this pattern's type can never match the value here")
-              : !isEnumOrUnion(vt) && triFalse(assignableFrom(resolver, pt, vt)) ? oneErr(p.lineRef,
+              : !isEnumOrUnion(vt) && triFalse(pt.isAssignableFrom(resolver, vt)) ? oneErr(p.lineRef,
                   "this value is not a union or an interface, so the pattern's type must accept it all")
               : indistinguishable(pt, vt, resolver) ? oneErr(p.lineRef,
                   "a foreign class cannot be told apart from the others this value can be")
@@ -649,7 +649,7 @@ fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver:
       () => None
 
   fun patVar(bt: TypeSpec): RValue
-    ret StackVariable(specGenerate(bt, resolver), patUniqueName(p))
+    ret StackVariable(bt.generate(resolver), patUniqueName(p))
 
   # Through the union's representation — one entry tested and bound, several
   # joined by a branch — or, on any other value, the value itself, bound as it

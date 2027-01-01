@@ -7,13 +7,11 @@
 # value: structurally comparable, hashable through the hidden $hash slot,
 # and safe as a key precisely because there is no state on it to go stale.
 #
-# spellingOf is TOTAL: every spec gets a spelling, including the incomplete
-# arms (unbound placeholders, raw named spellings) — defensive orderings use
-# it (the instantiation sort's tie-break). Python additionally has the
-# PARTIAL identity_of (None for an incomplete spec); the port does not carry
-# it yet — every port key construction sits behind the concreteness gate,
-# where spellingOf and identityOf coincide. Port it when a key site needs
-# the None distinction.
+# `TypeSpec.identity` is TOTAL: every type has one, also one that is not
+# complete (an unbound placeholder, a name not resolved yet), as the
+# instantiation sort needs it to break ties. Python also has identity_of, which
+# gives None for a type that is not complete; here each place that makes a key
+# has made sure first that it is.
 #
 # tiSerialise is the canonical spelling — byte-for-byte the format the old
 # hand-mirrored deepId used; the instantiation sort orders by it, so the
@@ -24,7 +22,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Equality
-import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
 
 
 # ── the identity tree ────────────────────────────────────────────────────────
@@ -48,32 +46,14 @@ enum TypeId
 
 # ── building ─────────────────────────────────────────────────────────────────
 
-fun spellingOf(sp: TypeSpec): TypeId
-  fun optional(each: TypeSpec|None): TypeId
-    ret match(each)
-      (present: TypeSpec) => spellingOf(present)
-      () => TiNone()
+fun identitiesOf(specs: List<TypeSpec>): List<TypeId>
+  ret map(specs, (spec) => spec.identity())
 
-  # Union members are stored in spelling order, so structurally equal unions
-  # are EQUAL VALUES (set semantics by construction), as Python's
-  # sorted(..., key=serialise).
-  fun sorted(ids: List<TypeId>): List<TypeId>
-    ret sortBy(ids, (a, b) => tiSerialise(a) < tiSerialise(b))
-
-  ret match(sp)
-    (bi: BuiltinSpec) => TiBuiltin(bi.typeName)
-    (n: NamedSpec) => TiNamed(n.name, spellList(n.typeParameters))
-    (c: ClassSpec) => TiClass(c.name, spellList(c.typeParameters))
-    (e2: EnumSpec) => TiEnum(e2.rootName, spellList(e2.typeParameters), e2.path)
-    (t2: TupleSpec) => TiTuple(map(t2.entries, (entry) => optional(entry.type)))
-    (cl: CallableSpec) => TiCallable(spellingOf(cl.parameters), optional(cl.result))
-    (cm: CombinationSpec) => TiUnion(sorted(map(cm.types, spellingOf)))
-    (g2: GenericPlaceholderSpec) => TiPlaceholder(g2.name)
-    (ls: LazyStubSpec) => TiLazy(optional(ls.targetType))
-    (af: ArrayFieldSpec) => TiArray(spellingOf(af.element), af.lengthField)
-
-fun spellList(specs: List<TypeSpec>): List<TypeId>
-  ret map(specs, spellingOf)
+# Returns the identity of a type that may be absent.
+fun identityOrNone(spec: TypeSpec|None): TypeId
+  ret match(spec)
+    (present: TypeSpec) => present.identity()
+    () => TiNone()
 
 
 # ── the canonical spelling ───────────────────────────────────────────────────

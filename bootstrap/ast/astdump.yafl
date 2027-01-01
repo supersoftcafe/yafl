@@ -8,7 +8,6 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Types::Algebra
@@ -57,37 +56,14 @@ fun _hexByte(v: Int)
 
 fun typeLabel(o: TypeSpec|None)
   ret match(o)
-    (ty: TypeSpec) => _tyOf(ty)
+    (ty: TypeSpec) => ty.label()
     () => "-"
 
-fun _tyOf(ty: TypeSpec)
-  fun angled(parameters: List<TypeSpec>): String
-    ret isEmpty(parameters) ? "" : $"<{typeLabels(parameters)}>"
-  ret match(ty)
-    (n: NamedSpec) => $"N({n.name}{angled(n.typeParameters)})"
-    (b: BuiltinSpec) => $"B({b.typeName})"
-    (t2: TupleSpec) => $"T({_tyEnts(t2.entries)})"
-    (u: CombinationSpec) => $"U({_joinBar(u.types)})"
-    (c: CallableSpec) => $"F({_tyOf(c.parameters)}->{typeLabel(c.result)})"
-    (g: GenericPlaceholderSpec) => $"G({g.name})"
-    (c2: ClassSpec) => $"C({c2.name}{angled(c2.typeParameters)})"
-    (af: ArrayFieldSpec) => "ArrayFieldSpec"
-    # Compile-phase only — the parser never builds one. Valid leaves are a
-    # SET: sorted for a deterministic dump, matching Python's _ty.
-    # `!cx` marks is_complex — absent before mark_complex_enums runs.
-    (e: EnumSpec) => $"E({e.rootName}:{join(sort(e.validLeafNames), ",")})"
-    (ls: LazyStubSpec) => "LazyStubSpec"
+# Returns the types given for generics, such as `<B(int32)>`, or "" if there are none.
+fun typeArgumentLabels(types: List<TypeSpec>): String
+  ret isEmpty(types) ? "" : $"<{typeLabels(types)}>"
 
-fun typeLabels(ts: List<TypeSpec>) => join(map(ts, _tyOf), ",")
-fun _joinBar(ts: List<TypeSpec>) => join(map(ts, _tyOf), "|")
-fun _tyEnts(es: List<TupleEntrySpec>) => join(map(es, _tyEnt), ",")
-
-fun _tyEnt(en: TupleEntrySpec)
-  let d = match(en.default)
-    (x: Expression) => "=D"
-    () => ""
-  ret $"{en.name}:{typeLabel(en.type)}{d}"
-
+fun typeLabels(ts: List<TypeSpec>) => join(map(ts, (type) => type.label()), ",")
 fun attributeLabels(attributes: List<Attribute>): String
   if isEmpty(attributes)
     ret "-"

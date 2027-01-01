@@ -25,6 +25,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -120,17 +121,16 @@ fun _droppable(inserter: _Inserter, spec: TypeSpec|None, wheres: List<TypeSpec>)
         () => false
       () => false
 
-  fun instantiates(wanted: TypeSpec, unique: String, known: TraitInst): Bool
+  fun instantiates(wanted: TypeSpec, known: TraitInst): Bool
     ret match(head(known.tiIface.typeParameters))
       (pattern: TypeSpec) => match(patternBinding(pattern, wanted, known.tiParams, inserter.resolver))
-        (mapping: List<Binding>) => uid(substitute(pattern, mapping)) == unique
+        (mapping: List<Binding>) => isSameType(substitute(pattern, mapping), wanted)
         () => false
       () => false
 
   fun dropsInstance(declared: TypeSpec): Bool
     let wanted = withOpaquePlaceholders(declared)
-    let unique = uid(wanted)
-    ret unique != "" && any(inserter.instances, (known) => instantiates(wanted, unique, known))
+    ret any(inserter.instances, (known) => instantiates(wanted, known))
 
   ret match(spec)
     (declared: TypeSpec) if !carriesLinearity(declared, inserter.resolver) => false

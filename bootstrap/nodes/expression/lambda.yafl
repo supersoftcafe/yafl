@@ -8,7 +8,6 @@ import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::Checks
@@ -18,6 +17,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -95,7 +95,8 @@ class LambdaExpression(lineRef: LineRef, parameters: DestructureStatement, expre
     # via boxing and the call's parameter check sees matching types.
     fun result(bodyType: TypeSpec|None): TypeSpec|None
       ret match(subExpected, bodyType)
-        (wanted: TypeSpec, actual: TypeSpec) if isConcrete(wanted) && triTrue(assignableFrom(scope, wanted, actual)) =>
+        (wanted: TypeSpec, actual: TypeSpec) if wanted.isConcrete()
+            && triTrue(wanted.isAssignableFrom(scope, actual)) =>
             wanted
         (wanted, actual) => actual
 
@@ -103,7 +104,7 @@ class LambdaExpression(lineRef: LineRef, parameters: DestructureStatement, expre
     # fully ground; mid-resolution the original is reported.
     fun reported(): TypeSpec
       let compiled = typed.tupleType()
-      ret uid(compiled) != "" ? compiled : parameters.tupleType()
+      ret compiled.uniqueId() is None ? parameters.tupleType() : compiled
 
     let rewritten = with this(parameters = typed, expression = body.expression,
         returnType = CallableSpec(lineRef, reported(), result(body.expression.getType(scope))))
@@ -120,7 +121,7 @@ class LambdaExpression(lineRef: LineRef, parameters: DestructureStatement, expre
     let bodyErrors = expression.check(scope, _expectedResult(expected))
 
     let resultErrors = match(returnType)
-      (declared: TypeSpec) => checkSpec(declared, scope)
+      (declared: TypeSpec) => declared.check(scope)
       () => oneErr(lineRef, "Lambda return type is unknown")
 
     ret untypedParamErrors(parameters, expression, _expectedResult(expected), "a lambda", scope,

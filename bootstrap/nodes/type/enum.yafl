@@ -1,0 +1,107 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CompileTypes
+
+# An enum type is an enum or one of its variants. `path` has the names of the variants from the enum down to this one,
+# and is empty for the enum itself. A value of a variant fits every level above it.
+class EnumSpec(lineRef: LineRef, rootName: String, validLeafNames: List<String>, allLeafNames: List<String>,
+    typeParameters: List<TypeSpec>, path: List<String>): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "EnumSpec"
+
+  # Compile-phase only: the parser never builds one. Valid leaves are a SET:
+  # sorted for a deterministic dump, matching Python's _ty.
+  fun label(): String
+    ret $"E({rootName}:{join(sort(validLeafNames), ",")})"
+
+  fun layout(): Doc
+    ret text(bareOf(rootName))
+
+  # Without the root name an enum rendered as the literal "EnumSpec", the
+  # internal class name these strings exist to avoid. A level is named as
+  # itself: `Pay1`, never its root `Payload`; they are different types.
+  fun description(): String
+    ret specName(head(takeLastOne(path)) ?? rootName, typeParameters)
+
+  fun children(): List<Child>
+    ret typeChildren(typeParameters)
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    ret with this(typeParameters = typesOf(replacements))
+
+  # typeParameters ARE identity (identity vs state, user ruling): a complete
+  # spec's identity is its name plus ALL its type arguments. The family
+  # question (same root, params aside) is asked by NAME where it is meant
+  # — never through equality.
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (enumeration: EnumSpec) => rootName == enumeration.rootName
+          && eqStrs(validLeafNames, enumeration.validLeafNames)
+          && eqStrs(allLeafNames, enumeration.allLeafNames)
+          && eqSpecs(typeParameters, enumeration.typeParameters)
+          && eqStrs(path, enumeration.path)
+      () => false
+
+  # Its arguments too, as a ClassSpec's: `List<_N<T>>` with `_N<T>` not yet
+  # resolved still names something unresolved.
+  fun isConcrete(): Bool
+    ret contains(rootName, "@") && all(typeParameters, (parameter) => parameter.isConcrete())
+
+  # An enum's type ARGUMENTS keep compiling, exactly as a class's do (Python
+  # EnumSpec._compile). A written `Box<A>` becomes an EnumSpec on the pass `Box`
+  # resolves, its arguments compiled once then; one naming a type not settled
+  # yet (an alias still resolving down its chain) must settle on a later pass, or
+  # it latches as the raw name. The fields are not walked: they derive from the
+  # declaration, and walking them here would recurse forever on a
+  # self-referential enum.
+  fun compile(resolver: Resolver): CompiledType
+    if isEmpty(typeParameters)
+      ret CompiledType(this, List())
+    let arguments = compileTypes(typeParameters, resolver)
+    ret CompiledType(with this(typeParameters = arguments.types), arguments.globals)
+
+  fun generate(resolver: Resolver): CType
+    ret reprCtype(classifyRepr(this, resolver))
+
+  # An enum accepts its own level and every level below it: same root, and our
+  # path a prefix of the right's.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    ret match(right)
+      (:NamedSpec) => None # not resolved yet
+      (supplied: EnumSpec) => !contains(rootName, "@") || !contains(supplied.rootName, "@") ? None
+          : supplied.rootName != rootName ? false
+          : !descendsFrom(supplied, this) ? false
+          : sameArguments(resolver, typeParameters, supplied.typeParameters)
+      () => false
+
+  # An enum's identity is its root, the root's type arguments (a generic enum's
+  # parameters belong to the whole tree), and its level: `Shape/Circle` and
+  # `Shape` are two types, so two instantiations and two union members.
+  fun uniqueId(): String|None
+    if !contains(rootName, "@")
+      ret None
+    ret instantiationId($"enum({rootName})", typeParameters)
+        ?> (base: String) => base + join(map(path, (name) => $"/{name}"), "")
+
+  fun identity(): TypeId
+    ret TiEnum(rootName, identitiesOf(typeParameters), path)

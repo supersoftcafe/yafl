@@ -1,0 +1,84 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# A named type is a name whose declaration has not been found yet, such as `Box<Int>` as it was written.
+class NamedSpec(lineRef: LineRef, name: String, typeParameters: List<TypeSpec>): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "NamedSpec"
+
+  fun label(): String
+    ret $"N({name}{typeArgumentLabels(typeParameters)})"
+
+  fun layout(): Doc
+    ret cat(text(name), typeArgumentsDoc(typeParameters))
+
+  fun description(): String
+    ret specName(name, typeParameters)
+
+  fun children(): List<Child>
+    ret typeChildren(typeParameters)
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    ret with this(typeParameters = typesOf(replacements))
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (named: NamedSpec) => name == named.name && eqSpecs(typeParameters, named.typeParameters)
+      () => false
+
+  fun isConcrete(): Bool
+    ret false
+
+  # The one resolution step: `Foo` becomes the class, enum or builtin it names,
+  # or stays a NamedSpec for the next pass.
+  fun compile(resolver: Resolver): CompiledType
+    ret match(soleItem(findType(resolver, name)))
+      (:Found(statement = declaration: TypeStatement)) => declaration.typeNamed(this, resolver)
+      # Zero matches is "not yet", more than one is ambiguous.
+      () => CompiledType(this, List())
+
+  fun check(resolver: Resolver): Set<Diagnostic>
+    let found = findType(resolver, name)
+    if sizeAtLeast(found.items, 2)
+      ret oneErr(lineRef, $"Ambiguous reference to '{name}'")
+    ret exactly(found.items, 1) ? noErrs() : oneErr(lineRef, $"Unresolved reference to '{name}'")
+
+  fun generate(_resolver: Resolver): CType
+    ret VoidType() # unreachable: every name has been resolved by then
+
+  # A left that names a type resolves its own name and delegates to the
+  # resolved kind's rule (NamedSpec.trivially_assignable_from): a candidate
+  # whose parameter is the name `Int`, or `Set<..>`, can never accept a `Bool`.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    if right is NamedSpec
+      ret None # not resolved yet
+    ret match(compile(resolver).type)
+      (:NamedSpec) => None # not resolvable yet
+      (resolved: TypeSpec) => resolved.isAssignableFrom(resolver, right)
+
+  fun uniqueId(): String|None
+    ret None
+
+  fun identity(): TypeId
+    ret TiNamed(name, identitiesOf(typeParameters))
