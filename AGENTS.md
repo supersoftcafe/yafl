@@ -53,6 +53,7 @@ Revert what you cannot justify, then run the tests that cover the change.
   in telegraphic fragments.
 - **The title** is one short line. Most commits need only one to three more sentences, after a blank line.
 - **Do not sign off as Claude** or any other tool: no `Co-Authored-By` line, no session link and no "Generated with".
+  This applies to the descriptions of pull requests too.
 
 ```
 Remove the [final] attribute from all classes
