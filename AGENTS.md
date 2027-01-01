@@ -56,9 +56,9 @@ Revert what you cannot justify, then run the tests that cover the change.
   This applies to the descriptions of pull requests too.
 
 ```
-Remove the [final] attribute from all classes
+Remove the install step from CMake
 
-A class cannot be inherited from, so the attribute had no purpose there.
+The shell script is now the only way to install the compiler.
 ```
 
 ## Commands
