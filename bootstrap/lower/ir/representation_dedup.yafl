@@ -58,15 +58,15 @@ fun mergeIdenticalRepresentations(files: List<ApplicationFile>, profile: Bool): 
 
 # What a node is, and so what a string naming one refers to.
 enum _Kind
-  enum ObjectNode()
-  enum FunctionNode()
-  enum GlobalNode()
+  enum _ObjectNode()
+  enum _FunctionNode()
+  enum _GlobalNode()
 
-class EncodingNodes(objects: Dict<String, Int>, functions: Dict<String, Int>, globals: Dict<String, Int>,
-    functionsFrom: Int, globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>, parents: Array<String>,
+class _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, globals: Dict<String, Int>, functionsFrom: Int,
+    globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>, parents: Array<String>,
     discriminators: Array<Int>)
 
-fun _nodes(files: List<ApplicationFile>): EncodingNodes
+fun _nodes(files: List<ApplicationFile>): _Nodes
   fun indexed(names: List<String>, first: Int): (index: Dict<String, Int>, next: Int)
     ret fold(names, (index = Dict<String, Int>(), next = first),
         (acc, name) => (index = put(acc.index, name, acc.next), next = acc.next + 1))
@@ -82,7 +82,7 @@ fun _nodes(files: List<ApplicationFile>): EncodingNodes
   let leafById = fold(objects, (leaves = Dict<Int, Int>(), index = 0),
       (acc, object) => (leaves = object.discriminator != 0 ? put(acc.leaves, object.discriminator, acc.index)
           : acc.leaves, index = acc.index + 1)).leaves
-  ret EncodingNodes(objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next,
+  ret _Nodes(objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next,
       globalIndex.next, leafById, _table(objectNames, functionNames, globalNames),
       _table(map(objects, (object) => $"{_extendsText(object)}]"), map(functionNames, (function) => ""),
           map(globalNames, (variable) => "")),
@@ -96,20 +96,20 @@ fun _table<T>(objects: List<T>, functions: List<T>, globals: List<T>): Array<T>
 fun _indices(count: Int): Array<Int>
   ret Array<Int>(count, (index: Int) => index)
 
-fun _kindOf(nodes: EncodingNodes, node: Int): _Kind
+fun _kindOf(nodes: _Nodes, node: Int): _Kind
   if node < nodes.functionsFrom
-    ret ObjectNode()
-  ret node < nodes.globalsFrom ? FunctionNode() : GlobalNode()
+    ret _ObjectNode()
+  ret node < nodes.globalsFrom ? _FunctionNode() : _GlobalNode()
 
-fun _isLeaf(nodes: EncodingNodes, node: Int): Bool
+fun _isLeaf(nodes: _Nodes, node: Int): Bool
   ret nodes.discriminators[node] != 0
 
 # The node a reference of `kind` names, if it is one.
-fun _lookup(nodes: EncodingNodes, kind: _Kind, name: String): Int|None
+fun _lookup(nodes: _Nodes, kind: _Kind, name: String): Int|None
   ret match(kind)
-    (:ObjectNode) => get(nodes.objects, name)
-    (:FunctionNode) => get(nodes.functions, name)
-    (:GlobalNode) => get(nodes.globals, name)
+    (:_ObjectNode) => get(nodes.objects, name)
+    (:_FunctionNode) => get(nodes.functions, name)
+    (:_GlobalNode) => get(nodes.globals, name)
 
 
 # ══ the shape encoder ═══════════════════════════════════════════════════════
@@ -123,35 +123,35 @@ class _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<Stri
 # What a file's instance tests ask of the partition: the objects they pin, and
 # the sets of objects each must keep apart.
 class _Pins(names: List<String>, separations: List<List<String>>)
-class Encoding(text: String, state: _State)
+class _Encoding(text: String, state: _State)
 
 # A fresh node: its own locals, labels and references; the pins and the
 # stray flag carry across the file.
-fun _start(pins: _Pins, stray: Bool): Encoding
-  ret Encoding("", _State(Dict(), 0, Dict(), 0, List(), List(), 0, pins, stray))
+fun _start(pins: _Pins, stray: Bool): _Encoding
+  ret _Encoding("", _State(Dict(), 0, Dict(), 0, List(), List(), 0, pins, stray))
 
-fun withText(encoding: Encoding, text: String): Encoding
+fun _text(encoding: _Encoding, text: String): _Encoding
   ret with encoding(text = encoding.text + text)
 
 fun _literalText(text: String): String
   ret $"'{length(text)}:{text}"
 
-fun withLiteral(encoding: Encoding, text: String): Encoding
-  ret withText(encoding, _literalText(text))
+fun _literal(encoding: _Encoding, text: String): _Encoding
+  ret _text(encoding, _literalText(text))
 
-fun withLiteralOrNone(encoding: Encoding, text: String|None): Encoding
+fun _literalOrNone(encoding: _Encoding, text: String|None): _Encoding
   ret match(text)
-    (found: String) => withLiteral(encoding, found)
-    () => withText(encoding, "N")
+    (found: String) => _literal(encoding, found)
+    () => _text(encoding, "N")
 
-fun withInteger(encoding: Encoding, value: Int): Encoding
-  ret withText(encoding, $"#{value};")
+fun _integer(encoding: _Encoding, value: Int): _Encoding
+  ret _text(encoding, $"#{value};")
 
-fun withBoolean(encoding: Encoding, value: Bool): Encoding
-  ret withText(encoding, value ? "T" : "F")
+fun _boolean(encoding: _Encoding, value: Bool): _Encoding
+  ret _text(encoding, value ? "T" : "F")
 
-fun withType(encoding: Encoding, type: CType): Encoding
-  ret withText(encoding, $"Y{_typeText(type)}")
+fun _typed(encoding: _Encoding, type: CType): _Encoding
+  ret _text(encoding, $"Y{_typeText(type)}")
 
 # A type by eqCgType: sync is a refinement, not part of the text.
 fun _typeText(type: CType): String
@@ -208,84 +208,174 @@ fun _variableNumber(state: _State, name: String): (state: _State, number: Int)
 fun _variableText(number: Int, name: String): String
   ret $"v{number},{_literalText(_variableKind(name))}"
 
-fun withVariable(encoding: Encoding, name: String): Encoding
+fun _variable(encoding: _Encoding, name: String): _Encoding
   let numbered = _variableNumber(encoding.state, name)
-  ret Encoding(encoding.text + _variableText(numbered.number, name), numbered.state)
+  ret _Encoding(encoding.text + _variableText(numbered.number, name), numbered.state)
 
 # Assign numbers without encoding anything.
-fun _numberAll(encoding: Encoding, names: List<String>): Encoding
+fun _numberAll(encoding: _Encoding, names: List<String>): _Encoding
   ret fold(names, encoding, (acc, name) => with acc(state = _variableNumber(acc.state, name).state))
 
-fun _reference(encoding: Encoding, node: Int): Encoding
-  ret Encoding($"{encoding.text}R", with encoding.state(references = append(encoding.state.references, node)))
+fun _reference(encoding: _Encoding, node: Int): _Encoding
+  ret _Encoding($"{encoding.text}R", with encoding.state(references = append(encoding.state.references, node)))
 
 # A string in a reference role: the node it names, else as written.
-fun withName(encoding: Encoding, nodes: EncodingNodes, kind: _Kind, name: String): Encoding
+fun _name(encoding: _Encoding, nodes: _Nodes, kind: _Kind, name: String): _Encoding
   ret match(_lookup(nodes, kind, name))
     (node: Int) => _reference(encoding, node)
-    () => withLiteral(encoding, name)
+    () => _literal(encoding, name)
 
-fun withNameOrNone(encoding: Encoding, nodes: EncodingNodes, kind: _Kind, name: String|None): Encoding
+fun _nameOrNone(encoding: _Encoding, nodes: _Nodes, kind: _Kind, name: String|None): _Encoding
   ret match(name)
-    (found: String) => withName(encoding, nodes, kind, found)
-    () => withText(encoding, "N")
+    (found: String) => _name(encoding, nodes, kind, found)
+    () => _text(encoding, "N")
 
-fun withPin(encoding: Encoding, name: String): Encoding
+fun _pin(encoding: _Encoding, name: String): _Encoding
   let state = encoding.state
   ret with encoding(state = with state(pins = with state.pins(names = append(state.pins.names, name))))
 
 
 # ── values ───────────────────────────────────────────────────────────────────
 
-fun withValueOrNone(encoding: Encoding, nodes: EncodingNodes, param: RValue|None): Encoding
+fun _paramOrNone(encoding: _Encoding, nodes: _Nodes, param: RValue|None): _Encoding
   ret match(param)
-    (found: RValue) => found.encode(encoding, nodes)
-    () => withText(encoding, "N")
+    (found: RValue) => _param(encoding, nodes, found)
+    () => _text(encoding, "N")
 
-fun withValues(encoding: Encoding, nodes: EncodingNodes, values: List<RValue>): Encoding
-  ret fold(values, withText(encoding, "["), (acc, value) => value.encode(acc, nodes))
-      |> (encoded) => withText(encoded, "]")
+fun _param(encoding: _Encoding, nodes: _Nodes, param: RValue): _Encoding
+  fun paramList(start: _Encoding, values: List<RValue>): _Encoding
+    ret fold(values, _text(start, "["), (acc, value) => _param(acc, nodes, value)) |> (encoded) => _text(encoded, "]")
 
-fun withNamedValues(encoding: Encoding, nodes: EncodingNodes, values: List<NamedValue>): Encoding
-  ret fold(values, withText(encoding, "["), (acc, named) => named.value.encode(withLiteral(acc, named.name), nodes))
-      |> (encoded) => withText(encoded, "]")
+  fun namedList(start: _Encoding, values: List<NamedValue>): _Encoding
+    ret fold(values, _text(start, "["), (acc, named) => _param(_literal(acc, named.name), nodes, named.value))
+        |> (encoded) => _text(encoded, "]")
 
-# The leaf with the discriminator `id`, or the number if there is none.
-fun withLeaf(encoding: Encoding, nodes: EncodingNodes, id: Int): Encoding
-  ret match(get(nodes.leafById, id))
-    (node: Int) => _reference(encoding, node)
-    () => withInteger(encoding, id)
+  fun nullTests(start: _Encoding, tests: List<NullPatternTest>): _Encoding
+    ret fold(tests, start, (acc, nullTest) => _boolean(_param(acc, nodes, nullTest.word), nullTest.isNull))
+        |> (encoded) => _text(encoded, "]")
 
-fun strayRead(encoding: Encoding): Encoding
-  ret with encoding(state = with encoding.state(stray = true))
+  # `v->vtable->discriminator == id`: the id names a leaf, so it is a
+  # reference to that object. Tagged apart from a plain `v == id`.
+  fun leafId(start: _Encoding, id: Int): _Encoding
+    ret match(get(nodes.leafById, id))
+      (node: Int) => _reference(start, node)
+      () => _integer(start, id)
 
-# The objects `names` may not merge with each other.
-fun keptApart(encoding: Encoding, names: List<String>): Encoding
-  let pins = encoding.state.pins
-  ret with encoding(state = with encoding.state(pins = with pins(separations = prepend(names, pins.separations))))
+  # An instance test observes identity only among the classes that can reach
+  # it: over a union of classes (`among`) its class must stay apart from the
+  # union's other class members, and is otherwise free to merge. A test whose
+  # set is open pins its class — the test would answer true for any
+  # merged-in type.
+  fun instanceTest(check: ObjectVtableEquals): _Encoding
+    let pinned = match(check.className, check.among)
+      (name: String, among: List<String>) =>
+          with encoding(state = with encoding.state(pins = with encoding.state.pins(separations = prepend(prepend(name,
+              among), encoding.state.pins.separations))))
+      (name: String, :None) => _pin(encoding, name)
+      () => encoding
+    ret _text(pinned, "OV;")
+        |> (encoded) => _param(encoded, nodes, check.value)
+        |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), check.className)
+        |> (encoded) => _literalOrNone(encoded, check.externSymbol)
+
+  # An external function's name is a C symbol, not a reference (as in trim).
+  fun globalFunction(function: GlobalFunction): _Encoding
+    let named = function.external ? _literal(_text(encoding, "GF;"), function.name)
+        : _name(_text(encoding, "GF;"), nodes, _FunctionNode(), function.name)
+    ret _paramOrNone(named, nodes, function.object)
+        |> (encoded) => _boolean(encoded, function.external)
+        |> (encoded) => _literalOrNone(encoded, function.cSymbol)
+        |> (encoded) => _boolean(encoded, function.impure)
+        |> (encoded) => _boolean(encoded, function.sync)
+
+  ret match(param)
+    (array: InitArray) => _text(encoding, "IA;")
+        |> (encoded) => _typed(encoded, array.memberType)
+        |> (encoded) => paramList(encoded, array.values)
+    (struct: NewStruct) => namedList(_text(encoding, "NS;"), struct.values)
+    (invoke: RuntimeInvoke) => _text(encoding, "RI;")
+        |> (encoded) => _literal(encoded, invoke.function)
+        |> (encoded) => _param(encoded, nodes, invoke.parameters)
+        |> (encoded) => _typed(encoded, invoke.resultType)
+    (read: StructField) => _param(_text(encoding, "SF;"), nodes, read.structValue)
+        |> (encoded) => _literal(encoded, read.field)
+    (string: StringConstant) => _literal(_text(encoding, "ST;"), string.value)
+    (integer: IntegerConstant) => _integer(_text(encoding, "IN;"), integer.value)
+        |> (encoded) => _integer(encoded, integer.precision)
+    (float: FloatConstant) => _literal(_text(encoding, "FL;"), String(float.value))
+        |> (encoded) => _integer(encoded, float.precision)
+    (compare: IntegerEqualsConstant(value = discriminator: VtableDiscriminator)) => _param(_text(encoding, "IV;"),
+        nodes, discriminator.value)
+        |> (encoded) => leafId(encoded, compare.constant)
+    (compare: IntegerEqualsConstant) => _param(_text(encoding, "IE;"), nodes, compare.value)
+        |> (encoded) => _integer(encoded, compare.constant)
+    (pattern: NullPattern) => nullTests(_text(encoding, "NU;["), pattern.tests)
+    (:NullPointer) => _text(encoding, "NP;")
+    (reference: StaticObjectReference) => _name(_text(encoding, "SO;"), nodes, _GlobalNode(), reference.name)
+    # A discriminator read outside `== id` blocks every leaf merge.
+    (discriminator: VtableDiscriminator) => _param(_text(with encoding(state = with encoding.state(stray = true)),
+        "VD;"), nodes, discriminator.value)
+    (check: ObjectVtableEquals) => instanceTest(check)
+    (wrap: SyncWrap) => _param(_text(encoding, "SW;"), nodes, wrap.value)
+        |> (encoded) => _typed(encoded, wrap.wrapperType)
+    (zero: ZeroOf) => _typed(_text(encoding, "ZO;"), zero.valueType)
+    (offset: FieldOffset) => _name(_text(encoding, "FO;"), nodes, _ObjectNode(), offset.objectName)
+        |> (encoded) => _literal(encoded, offset.field)
+    (struct: NewStructTyped) => _typed(_text(encoding, "NT;"), struct.structType)
+        |> (encoded) => namedList(encoded, struct.values)
+    (tag: TagTask) => _param(_text(encoding, "TT;"), nodes, tag.task) |> (encoded) => _typed(encoded, tag.targetType)
+    (function: GlobalFunction) => globalFunction(function)
+    (function: VirtualFunction) => _literal(_text(encoding, "VF;"), function.name)
+        |> (encoded) => _param(encoded, nodes, function.object)
+        |> (encoded) => _boolean(encoded, function.fastLookup)
+        |> (encoded) => _boolean(encoded, function.sync)
+    (pointer: PointerTo) => _param(_text(encoding, "PT;"), nodes, pointer.value)
+    (local: StackVariable) => _variable(_text(encoding, "V;"), local.name) |> (encoded) => _typed(encoded, local.type)
+    (variable: GlobalVariable) => _typed(_text(encoding, "GV;"), variable.type)
+        |> (encoded) => _name(encoded, nodes, _GlobalNode(), variable.name)
+    # `fresh` is a refinement (compare=False in Python), not part of the shape.
+    (read: ObjectField) => _typed(_text(encoding, "OF;"), read.type)
+        |> (encoded) => _param(encoded, nodes, read.pointer)
+        |> (encoded) => _name(encoded, nodes, _ObjectNode(), read.objectName)
+        |> (encoded) => _literal(encoded, read.field)
+        |> (encoded) => _paramOrNone(encoded, nodes, read.index)
+    (element: ArrayElement) => _typed(_text(encoding, "AE;"), element.elementType)
+        |> (encoded) => _param(encoded, nodes, element.pointer)
+        |> (encoded) => _name(encoded, nodes, _ObjectNode(), element.objectName)
+        |> (encoded) => _literal(encoded, element.field)
+        |> (encoded) => _literal(encoded, element.lengthField)
+        |> (encoded) => _param(encoded, nodes, element.index)
+        |> (encoded) => _boolean(encoded, element.checked)
+    (field: FunctionField) => _param(_text(encoding, "FF;"), nodes, field.function)
+        |> (encoded) => _literal(encoded, field.part)
+    (make: MakeFunction) => _param(_text(encoding, "MF;"), nodes, make.code)
+        |> (encoded) => _param(encoded, nodes, make.environment)
+    (narrow: NarrowInteger) => _param(_text(encoding, "NI;"), nodes, narrow.value)
+        |> (encoded) => _typed(encoded, narrow.valueType)
+    () => abort<_Encoding>("compiler bug: a kind of value without a shape")
 
 
 # ── ops ──────────────────────────────────────────────────────────────────────
 
-fun _op(encoding: Encoding, nodes: EncodingNodes, op: Operation): Encoding
-  fun label(start: Encoding, name: String): Encoding
+fun _op(encoding: _Encoding, nodes: _Nodes, op: Operation): _Encoding
+  fun label(start: _Encoding, name: String): _Encoding
     let state = start.state
     ret match(get(state.labels, name))
-      (number: Int) => withText(start, $"l{number};")
-      () => Encoding($"{start.text}l{state.labelCount};",
+      (number: Int) => _text(start, $"l{number};")
+      () => _Encoding($"{start.text}l{state.labelCount};",
           with state(labels = put(state.labels, name, state.labelCount), labelCount = state.labelCount + 1))
 
-  fun typedOrNone(start: Encoding, type: CType|None): Encoding
+  fun typedOrNone(start: _Encoding, type: CType|None): _Encoding
     ret match(type)
-      (found: CType) => withType(start, found)
-      () => withText(start, "N")
+      (found: CType) => _typed(start, found)
+      () => _text(start, "N")
 
   # saved_vars is a SET in Python, so it may not number a local: it is
   # recorded here and encoded by the function's closeSets, once every local
   # has its number.
-  fun saved(start: Encoding, variables: Dict<String, RValue>): Encoding
+  fun saved(start: _Encoding, variables: Dict<String, RValue>): _Encoding
     let state = start.state
-    ret Encoding($"{start.text}S{state.setCount};",
+    ret _Encoding($"{start.text}S{state.setCount};",
         with state(sets = append(state.sets, sortedStackVars(variables)), setCount = state.setCount + 1))
 
   let code = match(op)
@@ -305,69 +395,68 @@ fun _op(encoding: Encoding, nodes: EncodingNodes, op: Operation): Encoding
     (:ProfileEnterOperation) => "oE;"
     (:ProfileLeaveOperation) => "oF;"
     (:AwaitOperation) => "oW;"
-  let opened = saved(withText(encoding, code), op.opSavedVars)
+  let opened = saved(_text(encoding, code), op.opSavedVars)
   ret match(op)
     (target: LabelOperation) => label(opened, target.name)
-    (move: MoveOperation) => move.target.encode(opened, nodes)
-        |> (encoded) => move.source.encode(encoded, nodes)
-        |> (encoded) => withBoolean(encoded, move.keep)
+    (move: MoveOperation) => _param(opened, nodes, move.target)
+        |> (encoded) => _param(encoded, nodes, move.source)
+        |> (encoded) => _boolean(encoded, move.keep)
     (jump: JumpOperation) => label(opened, jump.name)
     (jump: JumpIfOperation) => label(opened, jump.label)
-        |> (encoded) => jump.condition.encode(encoded, nodes)
-        |> (encoded) => withBoolean(encoded, jump.invert)
-    (task: IfTaskOperation) => task.condition.encode(opened, nodes)
-        |> (encoded) => task.taskSource.encode(encoded, nodes)
-        |> (encoded) => task.taskLhs.encode(encoded, nodes)
-        |> (encoded) => task.callIdLhs.encode(encoded, nodes)
-        |> (encoded) => withInteger(encoded, task.callId)
+        |> (encoded) => _param(encoded, nodes, jump.condition)
+        |> (encoded) => _boolean(encoded, jump.invert)
+    (task: IfTaskOperation) => _param(opened, nodes, task.condition)
+        |> (encoded) => _param(encoded, nodes, task.taskSource)
+        |> (encoded) => _param(encoded, nodes, task.taskLhs)
+        |> (encoded) => _param(encoded, nodes, task.callIdLhs)
+        |> (encoded) => _integer(encoded, task.callId)
         |> (encoded) => label(encoded, task.target)
-    (assertion: AssertNotTaskOperation) => assertion.condition.encode(opened, nodes)
-    (table: SwitchJumpOperation) => table.condition.encode(opened, nodes)
-        |> (encoded) => fold(table.cases, withText(encoded, "["),
-            (acc, entry) => label(withInteger(acc, entry.value), entry.label))
-        |> (encoded) => withText(encoded, "]")
-    (allocation: NewObjectOperation) => withName(opened, nodes, ObjectNode(), allocation.name)
-        |> (encoded) => allocation.register.encode(encoded, nodes)
-        |> (encoded) => withValueOrNone(encoded, nodes, allocation.size)
-        |> (encoded) => withBoolean(encoded, allocation.pinned)
-    (call: CallOperation) => call.function.encode(opened, nodes)
-        |> (encoded) => call.parameters.encode(encoded, nodes)
-        |> (encoded) => withValueOrNone(encoded, nodes, call.register)
-        |> (encoded) => withBoolean(encoded, call.musttail)
-        |> (encoded) => withBoolean(encoded, call.impure)
+    (assertion: AssertNotTaskOperation) => _param(opened, nodes, assertion.condition)
+    (table: SwitchJumpOperation) => _param(opened, nodes, table.condition)
+        |> (encoded) => fold(table.cases, _text(encoded, "["),
+            (acc, entry) => label(_integer(acc, entry.value), entry.label))
+        |> (encoded) => _text(encoded, "]")
+    (allocation: NewObjectOperation) => _name(opened, nodes, _ObjectNode(), allocation.name)
+        |> (encoded) => _param(encoded, nodes, allocation.register)
+        |> (encoded) => _paramOrNone(encoded, nodes, allocation.size)
+        |> (encoded) => _boolean(encoded, allocation.pinned)
+    (call: CallOperation) => _param(opened, nodes, call.function)
+        |> (encoded) => _param(encoded, nodes, call.parameters)
+        |> (encoded) => _paramOrNone(encoded, nodes, call.register)
+        |> (encoded) => _boolean(encoded, call.musttail)
+        |> (encoded) => _boolean(encoded, call.impure)
         |> (encoded) => typedOrNone(encoded, call.resultType)
     (:ReturnVoidOperation) => opened
-    (abort: AbortOperation) => withLiteral(opened, abort.reason)
-    (returned: ReturnOperation) => returned.value.encode(opened, nodes)
-    (phi: PhiOperation) => phi.target.encode(opened, nodes)
-        |> (encoded) => fold(phi.sources, withText(encoded, "["),
-            (acc, source) => source.value.encode(label(acc, source.label), nodes))
-        |> (encoded) => withText(encoded, "]")
-    (enter: ProfileEnterOperation) => withInteger(opened, enter.functionId)
+    (abort: AbortOperation) => _literal(opened, abort.reason)
+    (returned: ReturnOperation) => _param(opened, nodes, returned.value)
+    (phi: PhiOperation) => _param(opened, nodes, phi.target)
+        |> (encoded) => fold(phi.sources, _text(encoded, "["),
+            (acc, source) => _param(label(acc, source.label), nodes, source.value))
+        |> (encoded) => _text(encoded, "]")
+    (enter: ProfileEnterOperation) => _integer(opened, enter.functionId)
     (:ProfileLeaveOperation) => opened
     # Unreachable: an Await exists only inside async_lower, after dedup.
-    (awaited: AwaitOperation) => awaited.register.encode(opened, nodes)
-        |> (encoded) => awaited.source.encode(encoded, nodes)
+    (awaited: AwaitOperation) => _param(opened, nodes, awaited.register)
+        |> (encoded) => _param(encoded, nodes, awaited.source)
 
 
 # ── nodes ────────────────────────────────────────────────────────────────────
 
-fun _object(encoding: Encoding, nodes: EncodingNodes, object: Object): Encoding
-  let pinned = object.isForeign ? withPin(encoding, object.name) : encoding
-  ret withText(pinned, "O;")
-      |> (encoded) => withType(encoded, object.fields)
-      |> (encoded) => withLiteralOrNone(encoded, object.lengthField)
-      |> (encoded) => withLiteralOrNone(encoded, object.capacityField)
-      |> (encoded) => withBoolean(encoded, object.isForeign)
-      |> (encoded) => withBoolean(encoded, object.isMutable)
-      |> (encoded) => withBoolean(encoded, object.isPinnable)
-      |> (encoded) => withBoolean(encoded, object.isShareable)
-      |> (encoded) => withBoolean(encoded, object.discriminator != 0)
-      |> (encoded) => fold(object.extends, withText(encoded, "["),
-          (acc, name) => withName(acc, nodes, ObjectNode(), name))
-      |> (encoded) => fold(object.functions, withText(encoded, "]["),
-          (acc, slot) => withName(withLiteral(acc, slot.virtualName), nodes, FunctionNode(), slot.globalName))
-      |> (encoded) => withText(encoded, "]")
+fun _object(encoding: _Encoding, nodes: _Nodes, object: Object): _Encoding
+  let pinned = object.isForeign ? _pin(encoding, object.name) : encoding
+  ret _text(pinned, "O;")
+      |> (encoded) => _typed(encoded, object.fields)
+      |> (encoded) => _literalOrNone(encoded, object.lengthField)
+      |> (encoded) => _literalOrNone(encoded, object.capacityField)
+      |> (encoded) => _boolean(encoded, object.isForeign)
+      |> (encoded) => _boolean(encoded, object.isMutable)
+      |> (encoded) => _boolean(encoded, object.isPinnable)
+      |> (encoded) => _boolean(encoded, object.isShareable)
+      |> (encoded) => _boolean(encoded, object.discriminator != 0)
+      |> (encoded) => fold(object.extends, _text(encoded, "["), (acc, name) => _name(acc, nodes, _ObjectNode(), name))
+      |> (encoded) => fold(object.functions, _text(encoded, "]["),
+          (acc, slot) => _name(_literal(acc, slot.virtualName), nodes, _FunctionNode(), slot.globalName))
+      |> (encoded) => _text(encoded, "]")
 
 # One local as its number and text, for the sorted set encodings.
 class _Local(number: Int, text: String)
@@ -391,7 +480,7 @@ fun _localSet(locals: List<_Local>): String
 # Parameters are positional; locals are numbered by first use, then any
 # declared-but-unused in declaration order, then any seen only in a saved set
 # by name; declarations compare as a set.
-fun _function(encoding: Encoding, nodes: EncodingNodes, function: Function): Encoding
+fun _function(encoding: _Encoding, nodes: _Nodes, function: Function): _Encoding
   fun inlineCode(mode: InlineMode): String
     ret match(mode)
       (:InlineAuto) => "Ia"
@@ -399,9 +488,9 @@ fun _function(encoding: Encoding, nodes: EncodingNodes, function: Function): Enc
       (:InlineAlways) => "IA"
       (:InlineNever) => "IN"
 
-  fun declarations(start: Encoding, fields: List<StructMember>): Encoding
-    ret fold(fields, start, (acc, field) => withType(withVariable(acc, field.name), field.type))
-        |> (encoded) => withText(encoded, "]")
+  fun declarations(start: _Encoding, fields: List<StructMember>): _Encoding
+    ret fold(fields, start, (acc, field) => _typed(_variable(acc, field.name), field.type))
+        |> (encoded) => _text(encoded, "]")
 
   fun savedNames(saved: List<RValue>): List<String>
     ret fold(saved, List<String>(), (names, value) => match(value)
@@ -416,35 +505,35 @@ fun _function(encoding: Encoding, nodes: EncodingNodes, function: Function): Enc
 
   # The deferred saved sets, once every local has its number from an ordered
   # position; one that appears nowhere else is numbered by name.
-  fun closeSets(start: Encoding): Encoding
+  fun closeSets(start: _Encoding): _Encoding
     let sets = start.state.sets
     let numbered = fold(sets, start, (acc, saved) => _numberAll(acc, savedNames(saved)))
     let state = numbered.state
     let joined = fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved)))
-    ret withText(numbered, $"{joined}>")
+    ret _text(numbered, $"{joined}>")
 
   let stackVars = structFieldsOrEmpty(function.stackVariables)
-  let closed = declarations(withText(encoding, "Fn;["), structFieldsOrEmpty(function.parameters))
-      |> (encoded) => withLiteralOrNone(encoded, function.foreignSymbol)
-      |> (encoded) => withType(encoded, function.result)
-      |> (encoded) => withBoolean(encoded, function.sync)
-      |> (encoded) => withBoolean(encoded, function.tail)
-      |> (encoded) => withBoolean(encoded, function.bypassAsync)
-      |> (encoded) => withText(encoded, inlineCode(function.inline))
-      |> (encoded) => withBoolean(encoded, function.future)
-      |> (encoded) => fold(function.operations, withText(encoded, "["), (acc, op) => _op(acc, nodes, op))
-      |> (encoded) => withText(encoded, "]")
+  let closed = declarations(_text(encoding, "Fn;["), structFieldsOrEmpty(function.parameters))
+      |> (encoded) => _literalOrNone(encoded, function.foreignSymbol)
+      |> (encoded) => _typed(encoded, function.result)
+      |> (encoded) => _boolean(encoded, function.sync)
+      |> (encoded) => _boolean(encoded, function.tail)
+      |> (encoded) => _boolean(encoded, function.bypassAsync)
+      |> (encoded) => _text(encoded, inlineCode(function.inline))
+      |> (encoded) => _boolean(encoded, function.future)
+      |> (encoded) => fold(function.operations, _text(encoded, "["), (acc, op) => _op(acc, nodes, op))
+      |> (encoded) => _text(encoded, "]")
       |> (encoded) => _numberAll(encoded, map(stackVars, (field) => field.name))
       |> (encoded) => closeSets(encoded)
   let state = closed.state
-  ret withText(closed, _localSet(map(stackVars, (field) => _local(state, field.name, field.type))))
+  ret _text(closed, _localSet(map(stackVars, (field) => _local(state, field.name, field.type))))
 
-fun _global(encoding: Encoding, nodes: EncodingNodes, variable: Global): Encoding
+fun _global(encoding: _Encoding, nodes: _Nodes, variable: Global): _Encoding
   # Interned string literals are left out of the GC root set by name.
-  ret withType(withText(encoding, "G;"), variable.type)
-      |> (encoded) => withBoolean(encoded, startsWith(variable.name, "$strings::"))
-      |> (encoded) => withValueOrNone(encoded, nodes, variable.init)
-      |> (encoded) => withNameOrNone(encoded, nodes, ObjectNode(), variable.objectName)
+  ret _typed(_text(encoding, "G;"), variable.type)
+      |> (encoded) => _boolean(encoded, startsWith(variable.name, "$strings::"))
+      |> (encoded) => _paramOrNone(encoded, nodes, variable.init)
+      |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), variable.objectName)
 
 
 # ══ one file described ══════════════════════════════════════════════════════
@@ -458,23 +547,23 @@ class _Shape(digest: String, references: List<Int>)
 # the partition: its pins, and whether it reads a discriminator outside `== id`.
 class _FileShapes(objects: List<_Shape>, functions: List<_Shape>, globals: List<_Shape>, pins: _Pins, stray: Bool)
 
-fun _fileShapes(application: Application, nodes: EncodingNodes): _FileShapes
+fun _fileShapes(application: Application, nodes: _Nodes): _FileShapes
   let objects = _described(appObjects(application), _Described(List(), _Pins(List(), List()), false),
-      (encoding: Encoding, object: Object) => _object(encoding, nodes, object))
+      (encoding: _Encoding, object: Object) => _object(encoding, nodes, object))
   let functions = _described(appFunctions(application), objects,
-      (encoding: Encoding, function: Function) => _function(encoding, nodes, function))
+      (encoding: _Encoding, function: Function) => _function(encoding, nodes, function))
   let globals = _described(appGlobals(application), functions,
-      (encoding: Encoding, variable: Global) => _global(encoding, nodes, variable))
+      (encoding: _Encoding, variable: Global) => _global(encoding, nodes, variable))
   ret _FileShapes(objects.shapes, functions.shapes, globals.shapes, globals.pins, globals.stray)
 
 # The shapes of one kind of a file's entities, in order, and the pins and the
 # stray flag after them.
 class _Described(shapes: List<_Shape>, pins: _Pins, stray: Bool)
 
-fun _described<T>(entities: List<T>, start: _Described, encode: (:Encoding, :T): Encoding): _Described
+fun _described<T>(entities: List<T>, start: _Described, encode: (:_Encoding, :T): _Encoding): _Described
   ret fold(entities, with start(shapes = List<_Shape>()),
       (done: _Described, entity: T) => encode(_start(done.pins, done.stray), entity)
-          |> (encoding: Encoding) => _Described(append(done.shapes,
+          |> (encoding: _Encoding) => _Described(append(done.shapes,
               _Shape(md5Base64(encoding.text), encoding.state.references)), encoding.state.pins, encoding.state.stray))
 
 
@@ -485,7 +574,7 @@ fun _described<T>(entities: List<T>, start: _Described, encode: (:Encoding, :T):
 
 class _Graph(shapes: Array<_Shape>, pinned: Array<Bool>, conflicts: Dict<Int, Set<Int>>)
 
-fun _graph(nodes: EncodingNodes, described: List<_FileShapes>): _Graph
+fun _graph(nodes: _Nodes, described: List<_FileShapes>): _Graph
   # Every node of `group` conflicts with every other.
   fun apart(conflicts: Dict<Int, Set<Int>>, group: List<Int>): Dict<Int, Set<Int>>
     ret fold(group, conflicts,
@@ -520,8 +609,8 @@ fun _graph(nodes: EncodingNodes, described: List<_FileShapes>): _Graph
   # leaf.
   fun isPinned(node: Int): Bool
     ret match(_kindOf(nodes, node))
-      (:ObjectNode) => contains(pinnedNames, nodes.names[node]) || stray && _isLeaf(nodes, node)
-      (:FunctionNode) => nodes.names[node] == "__entrypoint__"
+      (:_ObjectNode) => contains(pinnedNames, nodes.names[node]) || stray && _isLeaf(nodes, node)
+      (:_FunctionNode) => nodes.names[node] == "__entrypoint__"
       () => false
 
   let shapes = _table(flatMap(described, (file) => file.objects), flatMap(described, (file) => file.functions),
@@ -534,7 +623,7 @@ fun _graph(nodes: EncodingNodes, described: List<_FileShapes>): _Graph
 # Each node's group, and how many groups there are.
 class _Groups(of: Array<Int>, count: Int)
 
-fun _refine(nodes: EncodingNodes, graph: _Graph): _Groups
+fun _refine(nodes: _Nodes, graph: _Graph): _Groups
   fun [tail] refined(groups: _Groups): _Groups
     let stable = _stable(graph, groups, nodes.count)
     ret match(_separate(graph, stable, nodes.count))
@@ -597,7 +686,7 @@ fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
 class _Renames(objects: Dict<String, String>, functions: Dict<String, String>, globals: Dict<String, String>,
     ids: Dict<Int, Int>, changed: Bool)
 
-fun _rewritten(files: List<ApplicationFile>, nodes: EncodingNodes, groups: _Groups): List<ApplicationFile>
+fun _rewritten(files: List<ApplicationFile>, nodes: _Nodes, groups: _Groups): List<ApplicationFile>
   fun renamedOrNone(names: Dict<String, String>, name: String|None): String|None
     ret match(name)
       (found: String) => get(names, found) ?? found
@@ -620,9 +709,9 @@ fun _rewritten(files: List<ApplicationFile>, nodes: EncodingNodes, groups: _Grou
         ? put(renames.ids, nodes.discriminators[node], nodes.discriminators[survivor])
         : renames.ids
     ret match(_kindOf(nodes, node))
-      (:ObjectNode) => with renames(objects = put(renames.objects, name, to), ids = ids, changed = true)
-      (:FunctionNode) => with renames(functions = put(renames.functions, name, to), ids = ids, changed = true)
-      (:GlobalNode) => with renames(globals = put(renames.globals, name, to), ids = ids, changed = true)
+      (:_ObjectNode) => with renames(objects = put(renames.objects, name, to), ids = ids, changed = true)
+      (:_FunctionNode) => with renames(functions = put(renames.functions, name, to), ids = ids, changed = true)
+      (:_GlobalNode) => with renames(globals = put(renames.globals, name, to), ids = ids, changed = true)
 
   let renames = fold(_indices(nodes.count), _Renames(Dict(), Dict(), Dict(), Dict(), false), renamed)
   if !renames.changed

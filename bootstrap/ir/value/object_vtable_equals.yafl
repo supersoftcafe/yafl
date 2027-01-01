@@ -10,7 +10,6 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::References
 import Bootstrap::Ir::TypeDecl
-import Bootstrap::Lower::Ir::RepresentationDedup
 import Bootstrap::StdlibCandidates
 
 # Whether an object is of a class: one of the program, or one of the runtime (`externSymbol`).
@@ -47,17 +46,3 @@ class ObjectVtableEquals(value: RValue, className: String|None, externSymbol: St
     ret match(className)
       (name: String) => References(Set(), add(Set<String>(), name), Set())
       () => noReferences
-
-  # An instance test observes identity only among the classes that can reach
-  # it: over a union of classes (`among`) its class must stay apart from the
-  # union's other class members, and is otherwise free to merge. A test whose
-  # set is open pins its class — the test would answer true for any
-  # merged-in type.
-  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
-    let pinned = match(className, among)
-      (name: String, others: List<String>) => keptApart(encoding, prepend(name, others))
-      (name: String, :None) => withPin(encoding, name)
-      () => encoding
-    ret value.encode(withText(pinned, "OV;"), nodes)
-        |> (encoded) => withNameOrNone(encoded, nodes, ObjectNode(), className)
-        |> (encoded) => withLiteralOrNone(encoded, externSymbol)

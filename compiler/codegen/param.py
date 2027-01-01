@@ -525,7 +525,7 @@ class SyncWrap(RValue):
         return self.wrapper_type
 
     def flatten(self, is_reader: bool = True) -> list[RValue]:
-        return [self] + self.value.flatten(is_reader)
+        return [self] + self.value.flatten()
 
     def test(self, predicate) -> bool:
         return predicate(self) or self.value.test(predicate)

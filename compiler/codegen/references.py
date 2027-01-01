@@ -66,9 +66,7 @@ def rparam_references(p: RValue) -> References:
             return References(objects=frozenset([p.object_name]))
 
         case GlobalFunction():
-            if p.external:
-                return References()
-            x = References(functions=frozenset([p.name]))
+            x = References() if p.external else References(functions=frozenset([p.name]))
             return (x | rparam_references(p.object)) if p.object else x
         case GlobalVariable():
             return References(globals=frozenset([p.name]))
