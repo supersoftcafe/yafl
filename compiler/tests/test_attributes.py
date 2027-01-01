@@ -19,7 +19,7 @@ def _compile_capturing_errors(content: str) -> tuple[str, str]:
     return result, buf.getvalue()
 
 
-class TestFinal(TestCase):
+class TestClass(TestCase):
 
     def test_a_call_on_a_class_is_direct(self):
         """Nothing inherits from a class, so which function its value runs is
@@ -47,38 +47,16 @@ fun main(): Int
 """)
         self.assertEqual(1, len(re.findall(r"\bvtable_lookup\(", c_code)))
 
-    def test_final_says_nothing_on_a_class(self):
-        """A tuple does not become a `Point` in a union, with [final] or without."""
-        def errors(attribute: str) -> str:
-            return compile_errors(f"""namespace Main
+    def test_a_tuple_is_no_class_in_a_union(self):
+        """A tuple does not become a `Point` when it goes into a union."""
+        self.assertIn("Incorrect type", compile_errors("""namespace Main
 import System
-class {attribute}Point(x: Int, y: Int)
+class Point(x: Int, y: Int)
 fun made(n: Int): Point|None
   ret n > 0 ? (n, n + 1) : None
 fun main(): Int
   ret made(1) is None ? 0 : 1
-""")
-        self.assertIn("Incorrect type", errors(""))
-        self.assertEqual(errors(""), errors("[final] "))
-
-    def test_inherit_from_final_interface_is_error(self):
-        """Implementing a [final] interface is a compile error."""
-        content = """namespace System
-typealias Int : __builtin_type__<bigint>
-
-interface [final] Sealed
-    fun value(): System::Int
-
-class Breaker() : System::Sealed
-    fun value(): System::Int
-        ret 1
-
-fun main(): System::Int
-    ret 1
-"""
-        result, errors = _compile_capturing_errors(content)
-        self.assertEqual("", result)
-        self.assertIn("final", errors.lower())
+"""))
 
 
 class TestForeign(TestCase):

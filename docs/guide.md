@@ -625,6 +625,5 @@ fun [foreign("libc_write"), impure] sysWrite(fd: System::Int, data: System::Stri
 | `[impure]` | The function has observable side effects |
 | `[sync]` | The function is safe to call from any thread without additional synchronisation |
 | `[foreign("name")]` | Binds to the C symbol `name` instead of generating YAFL code |
-| `[final]` | On an interface: no class can implement it. On a class it says nothing, as no class can be inherited from |
 
 Attributes can be combined: `[impure, sync]`.

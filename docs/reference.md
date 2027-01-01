@@ -532,7 +532,6 @@ Attributes appear in square brackets before a declaration. Multiple attributes a
 | `[impure]` | Function, method | Has observable side effects; the compiler will not reorder or elide calls |
 | `[sync]` | Function, method | Safe to call from any thread without additional synchronisation |
 | `[foreign("symbol")]` | Function, method, class | Binds to the named C symbol; no YAFL body is compiled |
-| `[final]` | Interface | No class can implement it. On a class it says nothing, as no class can be inherited from |
 | `[trait]` | `let` binding | Marks this binding as a trait instance for interface dispatch |
 | `[linear]` | Class | Values of the class must be used exactly once on every code path; `System::IO::IO` is one. A linear value that is never used is released by a `Drop` instance for its type, if one is in scope |
 

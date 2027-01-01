@@ -64,7 +64,7 @@ class TypeAliasStatement(TypeStatement):
 @dataclass
 class EnumStatement(TypeStatement):
     _KNOWN_ATTRIBUTES: ClassVar[frozenset[str]] = frozenset({
-        "hashed", "refeq", "linear", "final",
+        "hashed", "refeq", "linear",
     })
 
     parameters: DestructureStatement
