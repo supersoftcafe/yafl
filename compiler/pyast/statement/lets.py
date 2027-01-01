@@ -35,7 +35,7 @@ class BindingStatement(DataStatement):
     (DestructureStatement): the value, the type of the slot it fills, and what
     the two share."""
     _KNOWN_ATTRIBUTES: ClassVar[frozenset[str]] = frozenset({
-        "terminal", "const", "lazy", "trait", "future", "linear", "final",
+        "terminal", "const", "lazy", "trait", "future", "linear",
         "mutable", "ambient", "pinnable", "capacity",
     })
 

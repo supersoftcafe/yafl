@@ -539,12 +539,6 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
 
       ret all(inherited, pure) ? errors : union(errors, oneErr(lineRef, "Must only inherit from pure interfaces"))
 
-    fun finalParents(errors: Set<Diagnostic>): Set<Diagnostic>
-      ret fold(inherited, errors, (soFar, found) => match(found.declaration)
-        (parent: ClassStatement) if parent.hasAttribute("final") => add(soFar,
-            Diagnostic(lineRef, $"Cannot inherit from final class '{parent.name}'"))
-        () => soFar)
-
     # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
     # instantiated with a linear type) but not on a concrete class: flow analysis
     # cannot trace a linear value stored in a generic class field.
@@ -555,8 +549,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
               : sofar)
 
     fun known(name: String): Bool
-      ret name == "final"
-          || name == "linear"
+      ret name == "linear"
           || name == "foreign"
           || name == "pinnable"
           || name == "shareable"
@@ -568,7 +561,6 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
     # under (withOwnerWheres).
     ret parentErrors
         |> (errors) => pureParents(errors)
-        |> (errors) => finalParents(errors)
         |> (errors) => union(errors, _fragileWarnings(inherited, resolver))
         |> (errors) => union(errors, parameters.check(scope, None))
         |> (errors) => branchChecks(withOwnerWheres(statements, traitParameters), innerScope(resolver), None, errors)

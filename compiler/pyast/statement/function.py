@@ -94,7 +94,7 @@ def test_attribute_parts(arg) -> "tuple[str, str | None] | None":
 class FunctionStatement(DataStatement):
     _KNOWN_ATTRIBUTES: ClassVar[frozenset[str]] = frozenset({
         "foreign", "impure", "sync", "tail", "terminal", "inline",
-        "hashed", "refeq", "linear", "lazy", "final", "future", "pinnable",
+        "hashed", "refeq", "linear", "lazy", "future", "pinnable",
         "test",
     })
 
