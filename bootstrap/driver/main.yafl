@@ -14,8 +14,6 @@ import System::IO
 import System::Log
 
 import Bootstrap::Ast::AstDump
-import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
@@ -30,6 +28,7 @@ import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::Converge
 import Bootstrap::Frontend::Warnings
+import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Lower::Ast::BlockExits
 import Bootstrap::Lower::Ast::ComplexEnums
@@ -52,10 +51,10 @@ import Bootstrap::Lower::Ast::SimpleClasses
 import Bootstrap::Lower::Ast::Strings
 import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Lower::Ast::Unions
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Literals
 import Bootstrap::Parse::Parser
 import Bootstrap::Parse::Tokenizer
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -172,14 +171,14 @@ fun _libsFrontier(frontier: List<Statement>, index: List<NsEntry>, already: List
 
 # The imports of a parsed program are NOT ImportStatement statements: fixupProgram
 # consumes them and ATTACHES each block's group to the named statements of that
-# block, so a scan of the top-level list finds none. `stmtImports` is the
+# block, so a scan of the top-level list finds none. `importsInScope` is the
 # accessor, and reading it here is what compiler.py's `_candidate_namespaces`
 # does with `st.imports.imports`.
 fun declaredImports(statements: List<Statement>): List<String>
   ret _importsOfStmts(statements, List())
 
 fun _importsOfStmts(ss: List<Statement>, acc: List<String>): List<String>
-  ret fold(ss, acc, (a, x) => importPaths(stmtImports(x), a))
+  ret fold(ss, acc, (a, x) => importPaths(x.importsInScope(), a))
 
 fun _unescMode(text: String): (out: String, code: Int)
   ret (_unescDump(splitLines(text), ""), 0)
@@ -865,13 +864,13 @@ class Homed(statement: Statement, namespaceName: String)
 fun _referencedNamespacesOnly(layers: List<List<SourceFile>>, user: List<Statement>,
     owned: List<String>): List<List<SourceFile>>
   let homed = map(flatMap(layers, programStatements),
-      (statement) => Homed(statement, _homeOf(stmtName(statement), owned)))
+      (statement) => Homed(statement, _homeOf(statement.declaredName(), owned)))
   let homeless = filter(homed, (home) => home.namespaceName == "") |> (homes) => map(homes, (home) => home.statement)
   let reached = _reachNamespaces(concat(user, homeless), homed, Set(owned), Set())
 
   fun kept(file: SourceFile): SourceFile
     ret with file(statements = filter(file.statements,
-        (statement) => _isReachedHome(_homeOf(stmtName(statement), owned), reached)))
+        (statement) => _isReachedHome(_homeOf(statement.declaredName(), owned), reached)))
 
   ret map(layers, (layer) => map(layer, kept))
 
@@ -1061,12 +1060,9 @@ let _testMainFile = "$test_main.yafl"
 # The `[test]` functions as written, in file order: the registry's rows, and
 # the language server's list of tests.
 fun testFunctions(statements: List<Statement>): List<FunctionStatement>
-  fun withTestFunction(found: List<FunctionStatement>, statement: Statement): List<FunctionStatement>
-    ret match(statement)
-      (function: FunctionStatement) => hasAttr(function.attributes, "test") ? append(found, function) : found
-      (other: Statement) => found
-
-  ret fold(statements, List<FunctionStatement>(), withTestFunction)
+  ret flatMap(statements, (statement) => match(statement)
+    (function: FunctionStatement) if function.hasAttribute("test") => listOf(function)
+    () => List())
 
 # The user's own main is IGNORED under --test, not an error: you want to test a
 # program that has one. Matched as WRITTEN, before types resolve.
@@ -1075,7 +1071,7 @@ fun _dropSourceMains(sts: List<Statement>, b: List<Statement>): List<Statement>
 
 fun _isSourceMain(st: Statement): Bool
   ret match(st)
-    (f: FunctionStatement) => bareOfUnique(f.name) == "main" && isEmpty(flattenParams(f.parameters))
+    (f: FunctionStatement) => bareOfUnique(f.name) == "main" && isEmpty(f.parameters.flattened())
     (o: Statement) => false
 
 # CHUNKED, mirroring compiler.py __test_registry_source. A single
@@ -1223,11 +1219,7 @@ fun _mainNameOf(st: Statement): None|String
 fun _cIsMainFunction(f: FunctionStatement): Bool
   if !contains(f.name, "::main@")
     ret false
-  if !_cIsBigintRet(f.returnType)
-    ret false
-  ret match(paramsTuple(f.parameters))
-    (tp: TupleSpec) => isEmpty(tp.entries)
-    (o: TypeSpec) => false
+  ret _cIsBigintRet(f.returnType) && isEmpty(f.parameters.targets)
 
 fun _cIsBigintRet(ret2: TypeSpec|None): Bool
   ret match(ret2)
@@ -1262,7 +1254,7 @@ fun _eqRows(all: List<Statement>, rows: List<Statement>, out: String): String
   ret fold(rows, out, (a, x) => $"{_eqRow(x, all, a)}\n")
 
 fun _eqRow(row: Statement, cols: List<Statement>, out: String): String
-  ret fold(cols, out, (a, x) => a + (eqStmt(row, x) ? "1" : "0"))
+  ret fold(cols, out, (a, x) => a + (row.equals(x) ? "1" : "0"))
 
 # -1 for "not this family", so one lookup answers both "is it?" and "which
 # level?" without a second mode-string table to keep in step.

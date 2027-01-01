@@ -28,11 +28,11 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
@@ -99,7 +99,7 @@ fun _exportLambda(literal: LambdaExpression, resolver: Resolver, path: List<Stri
   fun bindsThisLambda(capture: _Capture): Bool
     ret match(soleItem(findData(resolver, capture.name)))
       (found: Found) => match(found.statement)
-        (binding: LetStatement) if !isDeferredInit(binding) => match(binding.defaultValue)
+        (binding: LetStatement) if !binding.isDeferred() => match(binding.defaultValue)
           (bound: LambdaExpression) => bound.lineRef == line
           () => false
         (other) => false
@@ -140,7 +140,7 @@ fun _discoverCaptures(resolver: Resolver, literal: LambdaExpression): List<_Capt
     ret match(expression)
       (reference: NamedExpression) => match(soleItem(findData(resolver, reference.name)))
         (:Found(scope = :ScGlobal)) => acc
-        (found: Found) => put(acc, reference.name, stmtType(found.statement))
+        (found: Found) => put(acc, reference.name, found.statement.getType())
         () => acc
       (stub: LazyExpression) => match(soleItem(findData(resolver, stub.stubName)))
         (:Found(scope = :ScGlobal)) => acc
@@ -150,7 +150,7 @@ fun _discoverCaptures(resolver: Resolver, literal: LambdaExpression): List<_Capt
 
   let references = foldExpression(literal.expression, unchanged, checked,
       foldStatement(literal.parameters, unchanged, checked, Dict<String, TypeSpec|None>()))
-  let parameters = Set(map(flattenParams(literal.parameters), stmtName))
+  let parameters = namesOf(literal.parameters.flattened())
 
   fun captured(acc: List<_Capture>, name: String): List<_Capture>
     ret match(get(references, name))
@@ -186,23 +186,19 @@ fun _createFunctionFromLambda(literal: LambdaExpression, name: String, body: Exp
   let returned = match(literal.returnType)
     (callable: CallableSpec) => callable.result
     () => None
-  ret FunctionStatement(line, name, List<Statement>(), List(), List(), List(), literal.parameters,
+  ret FunctionStatement(line, name, List(), List(), List(), List(), literal.parameters,
       BlockExpression(line, List(), body, ""), returned, inventedAt(line), false, false)
 
 fun _createClassFromLambda(literal: LambdaExpression, name: String, function: Statement,
     captures: List<_Capture>): Statement
   let line = literal.lineRef
 
-  fun parameter(acc: List<Statement>, capture: _Capture): List<Statement>
-    ret append(acc,
-        LetStatement(line, capturedFieldName(capture.name, line), List<Statement>(), List(), List(), List(), None,
-            capture.spec, false, "", inventedAt(line)))
-
-  let entries = map(captures, (capture) => TupleEntrySpec(capturedFieldName(capture.name, line), capture.spec, None))
-  let parameters = DestructureStatement(line, "_", None, List(), List(), List(), None, TupleSpec(line, entries), false,
-      fold(captures, List<Statement>(), parameter))
-  ret ClassStatement(line, name, List<Statement>(), listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(),
-      List(), parameters, List(), listOf<Statement>(function), false, inventedAt(line), List<TypeSpec>(), List<Slot>())
+  let fields = parameterList(map<_Capture, BindingStatement>(captures,
+      (capture) => LetStatement(line, capturedFieldName(capture.name, line), List(), List(), List(), List(), None,
+          capture.spec, false, "", inventedAt(line))), line)
+  ret ClassStatement(line, name, List(), listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(), List(),
+      with fields(declaredType = fields.tupleType()), List(), listOf(function), false, inventedAt(line),
+      List<TypeSpec>(), List<Slot>())
 
 # The closure built from the captures, and its method read. An entry's name is
 # the closure's field; its value reads the outer binding under the name it
@@ -227,58 +223,10 @@ fun _createNewExpression(name: String, captures: List<_Capture>, line: LineRef):
 fun _collectLambdaPaths(statement: Statement): Dict<LineRef, List<String>>
   ret _pathsInStatement(statement, List(), Dict())
 
-fun _extended(path: List<String>, name: String): List<String>
-  ret name == "" ? path : append(path, name)
-
 fun _pathsInStatement(statement: Statement, path: List<String>,
     acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
-  ret match(statement)
-    (function: FunctionStatement) => _extended(path, function.name)
-        |> (inner) => acc
-        |> (paths) => _pathsInStatement(function.parameters, inner, paths)
-        |> (paths) => _pathsInSpecOption(function.returnType, inner, paths)
-        |> (paths) => _pathsInSpecs(function.traitParameters, inner, paths)
-        |> (paths) => _pathsInExpressionOption(function.body, inner, paths)
-    (variable: LetStatement) => _extended(path, variable.name)
-        |> (inner) => acc
-        |> (paths) => _pathsInSpecOption(variable.declaredType, inner, paths)
-        |> (paths) => _pathsInExpressionOption(variable.defaultValue, inner, paths)
-    (destructure: DestructureStatement) => _extended(path, destructure.name)
-        |> (inner) => acc
-        |> (paths) => _pathsInSpecOption(destructure.declaredType, inner, paths)
-        |> (paths) => _pathsInExpressionOption(destructure.defaultValue, inner, paths)
-        |> (paths) => _pathsInStatements(destructure.targets, inner, paths)
-    (declaration: ClassStatement) => _extended(path, declaration.name)
-        |> (inner) => acc
-        |> (paths) => _pathsInStatement(declaration.parameters, inner, paths)
-        |> (paths) => _pathsInSpecs(declaration.implements, inner, paths)
-        |> (paths) => _pathsInSpecs(declaration.traitParameters, inner, paths)
-        |> (paths) => _pathsInStatements(declaration.statements, inner, paths)
-    (declaration: EnumStatement) => _extended(path, declaration.name)
-        |> (inner) => acc
-        |> (paths) => _pathsInStatement(declaration.parameters, inner, paths)
-        |> (paths) => _pathsInStatements(declaration.variants, inner, paths)
-    (alias: TypeAliasStatement) => _pathsInSpec(alias.type, _extended(path, alias.name), acc)
-    (written: TraitInstanceStatement) => _extended(path, written.name)
-        |> (inner) => acc
-        |> (paths) => _pathsInSpec(written.pattern, inner, paths)
-        |> (paths) => _pathsInSpecs(written.traitParameters, inner, paths)
-        |> (paths) => _pathsInStatements(written.statements, inner, paths)
-    (returned: ReturnStatement) => _pathsInExpression(returned.value, path, acc)
-    (action: ActionStatement) => _pathsInExpression(action.action, path, acc)
-    (assignment: FieldAssignStatement) => _pathsInExpression(assignment.value, path,
-        _pathsInExpression(assignment.target, path, acc))
-    (branch: IfStatement) => acc
-        |> (paths) => _pathsInStatements(branch.lets, path, paths)
-        |> (paths) => _pathsInExpression(branch.condition, path, paths)
-        |> (paths) => _pathsInStatements(branch.trueBlock, path, paths)
-        |> (paths) => _pathsInStatements(branch.falseBlock, path, paths)
-    (branch: ElseIfStatement) => acc
-        |> (paths) => _pathsInStatements(branch.lets, path, paths)
-        |> (paths) => _pathsInExpression(branch.condition, path, paths)
-        |> (paths) => _pathsInStatements(branch.body, path, paths)
-    (branch: ElseStatement) => _pathsInStatements(branch.body, path, acc)
-    (:ImportStatement|NamespaceStatement) => acc
+  let name = statement.declaredName()
+  ret _pathsInChildren(statement, name == "" ? path : append(path, name), acc)
 
 fun _pathsInStatements(statements: List<Statement>, path: List<String>,
     acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
@@ -289,9 +237,13 @@ fun _pathsInExpression(expression: Expression, path: List<String>,
   let own = match(expression)
     (literal: LambdaExpression) if !contains(acc, literal.lineRef) => put(acc, literal.lineRef, path)
     () => acc
-  ret fold(expression.children(), own, (paths, child) => match(child)
+  ret _pathsInChildren(expression, path, own)
+
+fun _pathsInChildren(node: Node, path: List<String>, acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
+  ret fold(node.children(), acc, (paths, child) => match(child)
     (one: ExpressionChild) => _pathsInExpression(one.expression, path, paths)
     (one: StatementChild) => _pathsInStatement(one.statement, path, paths)
+    (one: ScopeChild) => _pathsInStatements(one.statements, path, paths)
     (one: TypeChild) => _pathsInSpec(one.spec, path, paths)
     (one: EntryChild) => _pathsInExpression(one.entry.value, path, paths)
     (one: ArmChild) => _pathsInArm(one.arm, path, paths))

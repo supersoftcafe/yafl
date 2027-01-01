@@ -1,0 +1,69 @@
+# bootstrap/static_value.yafl — the values that C can write into a global
+# variable before the program starts (Python's _static_value, in
+# pyast/statement/lets.py). An expression says what it is as one
+# (Expression.staticValue), and a `let` makes a global of it
+# (LetStatement.staticPlan).
+namespace Bootstrap::Codegen::StaticValue
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+
+# What an initialiser reduces to as a static (nothing when it cannot be one),
+# and the anonymous statics emitted along the way, in emission order.
+class StaticInitialiser(value: RValue|None, globals: List<Global>)
+let notStatic: StaticInitialiser = StaticInitialiser(None, List())
+
+# Returns the static that `generated` is, if it is a value that takes no instructions: a literal, a tuple of constants or
+# the name of a unit.
+fun staticOf(generated: OperationBundle): StaticInitialiser
+  ret isEmpty(generated.operations) && isEmpty(generated.stackVariables)
+      ? StaticInitialiser(generated.resultVariable, List())
+      : notStatic
+
+# Returns true if a C static initialiser can hold `value`. A GlobalVariable READ is not a constant expression, so a
+# reference surviving to a leaf disqualifies.
+fun isStaticLeaf(value: RValue): Bool
+  ret match(value)
+    (struct: NewStruct) => all(struct.values, (named) => isStaticLeaf(named.value))
+    (:IntegerConstant|FloatConstant|StringConstant|NullPointer|ZeroOf|StaticObjectReference) => true
+    () => false
+
+# Returns an object of the class `className` as a static, a global variable called `name`. A constructor call (before
+# inlining) and a construction (after it) both are one, if all of `arguments` are static.
+fun staticObject(className: String, arguments: TupleExpression, resolver: Resolver, chasing: List<String>,
+    name: String): StaticInitialiser
+  fun field(sofar: (isStatic: Bool, index: Int, values: List<NamedValue>, globals: List<Global>),
+      argument: TupleEntryExpression,
+      declared: LetStatement): (isStatic: Bool, index: Int, values: List<NamedValue>, globals: List<Global>)
+    if !sofar.isStatic
+      ret sofar
+    let initialiser = argument.value.staticValue(resolver, chasing, $"{name}$f{sofar.index}")
+    ret match(initialiser.value)
+      (value: RValue) if isStaticLeaf(value) => (isStatic = true, index = sofar.index + 1,
+          values = append(sofar.values, NamedValue(declared.name, value)),
+          globals = concat(sofar.globals, initialiser.globals))
+      () => (isStatic = false, index = sofar.index, values = sofar.values, globals = sofar.globals)
+
+  fun ofClass(declaration: ClassStatement): StaticInitialiser
+    let fields = declaration.parameters.flattened()
+    if declaration.isInterface || declaration.arrayField() is LetStatement || !sameLen(arguments.expressions, fields)
+      ret notStatic
+    let done = zipFold(arguments.expressions, fields,
+        (isStatic = true, index = 0, values = List<NamedValue>(), globals = List<Global>()), field)
+    if !done.isStatic
+      ret notStatic
+    let global = Global(name, DataPointerType(false), NewStruct(done.values), declaration.name)
+    ret StaticInitialiser(StaticObjectReference(name), append(done.globals, global))
+
+  ret match(soleItem(findType(resolver, className)))
+    (:Found(statement = declaration: ClassStatement)) => ofClass(declaration)
+    () => notStatic

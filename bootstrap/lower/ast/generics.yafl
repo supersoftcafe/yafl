@@ -21,13 +21,10 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Nodes::Expression
-import Bootstrap::Resolve::Access
-import Bootstrap::Resolve::GetType
-import Bootstrap::Resolve::Inference
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -74,9 +71,9 @@ fun _requested(refs: Dict<String, Instantiation>, request: Instantiation): Dict<
 # The unique name of a monomorphised generic: `name$generic$uid1_uid2`,
 # "unknown" for an argument without one.
 fun specialisedName(baseName: String, arguments: List<TypeSpec>): String
-  ret isEmpty(arguments) ? baseName : $"{baseName}$generic${_typeSignature(arguments)}"
+  ret isEmpty(arguments) ? baseName : $"{baseName}$generic${typeSignature(arguments)}"
 
-fun _typeSignature(arguments: List<TypeSpec>): String
+fun typeSignature(arguments: List<TypeSpec>): String
   ret join(map(arguments, (argument) => uid(argument) == "" ? "unknown" : uid(argument)), "_")
 
 # The TOTAL spelling of a spec, for the instantiation sort's tie-break: uid
@@ -274,82 +271,17 @@ fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
 # renamed to its unique name, its type parameters cleared.
 fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
     formals: Dict<String, List<String>>): Statement
-  let parameters = stmtGens(statement)
+  let parameters = statement.generics()
   if isEmpty(parameters) || isEmpty(arguments)
     ret statement
-  let name = specialisedName(stmtName(statement), arguments)
-  ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
-    (function: FunctionStatement) => with function(name = name, typeParameters = List())
-    (variable: LetStatement) => with variable(name = name, typeParameters = List())
-    (declaration: ClassStatement) => _specializedClass(declaration, name, arguments)
-    (enumeration: EnumStatement) => with enumeration(name = name, typeParameters = List())
-    (alias: TypeAliasStatement) => with alias(name = name, typeParameters = List())
-    (other: Statement) => other
+  ret _substituteTypeParams(statement,
+      _substitution(parameters, arguments, formals)).specialised(specialisedName(statement.declaredName(), arguments),
+          arguments)
 
-# A generic class's concrete methods become top-level C functions named by
-# the method name: two instantiations would emit the same symbol and the last
-# would win, silently. Each own method (and its vtable slot) takes the type
-# signature as a suffix; the '@' keeps the name `name_matches`-compatible, so
-# member lookup on the specialised class still finds it by its query name.
-fun _specializedClass(declaration: ClassStatement, name: String, arguments: List<TypeSpec>): ClassStatement
-  let signature = _typeSignature(arguments)
-
-  fun renaming(acc: Dict<String, String>, member: Statement): Dict<String, String>
-    ret match(member)
-      (method: FunctionStatement(body = :Expression)) => put(acc, method.name, $"{method.name}@{signature}")
-      () => acc
-
-  let renamed = fold(declaration.statements, Dict<String, String>(), renaming)
-
-  fun member(one: Statement): Statement
-    ret match(one)
-      (method: FunctionStatement) => match(get(renamed, method.name))
-        (newName: String) => with method(name = newName)
-        () => one
-      () => one
-
-  fun slot(one: Slot): Slot
-    ret with one(name = get(renamed, one.name) ?? one.name,
-        provides = fold(one.provides, List<String>(),
-            (provides, provided) => addNameOnce(provides, get(renamed, provided) ?? provided)))
-
-  let slots = match(declaration.allSlots)
-    (table: List<Slot>) if !isEmpty(renamed) => map(table, slot)
-    () => declaration.allSlots
-  ret with declaration(name = name, typeParameters = List(), statements = map(declaration.statements, member),
-      allSlots = slots)
-
-# Every variant statement's name (all nesting depths) suffixed with the
-# specialisation signature, exactly as specialisedName mangles the leaf
-# names inside redirected enum specs.
-fun _renameVariantTree(statement: EnumStatement, arguments: List<TypeSpec>): EnumStatement
-  ret with statement(variants = map(statement.variants, (variant) => _renamedVariant(variant, arguments)))
-
-fun _renamedVariant(variant: Statement, arguments: List<TypeSpec>): Statement
-  ret match(variant)
-    (nested: EnumStatement) => _renameVariantTree(with nested(name = specialisedName(nested.name, arguments)),
-        arguments)
-    () => variant
-
-# The kind of a statement, which with its name keys a specialisation: a class
-# and its synthesised constructor share a name, and both must be produced.
-fun _kind(statement: Statement): String
-  ret match(statement)
-    (:FunctionStatement) => "fun"
-    (:DestructureStatement) => "destructure"
-    (:LetStatement) => "let"
-    (:ClassStatement) => "class"
-    (:EnumStatement) => "enum"
-    (:TypeAliasStatement) => "typealias"
-    (:ImportStatement) => "import"
-    (:NamespaceStatement) => "namespace"
-    (:TraitInstanceStatement) => "instance"
-    (:ReturnStatement) => "return"
-    (:IfStatement) => "if"
-    (:ElseIfStatement) => "elseif"
-    (:ElseStatement) => "else"
-    (:ActionStatement) => "action"
-    (:FieldAssignStatement) => "assign"
+# What tells apart two statements that have one name: a class and its synthesised
+# constructor do, and both must be produced.
+fun _keyOf(name: String, statement: Statement): String
+  ret statement is TypeStatement ? $"{name}\ttype" : name
 
 # The specialisations of every generic statement at every request naming it,
 # in the order of the statements and then of the SORTED requests — by name,
@@ -385,28 +317,21 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
 
   fun specialised(done: (keys: Set<String>, made: List<Statement>), statement: Statement,
       request: Instantiation): (keys: Set<String>, made: List<Statement>)
-    let key = $"{specialisedName(request.name, request.arguments)}\t{_kind(statement)}"
+    let key = _keyOf(specialisedName(request.name, request.arguments), statement)
     if contains(done.keys, key)
       ret done
-    let made = match(_createSpecializedVersion(statement, request.arguments, formals))
-      # The VARIANT tree takes the same suffix: the redirect mangles leaf
-      # names inside every enum spec it visits, and every enum-spec rebuild
-      # collects the variant STATEMENT names, so the two must agree (left
-      # unmangled, a specialised enum value silently skipped its union boxing
-      # at emit).
-      (enumeration: EnumStatement) => layoutEnum(_renameVariantTree(enumeration, request.arguments))
-      (other: Statement) => other
+    let made = _createSpecializedVersion(statement, request.arguments, formals)
     ret (keys = add(done.keys, key), made = append(done.made, made))
 
   fun generic(done: (keys: Set<String>, made: List<Statement>),
       statement: Statement): (keys: Set<String>, made: List<Statement>)
-    ret isEmpty(stmtGens(statement)) ? done
-        : match(get(requests, stmtName(statement)))
+    ret isEmpty(statement.generics()) ? done
+        : match(get(requests, statement.declaredName()))
           (named: List<Instantiation>) => fold(named, done, (inner, request) => specialised(inner, statement, request))
           () => done
 
   let existing = fold(statements, Set<String>(),
-      (keys, statement) => add(keys, $"{stmtName(statement)}\t{_kind(statement)}"))
+      (keys, statement) => add(keys, _keyOf(statement.declaredName(), statement)))
   ret powerMap(files, (file) => fold(file.statements, (keys = existing, made = List<Statement>()), generic).made)
 
 # Python's tuple `<` over strings.
@@ -473,7 +398,7 @@ fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List
 
 # The templates never instantiated.
 fun _pruneUnusedGenerics(statements: List<Statement>): List<Statement>
-  ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
+  ret filter(statements, (statement) => isEmpty(statement.generics()))
 
 # The enum spec of every specialised enum, and of every non-generic one,
 # rebuilt after the redirect: a non-generic enum (JsonValue) may hold fields
@@ -482,7 +407,8 @@ fun _finalizeSpecializedEnumSpecs(statements: List<Statement>, specialized: Set<
   fun finalized(statement: Statement): Statement
     ret match(statement)
       (enumeration: EnumStatement(rootName = root: String)) if root == enumeration.name
-          && (contains(specialized, enumeration.name) || isEmpty(enumeration.typeParameters)) => layoutEnum(enumeration)
+          && (contains(specialized, enumeration.name) || isEmpty(enumeration.typeParameters)) =>
+          enumeration.withLayout()
       () => statement
 
   ret powerMap(statements, finalized)
@@ -550,7 +476,7 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
 
   fun statement(state: Dict<String, ClassSpec>, _scope: Resolver,
       node: Statement): (state: Dict<String, ClassSpec>, replacement: Statement|None)
-    ret (state = fold(stmtWheres(node), state, constraint), replacement = None)
+    ret (state = fold(node.wheres(), state, constraint), replacement = None)
 
   fun expression(state: Dict<String, ClassSpec>, _scope: Resolver,
       node: Expression): (state: Dict<String, ClassSpec>, replacement: Expression|None)
@@ -785,7 +711,7 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
 # whose own specialisation is among `statements` already.
 fun _withExtraRefs(requested: _Found, made: List<List<Statement>>, statements: List<Statement>): _Found
   let extra = _joinedRefs(powerMap(made, _findConcreteInstantiations))
-  let existing = Set(map(statements, stmtName))
+  let existing = Set(map(statements, (statement) => statement.declaredName()))
 
   fun madeAlready(refs: Dict<String, Instantiation>): Dict<String, Instantiation>
     fun kept(acc: Dict<String, Instantiation>, key: String): Dict<String, Instantiation>
@@ -813,7 +739,7 @@ fun _runawayErrors(statements: List<Statement>, seenMonoRefs: Dict<String, Insta
   let offenders = filter(sort(keys(counts)), (name) => (get(counts, name) ?? 0) >= _maxMonoRounds / 2)
   # The last statement of a name wins, as Python's by_name dict.
   let lines = fold(statements, Dict<String, LineRef>(),
-      (acc, statement) => put(acc, stmtName(statement), statement.lineRef))
+      (acc, statement) => put(acc, statement.declaredName(), statement.position()))
   let unknown = syntheticLine("$generics", 1, 1)
   if isEmpty(offenders)
     ret add(Set(),
@@ -918,7 +844,7 @@ fun reportUndischargedTraits(files: List<SourceFile>): Set<Diagnostic>
 
   # A surviving generic template's TRAIT references are legitimately unbound.
   fun undischargedIn(statements: List<Statement>): Dict<String, Diagnostic>
-    ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
+    ret filter(statements, (statement) => isEmpty(statement.generics()))
         |> (concrete) => walkStatements(concrete, resolver, Dict<String, Diagnostic>(), walk).state
 
   ret scanEachFile(files, undischargedIn)
@@ -961,17 +887,17 @@ fun _redirectToProvider(name: NamedExpression, traitSpec: ClassSpec, provider: L
     scope: Resolver): Expression|None
   fun matching(candidates: List<Found>, interfaceType: TypeSpec, declaration: ClassStatement): List<Found>
     let matching = filter(candidates,
-        (candidate) => triTrue(assignableEq(scope, interfaceType, stmtType(candidate.statement))))
+        (candidate) => triTrue(assignableEq(scope, interfaceType, candidate.statement.getType())))
     if !isEmpty(matching) && !sizeAtLeast(matching, 2)
       ret matching
     ret match(head(candidates))
       (only: Found) if !sizeAtLeast(candidates, 2)
-          && triFalse(assignableEq(scope, interfaceType, stmtType(only.statement))) =>
+          && triFalse(assignableEq(scope, interfaceType, only.statement.getType())) =>
           abort<List<Found>>($"compiler bug: trait method `{name.name}` would bind to `{only.uniqueName}` of `{declaration.name}`, which has another signature")
       () => candidates
 
   fun bound(declaration: ClassStatement): Expression|None
-    let candidates = classFindData(declaration, scope, simpleName(name.name)).items
+    let candidates = declaration.findMember(scope, simpleName(name.name)).items
     let methods = match(_concreteInterfaceMethodType(scope, traitSpec, name.name))
       (interfaceType: TypeSpec) => matching(candidates, interfaceType, declaration)
       () => candidates
@@ -991,12 +917,12 @@ fun _redirectToProvider(name: NamedExpression, traitSpec: ClassSpec, provider: L
 # when it cannot be found.
 fun _concreteInterfaceMethodType(scope: Resolver, traitSpec: ClassSpec, name: String): TypeSpec|None
   fun typed(declaration: ClassStatement): TypeSpec|None
-    let found = classFindData(declaration, scope, name).items
+    let found = declaration.findMember(scope, name).items
     ret match(head(found))
       (:Found(statement = method: FunctionStatement)) if !sizeAtLeast(found, 2) =>
           !isEmpty(declaration.typeParameters) && !isEmpty(traitSpec.typeParameters)
-          ? substitute(funType(method), paramMapping(declaration.typeParameters, traitSpec.typeParameters))
-          : funType(method)
+          ? substitute(method.functionType(), paramMapping(declaration.typeParameters, traitSpec.typeParameters))
+          : method.functionType()
       () => None
 
   ret match(soleItem(findType(scope, traitSpec.name)))
@@ -1042,7 +968,7 @@ fun reportUnresolvedGenericCalls(files: List<SourceFile>): Set<Diagnostic>
 
   # A surviving generic template's body is legitimately generic.
   fun unresolvedIn(statements: List<Statement>): Set<Diagnostic>
-    ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
+    ret filter(statements, (statement) => isEmpty(statement.generics()))
         |> (concrete) => walkStatements(concrete, resolver, noErrs(), walk).state
 
   ret scanEachFileToSet(files, unresolvedIn)

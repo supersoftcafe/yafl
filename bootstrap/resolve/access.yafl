@@ -7,9 +7,9 @@ namespace Bootstrap::Resolve::Access
 import System
 import System::Containers
 
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Resolve::GetType
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
@@ -80,7 +80,7 @@ fun _narrowedByShape(resolver: Resolver, expected: TypeSpec|None, candidates: Li
 # candidates through this: one asks which candidate a call picks, the other
 # what that candidate then TAKES, and they must not disagree.
 fun candidateSignature(found: Found): TypeSpec|None
-  ret match(stmtType(found.statement))
+  ret match(found.statement.getType())
     (declared: TypeSpec) => _traitSubstituted(declared, found)
     () => None
 
@@ -92,10 +92,10 @@ fun candidateSignature(found: Found): TypeSpec|None
 # the candidate does NOT own stays put and keeps rejecting concrete instances.
 fun _candidateType(found: Found, resolver: Resolver): TypeSpec|None
   fun wildcard(name: String): Binding
-    ret Binding(name, NamedSpec(found.statement.lineRef, "$overload$wildcard", List()))
+    ret Binding(name, NamedSpec(found.statement.position(), "$overload$wildcard", List()))
 
   fun own(declared: TypeSpec): TypeSpec
-    let typeParameters = stmtGens(found.statement)
+    let typeParameters = found.statement.generics()
     ret isEmpty(typeParameters) ? declared : substitute(declared, map(typeParameters, (gen) => wildcard(gen.name)))
 
   # A GENERIC ambient instance's placeholders are equally the candidate's own:
@@ -126,7 +126,7 @@ fun solveInstanceScope(found: Found, own: List<String>, expected: TypeSpec|None,
         && bindsAll(own, bound)
         && !any(bound, (binding) => !isEmpty(placeholderNames(binding.bSpec))) ? substitute(scope, bound) : None
 
-  ret match(expected, found.traitScope, stmtType(found.statement))
+  ret match(expected, found.traitScope, found.statement.getType())
     (wanted: TypeSpec, scope: TypeSpec, declared: TypeSpec) => solved(_traitSubstituted(declared, found), wanted, scope)
     () => None
 
@@ -147,11 +147,6 @@ fun ownerMapping(owner: Statement|None, scope: ClassSpec): List<Binding>|None
   ret match(owner)
     (cls: ClassStatement) => paramMapping(cls.typeParameters, scope.typeParameters)
     () => None
-
-fun stmtGens(statement: Statement): List<GenericParameter>
-  ret match(statement)
-    (named: NamedStatement) => named.typeParameters
-    () => List()
 
 
 # ── _substitute_class_type_params ────────────────────────────────────────────

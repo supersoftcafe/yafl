@@ -19,12 +19,12 @@ import Bootstrap::Ast::Equality
 import Bootstrap::Ast::GenFrame
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Frontend::MatchCoverage
 import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::ComplexEnums
 import Bootstrap::Lower::Ast::DeriveEq
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
@@ -165,11 +165,6 @@ fun findEnum(resolver: Resolver, root: String): EnumStatement|None
     (:Found(statement = enumeration: EnumStatement)) => enumeration
     () => None
 
-fun stmtName(statement: Statement): String
-  ret match(statement)
-    (named: NamedStatement) => named.name
-    () => ""
-
 fun hasAttr(attributes: List<Attribute>, name: String): Bool
   ret any(attributes, (attr) => attr.name == name)
 
@@ -244,7 +239,7 @@ fun indexStatements(statements: List<Statement>): Statements
       () => acc
 
   fun indexed(acc: Statements, statement: Statement): Statements
-    let name = stmtName(statement)
+    let name = statement.declaredName()
     if name == ""
       ret acc # imports and namespaces carry no name
     ret classified(addPrefixes(acc, name, statement), statement)
@@ -253,9 +248,9 @@ fun indexStatements(statements: List<Statement>): Statements
   # statements, in declaration order.
   fun memberIndex(acc: Dict<String, MemberIdx>, statement: Statement): Dict<String, MemberIdx>
     ret match(statement)
-      (cls: ClassStatement) => fold(concat(flattenParams(cls.parameters), cls.statements),
-          Dict<String, List<Statement>>(),
-          (keys, member) => stmtName(member) == "" ? keys : addKeys(keys, _namePrefixes(stmtName(member)), member))
+      (cls: ClassStatement) => fold(cls.members(), Dict<String, List<Statement>>(),
+          (keys, member) =>
+              member.declaredName() == "" ? keys : addKeys(keys, _namePrefixes(member.declaredName()), member))
           |> (byKey) => put(acc, cls.name, MemberIdx(cls, byKey))
       () => acc
 
@@ -285,15 +280,12 @@ fun _kindIndex(names: List<String>, index: Dict<String, List<Statement>>, wantTy
   # type nor data. Python's TraitInstanceStatement extends NamedStatement, not
   # DataStatement or TypeStatement, and find_data and find_type filter on those.
   fun wanted(statement: Statement): Bool
-    ret match(statement)
-      (:TraitInstanceStatement) => false
-      (:ClassStatement|EnumStatement|TypeAliasStatement) => wantType
-      () => !wantType
+    ret wantType ? statement is TypeStatement : statement !is TypeStatement && statement !is TraitInstanceStatement
 
   fun add(acc: Dict<String, Findings>, key: String): Dict<String, Findings>
     let found = fold(get(index, key) ?? List<Statement>(), List<Found>(),
         (founds, statement) =>
-            wanted(statement) ? append(founds, Found(stmtName(statement), statement, ScGlobal())) : founds)
+            wanted(statement) ? append(founds, Found(statement.declaredName(), statement, ScGlobal())) : founds)
     ret isEmpty(found) ? acc : put(acc, key, Findings(found, true))
 
   ret fold(names, Dict<String, Findings>(), add)
@@ -477,8 +469,8 @@ fun findData(resolver: Resolver, query: String): Findings
   # The class's own members and `this` shadow the enclosing scope, and so does a
   # class that cannot say yet whether it has the member.
   fun classBody(scope: RClassBody): Findings
-    let members = classFindData(scope.rcbClass, scope.rlParent, query)
-    let own = Findings(concat(members.items, thisFound(scope.rcbClass, query)), members.complete)
+    let members = scope.rcbClass.findMember(scope.rlParent, query)
+    let own = Findings(concat(members.items, scope.rcbClass.foundAsThis(query)), members.complete)
     ret isEmpty(own.items) && own.complete ? findData(scope.rlParent, query) : own
 
   ret match(resolver)
@@ -525,7 +517,7 @@ fun _rootResolver(own: Statements, base: RRoot|None): RRoot
   # resolver-path readers asked ~938k times per self-compile otherwise).
   fun enumFields(acc: Dict<String, List<EnumFieldSpec>>, statement: Statement): Dict<String, List<EnumFieldSpec>>
     ret match(statement)
-      (enumeration: EnumStatement) if efIsRoot(enumeration) => put(acc, enumeration.name, deriveAllFields(enumeration))
+      (enumeration: EnumStatement) if enumeration.isRoot() => put(acc, enumeration.name, enumeration.allFields())
       () => acc
 
   let indexed = _withAmbient(base, own)
@@ -819,7 +811,7 @@ fun _buildTable(name: String, index: MemberIdx, root: RRoot, tables: Dict<String
   let ownRows = fold(sort(keys(index.miByKey)), Dict<String, MergedRow>(), own)
   let start = _Merging(ownRows, false, false, any(index.miClass.implements, isUndeclared), tables)
   # One that is an error is no parent (knownParents).
-  let merged = match(knownParents(index.miClass, root))
+  let merged = match(index.miClass.knownParents(root))
     (parents: List<KnownParent>) => fold(parents, start, mergeParent)
     () => with start(broken = true)
 

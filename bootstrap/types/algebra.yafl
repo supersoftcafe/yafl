@@ -9,7 +9,6 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::EnumTree
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
@@ -17,6 +16,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Driver::Cli
 import Bootstrap::Driver::Main
 import Bootstrap::Ir::Ops
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -364,8 +364,8 @@ fun enumLevel(e: EnumSpec, path: List<String>, resolver: Resolver): EnumSpec|Non
   if isEmpty(path)
     ret with e(validLeafNames = e.allLeafNames, path = List())
   ret match(findEnum(resolver, e.rootName))
-    (root: EnumStatement) => match(nodeAt(root, path))
-      (node: EnumStatement) => with e(validLeafNames = collectLeafNames(node), path = path)
+    (root: EnumStatement) => match(root.variantAt(path))
+      (node: EnumStatement) => with e(validLeafNames = node.leafNames(), path = path)
       () => None
     () => None
 
@@ -373,8 +373,8 @@ fun enumLevel(e: EnumSpec, path: List<String>, resolver: Resolver): EnumSpec|Non
 # depth); None while the root does not resolve or names no such variant.
 fun enumVariant(e: EnumSpec, name: String, resolver: Resolver): EnumSpec|None
   ret match(findEnum(resolver, e.rootName))
-    (root: EnumStatement) => match(findVariant(root, name))
-      (found: VariantAt) => enumLevel(e, found.vaPath, resolver)
+    (root: EnumStatement) => match(root.findVariant(name))
+      (found: VariantFound) => enumLevel(e, found.path, resolver)
       () => None
     () => None
 

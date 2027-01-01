@@ -3,7 +3,7 @@
 # The compile fixpoint terminates when a whole pass rewrites nothing:
 # `newStatements == statements`. Python gets that test free from dataclass
 # `__eq__`; YAFL derives nothing for a class, so it is written out — here for
-# types and statements, and by each kind of expression in its own `equals` — and it
+# types, and by each kind of expression and statement in its own `equals` — and it
 # must honour Python's equality EXCLUSIONS exactly, or the loop either spins
 # forever (comparing metadata that never settles) or stops early (missing a
 # change that matters):
@@ -23,6 +23,7 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Scopes
 
 
@@ -81,106 +82,21 @@ fun samePlace(a: LineRef, b: LineRef): Bool
   ret a.line == b.line && a.offset == b.offset && a.length == b.length && a.filename == b.filename
 
 
-fun _eqAttr(a: Attribute, b: Attribute) => a.name == b.name && sameExpression(a.value, b.value)
+# ── what a declaration has ──────────────────────────────────────────────────
 
-fun _eqGen(a: GenericParameter, b: GenericParameter) =>
-    a.name == b.name && _eqAttrs(a.attributes, b.attributes) && samePlace(a.lineRef, b.lineRef)
+fun sameAttributes(left: List<Attribute>, right: List<Attribute>): Bool
+  ret eqBy(left, right, (mine, its) => mine.name == its.name && sameExpression(mine.value, its.value))
 
+fun sameGenerics(left: List<GenericParameter>, right: List<GenericParameter>): Bool
+  ret eqBy(left, right,
+      (mine, its) => mine.name == its.name
+          && sameAttributes(mine.attributes, its.attributes)
+          && samePlace(mine.lineRef, its.lineRef))
 
-# ── statements ──────────────────────────────────────────────────────────────
-# The `inferred` flags and the enum's cached root/spec are derived caches —
-# excluded here exactly as Python excludes them.
-
-fun eqStmt(a: Statement, b: Statement)
-  ret match(a, b)
-    (x: FunctionStatement, y: FunctionStatement) => x.name == y.name
-        && _eqAttrs(x.attributes, y.attributes)
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqStmt(x.parameters, y.parameters)
-        && eqSpecOpt(x.returnType, y.returnType)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && sameExpression(x.body, y.body)
-        && samePlace(x.lineRef, y.lineRef)
-        # is_nested is NOT excluded in Python — the mark must
-        # settle for the fixpoint to see it settle.
-        && x.isNested == y.isNested
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: LetStatement, y: LetStatement) => x.name == y.name
-        && x.arrayLength == y.arrayLength
-        && _eqAttrs(x.attributes, y.attributes)
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqSpecOpt(x.declaredType, y.declaredType)
-        && sameExpression(x.defaultValue, y.defaultValue)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && samePlace(x.lineRef, y.lineRef)
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: DestructureStatement, y: DestructureStatement) => x.name == y.name
-        && _eqAttrs(x.attributes, y.attributes)
-        && eqStmts(x.targets, y.targets)
-        && eqSpecOpt(x.declaredType, y.declaredType)
-        && sameExpression(x.defaultValue, y.defaultValue)
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && samePlace(x.lineRef, y.lineRef)
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: ClassStatement, y: ClassStatement) => x.name == y.name
-        && x.isInterface == y.isInterface
-        && _eqAttrs(x.attributes, y.attributes)
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqStmt(x.parameters, y.parameters)
-        && eqSpecs(x.implements, y.implements)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && eqStmts(x.statements, y.statements)
-        && samePlace(x.lineRef, y.lineRef)
-        # _all_parents / _all_slots are NOT excluded in Python
-        # (no compare=False): the fixpoint runs until the
-        # tables settle. Parents and provides are SETS —
-        # compared order-free.
-        && _eqSpecSetOpt(x.allParents, y.allParents)
-        && _eqSlotsOpt(x.allSlots, y.allSlots)
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: EnumStatement, y: EnumStatement) => x.name == y.name
-        && _eqAttrs(x.attributes, y.attributes)
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && eqStmt(x.parameters, y.parameters)
-        && eqStmts(x.variants, y.variants)
-        && x.hasParameterList == y.hasParameterList
-        && samePlace(x.lineRef, y.lineRef)
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: TypeAliasStatement, y: TypeAliasStatement) => x.name == y.name
-        && _eqAttrs(x.attributes, y.attributes)
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqSpec(x.type, y.type)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && samePlace(x.lineRef, y.lineRef)
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: ImportStatement, y: ImportStatement) => x.path == y.path && samePlace(x.lineRef, y.lineRef)
-    (x: NamespaceStatement, y: NamespaceStatement) => x.path == y.path && samePlace(x.lineRef, y.lineRef)
-    (x: TraitInstanceStatement, y: TraitInstanceStatement) => x.name == y.name
-        && _eqAttrs(x.attributes, y.attributes)
-        && x.ambient == y.ambient
-        && _eqGens(x.typeParameters, y.typeParameters)
-        && eqSpec(x.pattern, y.pattern)
-        && eqSpecs(x.traitParameters, y.traitParameters)
-        && eqStmts(x.statements, y.statements)
-        && samePlace(x.lineRef, y.lineRef)
-        && _eqStmtsOpt(x.imports, y.imports)
-    (x: ReturnStatement, y: ReturnStatement) =>
-        x.index == y.index && x.value.equals(y.value) && samePlace(x.lineRef, y.lineRef)
-    (x: IfStatement, y: IfStatement) => eqStmts(x.lets, y.lets)
-        && x.condition.equals(y.condition)
-        && eqStmts(x.trueBlock, y.trueBlock)
-        && eqStmts(x.falseBlock, y.falseBlock)
-        && samePlace(x.lineRef, y.lineRef)
-    (x: ElseIfStatement, y: ElseIfStatement) => eqStmts(x.lets, y.lets)
-        && x.condition.equals(y.condition)
-        && eqStmts(x.body, y.body)
-        && samePlace(x.lineRef, y.lineRef)
-    (x: ElseStatement, y: ElseStatement) => eqStmts(x.body, y.body) && samePlace(x.lineRef, y.lineRef)
-    (x: ActionStatement, y: ActionStatement) => x.action.equals(y.action) && samePlace(x.lineRef, y.lineRef)
-    (x: FieldAssignStatement, y: FieldAssignStatement) =>
-        x.target.equals(y.target) && x.value.equals(y.value) && samePlace(x.lineRef, y.lineRef)
+fun sameImports(left: List<ImportStatement>|None, right: List<ImportStatement>|None): Bool
+  ret match(left, right)
+    (some: List<ImportStatement>, others: List<ImportStatement>) => eqBy(some, others, (mine, its) => mine.equals(its))
+    (:None, :None) => true
     () => false
 
 
@@ -192,9 +108,7 @@ fun eqStmt(a: Statement, b: Statement)
 fun eqStrs(a: List<String>, b: List<String>) => eqBy(a, b, (x, y) => x == y)
 fun eqSpecs(a: List<TypeSpec>, b: List<TypeSpec>) => eqBy(a, b, eqSpec)
 fun _eqEntries(a: List<TupleEntrySpec>, b: List<TupleEntrySpec>) => eqBy(a, b, _eqEntry)
-fun eqStmts(a: List<Statement>, b: List<Statement>) => eqBy(a, b, eqStmt)
-fun _eqAttrs(a: List<Attribute>, b: List<Attribute>) => eqBy(a, b, _eqAttr)
-fun _eqGens(a: List<GenericParameter>, b: List<GenericParameter>) => eqBy(a, b, _eqGen)
+fun eqStmts(left: List<Statement>, right: List<Statement>) => eqBy(left, right, (mine, its) => mine.equals(its))
 
 
 # ── set-wise comparisons ─────────────────────────────────────────────────────
@@ -202,9 +116,9 @@ fun _eqGens(a: List<GenericParameter>, b: List<GenericParameter>) => eqBy(a, b, 
 # membership, order-free — frozenset equality written directly, with no
 # size guard (the no-length ruling; lengths are never calculated).
 
-fun _eqSpecSetOpt(a: List<TypeSpec>|None, b: List<TypeSpec>|None)
-  ret match(a, b)
-    (x: List<TypeSpec>, y: List<TypeSpec>) => _eqSpecSet(x, y)
+fun sameSpecSet(left: List<TypeSpec>|None, right: List<TypeSpec>|None): Bool
+  ret match(left, right)
+    (some: List<TypeSpec>, others: List<TypeSpec>) => _eqSpecSet(some, others)
     (:None, :None) => true
     () => false
 
@@ -213,9 +127,9 @@ fun _specsSubset(xs: List<TypeSpec>, ys: List<TypeSpec>) => all(xs, (x) => conta
 fun _eqStrSet(a: List<String>, b: List<String>) => _strsSubset(a, b) && _strsSubset(b, a)
 fun _strsSubset(xs: List<String>, ys: List<String>) => all(xs, (x) => contains(ys, x))
 
-fun _eqSlotsOpt(a: List<Slot>|None, b: List<Slot>|None)
-  ret match(a, b)
-    (x: List<Slot>, y: List<Slot>) => _eqSlots(x, y)
+fun sameSlots(left: List<Slot>|None, right: List<Slot>|None): Bool
+  ret match(left, right)
+    (some: List<Slot>, others: List<Slot>) => _eqSlots(some, others)
     (:None, :None) => true
     () => false
 
@@ -223,9 +137,3 @@ fun _eqSlotsOpt(a: List<Slot>|None, b: List<Slot>|None)
 # each slot's provides is a set.
 fun _eqSlots(a: List<Slot>, b: List<Slot>) => eqBy(a, b, _eqSlot)
 fun _eqSlot(a: Slot, b: Slot) => a.name == b.name && eqSpecOpt(a.type, b.type) && _eqStrSet(a.provides, b.provides)
-
-fun _eqStmtsOpt(a: List<Statement>|None, b: List<Statement>|None)
-  ret match(a, b)
-    (x: List<Statement>, y: List<Statement>) => eqStmts(x, y)
-    (:None, :None) => true
-    () => false

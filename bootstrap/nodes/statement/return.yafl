@@ -1,0 +1,106 @@
+# The Python compiler's version is in pyast/statement/control.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::GenFrame
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+
+# A return, such as `ret width * 2`, ends the function with a value. `index` tells the returns of a program apart, for
+# the names of their labels, and lower/ast/block_exits.yafl sets it.
+class ReturnStatement(lineRef: LineRef, value: Expression, index: Int = 0): Statement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Ret"
+
+  fun label(): String
+    ret String(index)
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (returned: ReturnStatement) =>
+          index == returned.index && value.equals(returned.value) && samePlace(lineRef, returned.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret expressionChildren(listOf(value))
+
+  fun withChildren(replacements: List<Child>): Statement
+    ret with this(value = expressionOf(replacements))
+
+  # A return converges on the FUNCTION's return type: that is how the expected
+  # type reaches every tail of the body.
+  fun compile(resolver: Resolver, returnType: TypeSpec|None): CompiledStatement
+    let compiled = value.compile(resolver, returnType)
+    ret CompiledStatement(with this(value = compiled.expression), compiled.globals, compiled.hints)
+
+  fun check(resolver: Resolver, returnType: TypeSpec|None): Set<Diagnostic>
+    ret match(value.getType(resolver))
+      (actual: TypeSpec) if triFalse(assignableInScope(resolver, returnType, actual)) => oneErr(lineRef,
+          "Incorrect return type")
+      () => value.check(resolver, returnType)
+
+  # A `return` never emits a function Return: it branches to the end of the
+  # nearest enclosing BlockExpression, supplying its value as one source of that
+  # block's end Phi. The value is coerced to the BLOCK's result type; the
+  # (exit-label, value) pair flows up via exit_sources.
+  fun generate(resolver: Resolver, _returnType: TypeSpec|None): OperationBundle
+    fun exit(frame: FrBlock): OperationBundle
+      let value = this.value.generateTo(resolver, frame.fbResultType)
+      # The value itself transferred control away (a [tail] recur, an inner
+      # return): no fall-through to jump from, and the block Phi must not receive
+      # a source for this dead edge.
+      if bundleBottom(value)
+        ret with value(resultVariable = None)
+      let exitLabel = $"blockexit${frame.fbTag}${index}"
+      let tail = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), $"blockend${frame.fbTag}"))
+      ret match(value.resultVariable)
+        (result: RValue) => valued(frame, value, exitLabel, tail, result)
+        # This exit edge is the LAST phi source added so far, matching the label.
+        () => with value(operations = pushAll<Operation>(value.operations, tail), resultVariable = None,
+            exitSources = append(value.exitSources, ExitSource(exitLabel, None)))
+
+    fun valued(frame: FrBlock, value: OperationBundle, exitLabel: String, tail: Array<Operation>,
+        result: RValue): OperationBundle
+      let held = StackVariable(Bootstrap::Ir::Param::getType(result), $"blockval${frame.fbTag}${index}")
+      ret with value(stackVariables = append(value.stackVariables, held),
+          operations = push<Operation>(value.operations, MoveOperation(Dict(), held, result, false))
+              |> (ops) => pushAll<Operation>(ops, tail), resultVariable = None,
+          exitSources = append(value.exitSources, ExitSource(exitLabel, held)))
+
+    ret match(_blockFrame(resolver))
+      (frame: FrBlock) => exit(frame)
+      () => bundleOp1(AbortOperation(Dict(), "ReturnStatement generated outside any BlockExpression"))
+
+  fun layout(): Doc
+    ret cat(text("ret "), expressionDoc(value))
+
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret value.countUses(owed, scope, resolver, errors)
+
+# Returns the frame of the innermost block around, or None if there is none.
+fun [tail] _blockFrame(resolver: Resolver): FrBlock|None
+  ret match(resolver)
+    (loop: RGen) => match(loop.rgFrame)
+      (block: FrBlock) => block
+      (:FrLoop) => _blockFrame(loop.rlParent)
+    (:RRoot) => None
+    (layer: RLayer) => _blockFrame(layer.rlParent)

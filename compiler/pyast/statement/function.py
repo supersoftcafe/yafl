@@ -389,7 +389,7 @@ class FunctionStatement(DataStatement):
         parameters: list[tuple[str, cg_t.Type]] = [("this", cg_t.DataPointer())]
         for prm in self.parameters.targets:
             xname = str(prm.name)
-            xtype = prm.declared_type.generate(resolver)
+            xtype = prm.get_type().generate(resolver)
             parameters.append( (xname, xtype) )
 
         vars = []

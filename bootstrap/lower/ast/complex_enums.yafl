@@ -18,19 +18,14 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Frontend::CompileStmt
-import Bootstrap::Nodes::Statement::Types
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CheckTypes
-
-# Codegen: the per-leaf threshold analysis reuses collectLeafFieldSets /
-# filterDeclaredFields / asEnumVariant / enumIsRootStmt (Python's twins live
-# in pyast.typespec, which complex_enums.py imports the same way).
 
 # The slot VALIDATES the enum-name resolution the breaker analysis depends on.
 # computeBreakers is a lazy, cached resolver query with nowhere to report a
@@ -257,14 +252,9 @@ fun _primsBytes(c: _Prims): Int
 # carrier to share one representation — so roots with interior-node fields
 # keep all leaves inline (no per-leaf boxing).
 fun _hasInteriorFields(statement: EnumStatement): Bool
-  fun interior(variant: Statement): Bool
-    ret match(variant)
-      (nested: EnumStatement) => _hasInteriorFields(nested)
-      () => false
-
   ret !isEmpty(statement.variants)
-      && (!isEmpty(filterDeclaredFields(flattenParams(statement.parameters), List()))
-          || any(statement.variants, interior))
+      && (any(statement.parameters.flattened(), (field) => field.declaredType is TypeSpec)
+          || any(statement.subEnums(), _hasInteriorFields))
 
 # The boxed-leaf set — WHICH variants of FLAT enums box their payload, each
 # as its boxedLeafKey(root, leaf) — as a pure function of the statements,
@@ -273,10 +263,8 @@ fun _hasInteriorFields(statement: EnumStatement): Bool
 fun computeBoxedLeaves(statements: List<Statement>, breakers: Set<String>): Set<String>
   fun rootStatement(acc: Dict<String, EnumStatement>, statement: Statement): Dict<String, EnumStatement>
     ret match(statement)
-      (enumeration: EnumStatement) => match(asEnumVariant(enumeration.enumSpec))
-        (spec: EnumSpec) if enumIsRootStmt(enumeration) && !contains(acc, spec.rootName) => put(acc, spec.rootName,
-            enumeration)
-        () => acc
+      (enumeration: EnumStatement(enumSpec = spec: EnumSpec)) if enumeration.isRoot()
+          && !contains(acc, spec.rootName) => put(acc, spec.rootName, enumeration)
       () => acc
 
   fun foreignClass(acc: Set<String>, statement: Statement): Set<String>
@@ -407,20 +395,18 @@ fun _rootPool(boxing: _Boxing, root: String, statement: EnumStatement, spec: Enu
   let boxable = !_hasInteriorFields(statement)
   let inner = append(stack, root)
 
-  fun field(acc: (prims: _Prims, sizing: _Sizing), variable: Statement): (prims: _Prims, sizing: _Sizing)
-    ret match(variable)
-      (declared: LetStatement) => _specPrims(boxing, declared.declaredType, inner, acc.sizing)
-          |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
-      () => acc
+  fun field(acc: (prims: _Prims, sizing: _Sizing), variable: LetStatement): (prims: _Prims, sizing: _Sizing)
+    ret _specPrims(boxing, variable.declaredType, inner, acc.sizing)
+        |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
 
   fun leaf(acc: (prims: _Prims, sizing: _Sizing), name: String,
-      fields: List<Statement>): (prims: _Prims, sizing: _Sizing)
+      fields: List<LetStatement>): (prims: _Prims, sizing: _Sizing)
     let own = fold(fields, (prims = _zero, sizing = acc.sizing), field)
     ret _primsBytes(own.prims) > _maxValueStructBytes && boxable
         ? (prims = _primsMax(acc.prims, _pointer),
             sizing = with own.sizing(boxed = add(own.sizing.boxed, boxedLeafKey(root, name))))
         : (prims = _primsMax(acc.prims, own.prims), sizing = own.sizing)
 
-  let pool = zipFold(spec.allLeafNames, collectLeafFieldSets(statement, List()), (prims = _zero, sizing = sizing), leaf)
+  let pool = zipFold(spec.allLeafNames, statement.leafFields(), (prims = _zero, sizing = sizing), leaf)
   let tagged = _primsAdd(pool.prims, _tag)
   ret (prims = tagged, sizing = with pool.sizing(poolMemo = put(pool.sizing.poolMemo, root, tagged)))

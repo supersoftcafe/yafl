@@ -18,9 +18,9 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
-import Bootstrap::Resolve::Access
-import Bootstrap::Resolve::GetType
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
@@ -43,7 +43,7 @@ import Bootstrap::Types::Algebra
 # the context demands and no further.
 fun useSiteTypeParams(statement: Statement, supplied: List<TypeSpec>, expected: TypeSpec|None,
     resolver: Resolver): List<TypeSpec>
-  let typeParameters = stmtGens(statement)
+  let typeParameters = statement.generics()
 
   # A name not resolved yet is one the author wrote: its own compile resolves
   # it, and inference never fills it in.
@@ -53,7 +53,7 @@ fun useSiteTypeParams(statement: Statement, supplied: List<TypeSpec>, expected: 
         && all(supplied, (sp) => isSettled(sp, resolver) && !containsBelowRoot(sp))
 
   fun reinferred(want: CallableSpec): List<TypeSpec>
-    ret match(stmtType(statement))
+    ret match(statement.getType())
       (declared: CallableSpec) => match(_inferTypeParams(statement, typeParameters, declared, want, resolver))
         (mapping: List<Binding>) => _mergedParams(typeParameters, supplied, mapping, declared, want, resolver)
         () => supplied
@@ -224,7 +224,7 @@ fun _viaWhere(statement: Statement, typeParameters: List<GenericParameter>, mapp
   let inferable = placeholderNames(declaredParams)
   if isEmpty(_whereTargets(typeParameters, mapping, inferable))
     ret mapping
-  ret _discharged(stmtWheres(statement), typeParameters, mapping, inferable, _traitInstances(resolver), resolver)
+  ret _discharged(statement.wheres(), typeParameters, mapping, inferable, _traitInstances(resolver), resolver)
 
 fun _whereTargets(typeParameters: List<GenericParameter>, mapping: List<Binding>, inferable: List<String>): List<String>
   ret fold(typeParameters, List<String>(),
@@ -248,11 +248,6 @@ fun [tail] _discharged(wheres: List<TypeSpec>, typeParameters: List<GenericParam
     (constraint: TypeSpec) => _discharged(dropOne(wheres), typeParameters, one(constraint), inferable, instances,
         resolver)
     () => mapping
-
-fun stmtWheres(statement: Statement): List<TypeSpec>
-  ret match(statement)
-    (named: NamedStatement) => named.traitParameters
-    () => List()
 
 
 # ── _trait_instances ─────────────────────────────────────────────────────────

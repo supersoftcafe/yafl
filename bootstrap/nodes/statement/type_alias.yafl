@@ -1,0 +1,106 @@
+# The Python compiler's version is in pyast/statement/types.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# A typealias gives a type another name, as in `typealias Names : List<String>`. Inside a generic, each generic is one
+# too: there `T` stands for its own placeholder.
+class TypeAliasStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None,
+    attributes: List<Attribute>, typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>,
+    type: TypeSpec, nameAt: LineRef): TypeStatement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Typealias"
+
+  fun label(): String
+    ret $"{name}|{genericLabels(typeParameters)}|{typeLabel(type)}"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (alias: TypeAliasStatement) => name == alias.name
+          && sameAttributes(attributes, alias.attributes)
+          && sameGenerics(typeParameters, alias.typeParameters)
+          && eqSpec(type, alias.type)
+          && eqSpecs(traitParameters, alias.traitParameters)
+          && samePlace(lineRef, alias.lineRef)
+          && sameImports(imports, alias.imports)
+      () => false
+
+  # Its `where` is left out: the language has none for a typealias.
+  fun children(): List<Child>
+    ret typeChildren(listOf(type))
+
+  fun withChildren(replacements: List<Child>): Statement
+    ret with this(type = typeOf(replacements))
+
+  fun declaredName(): String
+    ret name
+
+  fun namePosition(): LineRef
+    ret nameAt
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  # An alias forwards only once its target is itself concrete; otherwise it
+  # is still in flight and this name waits another pass.
+  fun typeNamed(written: NamedSpec, _resolver: Resolver): SpecOut
+    ret SpecOut(isConcrete(type) ? type : written, List())
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports)
+
+  fun specialised(name: String, _arguments: List<TypeSpec>): Statement
+    ret with this(name = name, typeParameters = List())
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatement
+    let scope = genScope(typeParameters, traitParameters, outer)
+    let target = compileSpec(type, scope)
+    let wheres = compileParams(traitParameters, scope)
+    ret CompiledStatement(with this(type = target.soSpec, traitParameters = wheres.psSpecs),
+        concat(target.soGlobals, wheres.psGlobals), noHints())
+
+  fun check(outer: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    let scope = genScope(typeParameters, traitParameters, outer)
+    ret checkSpec(type, scope)
+        |> (errors) => checkSpecs(traitParameters, scope, errors)
+        |> (errors) => union(errors, attrErrs(attributes, (name) => name == "linear", lineRef, "a typealias"))
+
+  fun layout(): Doc
+    ret cat(text("typealias "), attributesDoc(attributes), text(bareOf(name)), genericsDoc(typeParameters), text(": "),
+        typeDoc(type))

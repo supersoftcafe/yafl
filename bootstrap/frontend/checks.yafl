@@ -45,12 +45,12 @@ fun collectDiagnostics(files: List<SourceFile>, resolver: Resolver, enabledWarni
 
   fun checked(statements: List<Statement>): Set<Diagnostic>
     ret fold(statements, noErrs(),
-        (errors, statement) => union(errors, checkStmtKind(statement, scopeResolver(statement, resolver), None)))
+        (errors, statement) => union(errors, statement.check(scopeResolver(statement, resolver), None)))
 
   fun isMain(statement: Statement): Bool
     ret match(statement)
       (function: FunctionStatement(returnType = result: BuiltinSpec)) =>
-          result.typeName == "bigint" && contains(function.name, "::main@") && isEmpty(paramLets(function.parameters))
+          result.typeName == "bigint" && contains(function.name, "::main@") && isEmpty(function.parameters.targets)
       () => false
 
   fun withMainCount(errors: Set<Diagnostic>): Set<Diagnostic>
@@ -82,36 +82,33 @@ fun collectDiagnostics(files: List<SourceFile>, resolver: Resolver, enabledWarni
 
 # ── phase 1: uninferable untyped parameters ─────────────────────────────────
 
-fun _hasUntypedTarget(targets: List<Statement>): Bool
-  ret any(targets, (target) => match(target)
-    (binding: LetStatement) => binding.declaredType is None
-    () => false)
+fun _untypedIn(parameters: DestructureStatement): List<LetStatement>
+  ret flatMap(parameters.targets, (target) => match(target)
+    (binding: LetStatement) if binding.declaredType is None => listOf(binding)
+    () => List())
 
 fun _checkUntypedParams(statements: List<Statement>, resolver: Resolver): Set<Diagnostic>
   fun untyped(statement: Statement): Bool
     ret match(statement)
-      (function: FunctionStatement) => _hasUntypedTarget(paramLets(function.parameters))
+      (function: FunctionStatement) => !isEmpty(_untypedIn(function.parameters))
       () => false
 
   fun errors(errs: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
     ret match(statement)
-      (function: FunctionStatement) => funUntypedErrors(function,
-          paramBodyScope(function, scopeResolver(function, resolver)), errs)
+      (function: FunctionStatement) => function.untypedErrors(function.bodyScope(scopeResolver(function, resolver)),
+          errs)
       () => errs
 
   ret any(statements, untyped) ? fold(statements, noErrs(), errors) : noErrs()
-
-fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-  ret untypedParamErrors(paramLets(function.parameters), function.body, function.returnType,
-      $"'{simpleName(function.name)}'", bodyScope, errors)
 
 # An error for each of `parameters` that nothing typed. `owner` names the
 # function or lambda they belong to, and `result` is what its body is expected
 # to return. The clue comes from the BODY's hints: the converged body compiles
 # once more.
-fun untypedParamErrors(parameters: List<Statement>, body: Expression|None, result: TypeSpec|None, owner: String,
+fun untypedParamErrors(parameters: DestructureStatement, body: Expression|None, result: TypeSpec|None, owner: String,
     bodyScope: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-  if !_hasUntypedTarget(parameters)
+  let untyped = _untypedIn(parameters)
+  if isEmpty(untyped)
     ret errors
   let hints = hintsOf(compileExprOpt(body, bodyScope, result))
 
@@ -121,25 +118,16 @@ fun untypedParamErrors(parameters: List<Statement>, body: Expression|None, resul
     ret Diagnostic(target.lineRef,
         $"Parameter '{simpleName(target.name)}' of {owner} has no type and could not be inferred — {clue}")
 
-  fun checked(acc: Set<Diagnostic>, target: Statement): Set<Diagnostic>
-    ret match(target)
-      (binding: LetStatement(declaredType = :None)) => match(target)
-        (untyped: LetStatement) => add(acc, untypedError(untyped))
-        () => acc
-      () => acc
-
-  ret fold(parameters, errors, checked)
+  ret union(errors, Set(map(untyped, untypedError)))
 
 
 # ── phase 2: [future] on a global let ───────────────────────────────────────
 
 fun _futureGlobalErrors(statements: List<Statement>): Set<Diagnostic>
   ret fold(statements, noErrs(), (errors, statement) => match(statement)
-    (binding: BindingStatement) => hasAttr(binding.attributes, "future")
-        ? add(errors,
-            Diagnostic(binding.lineRef,
-                "[future] is not supported on a global let — it initialises at startup; use [lazy]"))
-        : errors
+    (binding: BindingStatement) if binding.hasAttribute("future") => add(errors,
+        Diagnostic(binding.position(),
+            "[future] is not supported on a global let — it initialises at startup; use [lazy]"))
     () => errors)
 
 

@@ -25,13 +25,12 @@ namespace Bootstrap::Frontend::Converge
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
-import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
@@ -95,9 +94,8 @@ fun [tail] _convergeFrom(files: List<SourceFile>, indexes: List<Statements>, pre
   # did not change keeps its index.
   fun filePass(file: SourceFile, index: Statements): _FilePass
     let statements = powerMap(file.statements,
-        (statement: Statement) => compileStmt(statement, scopeResolver(statement, resolver), None))
-        |> (outs) => fold(outs, List<Statement>(),
-            (done, out) => concat(addStmt(done, out.statement), out.extraStatements))
+        (statement: Statement) => statement.compile(scopeResolver(statement, resolver), None))
+        |> (outs) => flatMap(outs, (out) => prepend(out.statement, out.globals))
     ret eqStmts(statements, file.statements) ? _FilePass(with file(statements = statements), index, false)
         : _FilePass(with file(statements = statements), indexStatements(statements), true)
 
@@ -138,7 +136,7 @@ fun _flipErrs(before: List<Statement>, after: List<Statement>, otherwise: String
   # The line of the first statement that differs, walking the two in step.
   fun moved(): LineRef
     ret zipFold<Statement, Statement, LineRef|None>(before, after, None,
-        (found, a, b) => found ?? (eqStmt(a, b) ? None : a.lineRef))
+        (found, a, b) => found ?? (a.equals(b) ? None : a.position()))
         ?? syntheticLine("none", 0, 0)
 
   let found = _flipStmts(before, after, noErrs())
@@ -148,7 +146,7 @@ fun _flipStmts(before: List<Statement>, after: List<Statement>, errors: Set<Diag
   ret zipFold(before, after, errors, (acc, a, b) => _flipStmt(a, b, acc))
 
 fun _flipStmt(a: Statement, b: Statement, errors: Set<Diagnostic>): Set<Diagnostic>
-  ret eqStmt(a, b) ? errors
+  ret a.equals(b) ? errors
       : match(a, b)
         (old: FunctionStatement, new: FunctionStatement) => _flipFun(old, new, errors)
         (old: ClassStatement, new: ClassStatement) => _flipStmts(old.statements, new.statements, errors)
@@ -178,21 +176,19 @@ fun _flipFun(a: FunctionStatement, b: FunctionStatement, errors: Set<Diagnostic>
       (w: TypeSpec, n: TypeSpec) => eqSpec(w, n) ? acc : union(acc, message(view(w), view(n)))
       () => acc
 
-  fun parameter(acc: Set<Diagnostic>, old: Statement, new: Statement): Set<Diagnostic>
-    ret match(old, new)
-      (pa: LetStatement, pb: LetStatement) => pa.typeInferred && pb.typeInferred
-          ? flipped(acc, pa.lineRef, $"Parameter '{simpleName(pa.name)}' of '{simpleName(a.name)}'", pa.declaredType,
-              pb.declaredType)
-          : acc
-      () => acc
+  fun parameter(acc: Set<Diagnostic>, old: LetStatement, new: LetStatement): Set<Diagnostic>
+    ret old.typeInferred && new.typeInferred
+        ? flipped(acc, old.lineRef, $"Parameter '{simpleName(old.name)}' of '{simpleName(a.name)}'", old.declaredType,
+            new.declaredType)
+        : acc
 
   fun body(function: FunctionStatement): List<Statement>
-    ret match(bodyBlock(function))
+    ret match(function.block())
       (block: BlockExpression) => block.statements
       () => List()
 
   let results = a.returnInferred && b.returnInferred
       ? flipped(errors, a.lineRef, $"Return type of '{simpleName(a.name)}'", a.returnType, b.returnType)
       : errors
-  let parameters = zipFold(flattenParams(a.parameters), flattenParams(b.parameters), results, parameter)
+  let parameters = zipFold(a.parameters.flattened(), b.parameters.flattened(), results, parameter)
   ret _flipStmts(body(a), body(b), parameters)

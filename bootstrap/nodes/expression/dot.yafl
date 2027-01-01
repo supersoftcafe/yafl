@@ -4,7 +4,6 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
@@ -16,7 +15,7 @@ import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ast::Linearity
-import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
@@ -83,7 +82,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
 
     # None while the class cannot say yet which of its members have the name.
     fun declared(declaration: ClassStatement): String|None
-      let found = classFindData(declaration, resolver, this.member)
+      let found = declaration.findMember(resolver, this.member)
 
       if !found.complete
         ret None
@@ -142,7 +141,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
         ret privacy(classSpec.name)
 
       ret match(soleItem(findType(resolver, classSpec.name)))
-        (:Found(statement = declaration: ClassStatement)) => among(classFindData(declaration, resolver, member).items)
+        (:Found(statement = declaration: ClassStatement)) => among(declaration.findMember(resolver, member).items)
         () => noErrs()
 
     fun enumField(enumeration: EnumSpec): Set<Diagnostic>
@@ -181,7 +180,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
     ret match(base.getType(resolver))
       (classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
         (:Found(statement = declaration: ClassStatement)) => among(declaration,
-            classFindData(declaration, resolver, member).items)
+            declaration.findMember(resolver, member).items)
         () => notAField
       () => notAField
 
@@ -208,11 +207,11 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
         () => broken("it reached code generation with no position")
 
     fun method(declaration: ClassStatement, function: FunctionStatement): OperationBundle
-      let direct = hasAttr(declaration.attributes, "final") || !occupiesSlot(declaration, this.member)
+      let direct = hasAttr(declaration.attributes, "final") || !declaration.occupiesSlot(this.member)
 
       ret direct
-          ? read(GlobalFunction(this.member, mustResult(base), false, foreignSymbol(function), isImpureFn(function),
-              isSyncFn(function)))
+          ? read(GlobalFunction(this.member, mustResult(base), false, function.foreignSymbol(),
+              function.hasAttribute("impure"), function.hasAttribute("sync")))
           : read(VirtualFunction(this.member, mustResult(base), false, false))
 
     fun field(declaration: ClassStatement, binding: LetStatement): OperationBundle
@@ -226,7 +225,7 @@ class DotExpression(lineRef: LineRef, base: Expression, member: String, index: I
         (other: Statement) => broken($"the member of class {declaration.name} is neither a function nor a field")
 
     fun declared(declaration: ClassStatement): OperationBundle
-      ret match(head(classFindData(declaration, resolver, this.member).items))
+      ret match(head(declaration.findMember(resolver, this.member).items))
         (found: Found) => member(declaration, found.statement)
         () => broken($"class {declaration.name} has no member of that name")
 

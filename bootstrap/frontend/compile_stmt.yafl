@@ -19,17 +19,13 @@
 # equality (equality.yafl) — it is a note about how we got here, not part of the
 # program.
 #
-# LAYOUT: each node kind's own compile lives with the rest of that node in
-# bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
-# helpers several node kinds share.
+# LAYOUT: each kind of statement compiles itself, in bootstrap/nodes/statement/
+# (one file per kind, as pyast/); this file keeps what several of them share.
 namespace Bootstrap::Frontend::CompileStmt
 
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::EnumTree
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileExpr
@@ -42,8 +38,12 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CompileTypes
 
-class StmtOut(statement: Statement|None, extraStatements: List<Statement>, hints: Dict<String, List<Hint>>)
-class StmtsOut(statements: List<Statement>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
+# What compiling a statement gives: the statement, any global statements that its code needs, and what it shows of the
+# types of the names it uses.
+class CompiledStatement(statement: Statement, globals: List<Statement>, hints: Dict<String, List<Hint>>)
+
+# The same for several statements, in order, with their globals and hints joined.
+class CompiledStatements(statements: List<Statement>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 
 # ── the inference core ──────────────────────────────────────────────────────
@@ -51,13 +51,6 @@ class StmtsOut(statements: List<Statement>, globals: List<Statement>, hints: Dic
 # DECLARED means: the source wrote a type, and inference has not since claimed
 # it. Once inference owns the slot the flag stays set, so a type that has become
 # concrete is not mistaken for a declaration on the next pass.
-fun hasDeclaredType(binding: LetStatement): Bool
-  ret binding.declaredType is TypeSpec && !binding.typeInferred
-
-# hasDeclaredType for a destructure.
-fun destructureHasDeclaredType(destructure: DestructureStatement): Bool
-  ret destructure.declaredType is TypeSpec && !destructure.typeInferred
-
 fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, resolver: Resolver): TypeSpec|None
   ret match(fresh)
     # Holes fill and the declaration stands; an inferred type converges, free
@@ -66,109 +59,14 @@ fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, reso
     () => current # no initialiser: nothing to infer from
 
 
-# ── functions ───────────────────────────────────────────────────────────────
-# The body compiles against the CURRENT return type each pass (a generic
-# combinator's body grounds off it), and an undeclared return then converges on
-# the body, widening for the same reason an untyped let does.
-
-# Type each un-annotated parameter from its hints. The inferred type is re-read
-# every pass and may change; nothing is read while a name in the body has not
-# resolved. A declared type always stands.
-#
-# Nor is anything read while a use's type is still a name: that use is evidence
-# not yet known, and deciding from the uses that happen to be known is a guess.
-# `ring(x) + heavy(x)` once typed x a Rock from heavy alone, ring's Circle still
-# a name, and kept it once the two were found to disagree (#136: a program
-# converged above a settled stdlib reached that pass). Decided only on certain
-# evidence, a type stands when a later verdict finds none: the uses that then
-# disagree were shaped by the type itself (a conversion now wraps the argument),
-# and unsetting it would only bring the first answer back next pass.
-fun inferredParams(parameters: Statement, hints: Dict<String, List<Hint>>, resolver: Resolver): Statement
-  fun fromUses(binding: LetStatement): Statement
-    let uses = hintsFor(hints, binding.name)
-    if any(uses, (use) => containsNamedSpec(use.hSpec))
-      ret binding
-    ret match(hintVerdict(uses, resolver).vType)
-      (fresh: TypeSpec) => with binding(declaredType = fresh, typeInferred = true)
-      () => binding
-
-  fun parameter(target: Statement): Statement
-    ret match(target)
-      (binding: LetStatement) => hasDeclaredType(binding) ? target : fromUses(binding)
-      () => target
-
-  if isUnsettled(hints)
-    ret parameters
-  ret match(parameters)
-    (destructure: DestructureStatement) => with destructure(targets = map<Statement, Statement>(destructure.targets,
-        parameter))
-    () => parameters
-
-fun letNames(lets: List<Statement>): Set<String>
-  ret fold(lets, Set<String>(), (names, statement) => match(statement)
-    (binding: LetStatement) => add(names, binding.name)
-    () => names)
+fun namesOf(bindings: List<LetStatement>): Set<String>
+  ret Set(map(bindings, (binding) => binding.name))
 
 fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<Statement>): Dict<String, List<Hint>>
-  ret hintsWithout(hints, letNames(bindingLets(statements, List())), Set())
+  ret hintsWithout(hints, namesOf(bindingLets(statements)), Set())
 
 
-# ── classes ─────────────────────────────────────────────────────────────────
-
-# Resolve the inherited types (find_parents_or_error: the resolved specs ARE
-# the new implements list); build the SLOT TABLE (own callable members absorb
-# the parent slots they override) and the TRANSITIVE parent set with type
-# params substituted through (Foo : Bar<Int> where Bar<T> : Baz<T> records
-# Baz<Int>). Both tables ground one inheritance level per PASS (a parent's own
-# tables settled on an earlier pass) and both are program identity, so the
-# fixpoint is not done until they are.
-fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
-  let scope = classScope(cls, outer)
-  let inherited = findParentsOrError(cls, scope)
-
-  fun parentSlots(slots: List<Slot>, found: FoundParent): List<Slot>
-    ret match(found.declaration)
-      (parent: ClassStatement) => concat(slots, parent.allSlots ?? List<Slot>())
-      () => slots
-
-  # Each resolved parent joins the set, then its OWN transitive parents join,
-  # substituted through this instantiation's type args when both sides carry
-  # them, so monomorphisation and trait lookup see the concrete type.
-  fun closure(parents: List<TypeSpec>, found: FoundParent): List<TypeSpec>
-    let arguments = match(found.spec)
-      (named: ClassSpec) => named.typeParameters
-      () => List<TypeSpec>()
-
-    fun transitive(parent: ClassStatement, direct: List<TypeSpec>): List<TypeSpec>
-      ret match(parent.allParents)
-        (further: List<TypeSpec>) =>
-            isEmpty(parent.typeParameters) || isEmpty(arguments) ? addSpecsOnce(direct, further)
-            : fold(further, direct,
-                (all, each) => addSpecOnce(all, substitute(each, paramMapping(parent.typeParameters, arguments))))
-        () => direct
-
-    ret match(found.declaration)
-      (parent: ClassStatement) => transitive(parent, addSpecOnce(parents, found.spec))
-      () => parents
-
-  let slots = overrideInheritedSlots(outer, createSlotsFromMembers(cls), fold(inherited, List<Slot>(), parentSlots))
-  let allParents = fold(inherited, List<TypeSpec>(), closure)
-  let params = compileStmt(cls.parameters, scope, None)
-  let wheres = compileParams(cls.traitParameters, scope)
-  # Members compile in the class-BODY scope: the class's fields and methods
-  # (MEMBER-scoped) plus `this`, under the generic type params. Each member fn
-  # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
-  # member declares no generics or wheres of its own: vtable slots have fixed
-  # signatures); the stored statement keeps none.
-  #
-  # The members they inherit come from the parents as resolved just now: what the
-  # class wrote is only a name.
-  let resolved = with cls(implements = map(inherited, (found) => found.spec), allParents = allParents)
-  let members = compileStmts(withOwnerWheres(cls.statements, cls.traitParameters),
-      genScope(cls.typeParameters, cls.traitParameters, RClassBody(outer, resolved)), None, List(), List())
-  ret StmtOut(with resolved(parameters = stmtOr(params, cls.parameters), traitParameters = wheres.psSpecs,
-      statements = stripOwnerWheres(members.statements, cls.traitParameters), allSlots = slots),
-      concat(params.extraStatements, concat(wheres.psGlobals, members.globals)), noHints())
+# ── the functions of a class or an instance ─────────────────────────────────
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well
 # when it has one. The marking is unconditional because the rule it feeds (only
@@ -186,78 +84,7 @@ fun stripOwnerWheres(members: List<Statement>, wheres: List<TypeSpec>): List<Sta
     () => member)
 
 
-# ── enums ───────────────────────────────────────────────────────────────────
-
-# The enum's LAYOUT is assigned here (_assign_specs): the root's name threads
-# down to every variant, the leaf sets are collected, and the field list is
-# `$tag` plus every data field any variant declares (deduplicated by name).
-# Each node, root and variants alike, gets an EnumSpec whose valid leaves are
-# ITS OWN subtree's. Both derived caches are compare=False metadata: equality
-# ignores them, so the layout settling never keeps the loop spinning.
-fun compileEnum(enumeration: EnumStatement, outer: Resolver): StmtOut
-  let r = enumScope(enumeration, outer)
-  let params = compileStmt(enumeration.parameters, r, None)
-  let variants = compileStmts(enumeration.variants, r, None, List(), List())
-  # Derived equality: a qualifying enum brings its BasicEquality instance with
-  # it, placed right after it, once, since an enum that has an instance no
-  # longer qualifies. Synthesis reads only names and leaves, which compiling
-  # does not change.
-  let derived = derivesEquality(r, enumeration.name)
-      ? listOf(Bootstrap::Lower::Ast::DeriveEq::derivedInstance(enumeration))
-      : List<Statement>()
-  let compiled = with enumeration(parameters = stmtOr(params, enumeration.parameters), variants = variants.statements,
-      rootName = None, enumSpec = None)
-  ret StmtOut(layoutEnum(compiled), concat(concat(params.extraStatements, variants.globals), derived), noHints())
-
-# _assign_specs: the root name, the SHARED all-leaves, each node's OWN
-# valid-leaf subset and its path from the root, onto the root and every variant.
-# Fields are DERIVED, never assigned (identity vs state).
-fun layoutEnum(root: EnumStatement): EnumStatement
-  ret _assignSpecs(root, root.name, collectLeafNames(root), List())
-
-fun _assignSpecs(node: EnumStatement, root: String, allLeaves: List<String>, path: List<String>): EnumStatement
-  fun variant(statement: Statement): Statement
-    ret match(statement)
-      (child: EnumStatement) => _assignSpecs(child, root, allLeaves, append(path, child.name))
-      () => statement
-
-  ret with node(variants = map<Statement, Statement>(node.variants, variant), rootName = root,
-      enumSpec = EnumSpec(node.lineRef, root, collectLeafNames(node), allLeaves, List(), path))
-
-# The enum's all_fields, DERIVED from the statement as it currently stands: the
-# tag plus every variant's data fields, root-down. State is derived, never
-# stored (identity vs state, user ruling): a reader that derives from the
-# CURRENT statement can never see a stale copy. Mirror of Python's
-# EnumStatement.derive_all_fields.
-fun deriveAllFields(enumeration: EnumStatement): List<EnumFieldSpec>
-  ret prepend(EnumFieldSpec("$tag", BuiltinSpec(enumeration.lineRef, "int32")), collectDataFields(enumeration))
-
-# _collect_data_fields: every TYPED constructor field in the whole tree, first
-# declaration wins (deduplicated by name), as Python's seen-set and append: the
-# dedup reads the SET, so the fields ride ONE list in declaration order (fields
-# are DERIVED per read, so this path is hot).
-class _Fields(seen: Set<String>, fields: List<EnumFieldSpec>)
-
-fun collectDataFields(enumeration: EnumStatement): List<EnumFieldSpec>
-  ret _fieldsBelow(enumeration, _Fields(Set(), List())).fields
-
-fun _fieldsBelow(node: EnumStatement, acc: _Fields): _Fields
-  fun param(found: _Fields, statement: Statement): _Fields
-    ret match(statement)
-      (:LetStatement(declaredType = ty: TypeSpec)) => match(statement)
-        (binding: LetStatement) => contains(found.seen, binding.name) ? found
-            : _Fields(add(found.seen, binding.name), append(found.fields, EnumFieldSpec(binding.name, ty)))
-        () => found
-      () => found
-
-  ret fold(node.variants, fold(flattenParams(node.parameters), acc, param), (found, statement) => match(statement)
-    (variant: EnumStatement) => _fieldsBelow(variant, found)
-    () => found)
-
-fun efIsRoot(enumeration: EnumStatement): Bool
-  ret match(enumeration.rootName)
-    (root: String) => root == enumeration.name
-    () => false
+# ── the fields of an enum ───────────────────────────────────────────────────
 
 # The per-pass fields provider: root name to derived fields, memoised for the
 # pass's lifetime (the cache lives in the returned closure, as every per-pass
@@ -266,10 +93,10 @@ fun efIsRoot(enumeration: EnumStatement): Bool
 # fields: such a spec is only ever a pointer; its layout is never asked for.
 fun enumFieldsProvider(statements: List<Statement>): (:String): List<EnumFieldSpec>
   let roots = fold(statements, Dict<String, EnumStatement>(), (found, statement) => match(statement)
-    (enumeration: EnumStatement) if efIsRoot(enumeration) => put(found, enumeration.name, enumeration)
+    (enumeration: EnumStatement) if enumeration.isRoot() => put(found, enumeration.name, enumeration)
     () => found)
   ret memoize((root: String) => match(get(roots, root))
-    (enumeration: EnumStatement) => deriveAllFields(enumeration)
+    (enumeration: EnumStatement) => enumeration.allFields()
     () => List<EnumFieldSpec>())
 
 # Resolver-based derivation for compile and check readers (mirror of Python
@@ -280,7 +107,7 @@ fun enumFieldsProvider(statements: List<Statement>): (:String): List<EnumFieldSp
 fun enumFieldsVia(resolver: Resolver, root: String): List<EnumFieldSpec>
   fun derived(): List<EnumFieldSpec>
     ret match(soleItem(findType(resolver, root)))
-      (:Found(statement = enumeration: EnumStatement)) => deriveAllFields(enumeration)
+      (:Found(statement = enumeration: EnumStatement)) => enumeration.allFields()
       () => List()
 
   ret match(enumFieldsHook(resolver, root))
@@ -312,16 +139,15 @@ class _Chain(folded: Statement, rest: List<Statement>)
 # else stops without consuming. Arms accumulate INNERMOST-FIRST (prepend), the
 # order they nest in, so nothing is reversed (Python builds them in source order
 # and walks back with `reversed(chain)`).
-fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<Statement>): _Chain
+fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<ElseIfStatement>): _Chain
   # Right-nest the arms, innermost first: each else-if becomes an If whose false
   # branch is everything folded so far.
   fun folded(elseBody: List<Statement>|None, remaining: List<Statement>): _Chain
     if isEmpty(arms) && elseBody is None
       ret _Chain(first, remaining)
-    let nested = fold(arms, elseBody ?? List<Statement>(), (falseBranch, arm) => match(arm)
-      (elseIf: ElseIfStatement) => listOf(IfStatement(elseIf.lineRef, elseIf.condition, elseIf.body, falseBranch,
-          elseIf.lets))
-      () => falseBranch)
+    let nested = fold(arms, elseBody ?? List<Statement>(),
+        (falseBranch, arm) => listOf<Statement>(IfStatement(arm.lineRef, arm.condition, arm.body, falseBranch,
+            arm.lets)))
     ret _Chain(with first(falseBlock = nested), remaining)
 
   ret match(head(rest))
@@ -332,14 +158,13 @@ fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<Sta
 
 # ── lists and optional results ──────────────────────────────────────────────
 
-fun compileStmts(statements: List<Statement>, resolver: Resolver, retType: TypeSpec|None, out: List<Statement>,
-    globals: List<Statement>): StmtsOut
-  fun step(acc: StmtsOut, statement: Statement): StmtsOut
-    let one = compileStmt(statement, resolver, retType)
-    ret StmtsOut(addStmt(acc.statements, one.statement), concat(acc.globals, one.extraStatements),
-        mergeHints(acc.hints, one.hints))
+fun compileStatements(statements: List<Statement>, resolver: Resolver, returnType: TypeSpec|None): CompiledStatements
+  ret fold(statements, CompiledStatements(List(), List(), noHints()),
+      (before, statement) => _withStatement(before, statement.compile(resolver, returnType)))
 
-  ret fold(statements, StmtsOut(out, globals, noHints()), step)
+fun _withStatement(before: CompiledStatements, one: CompiledStatement): CompiledStatements
+  ret CompiledStatements(append(before.statements, one.statement), concat(before.globals, one.globals),
+      mergeHints(before.hints, one.hints))
 
 # control.py::inner_functions_marked. A scope inside a function, its functions
 # marked INNER: each establishes no trait scope of its own (it carries no
@@ -361,21 +186,14 @@ fun innerFunctionsMarked(statements: List<Statement>): List<Statement>
 # down a chain of dependent lets would cost a whole pass over the program. A
 # forward reference (a nested function calling a later one, a `[lazy]` let)
 # still reads the previous pass's version.
-fun compileScoped(statements: List<Statement>, outer: Resolver, retType: TypeSpec|None): StmtsOut
-  fun [tail] next(rest: List<Statement>, acc: StmtsOut): StmtsOut
+fun compileScoped(statements: List<Statement>, outer: Resolver, retType: TypeSpec|None): CompiledStatements
+  fun [tail] next(rest: List<Statement>, acc: CompiledStatements): CompiledStatements
     ret match(head(rest))
-      (statement: Statement) => compileStmt(statement, blockScope(concat(acc.statements, rest), outer), retType)
-          |> (one) => next(dropOne(rest),
-              StmtsOut(addStmt(acc.statements, one.statement), concat(acc.globals, one.extraStatements),
-                  mergeHints(acc.hints, one.hints)))
+      (statement: Statement) => statement.compile(blockScope(concat(acc.statements, rest), outer), retType)
+          |> (one) => next(dropOne(rest), _withStatement(acc, one))
       () => acc
 
-  ret next(statements, StmtsOut(List(), List(), noHints()))
-
-fun addStmt(statements: List<Statement>, statement: Statement|None): List<Statement>
-  ret match(statement)
-    (present: Statement) => append(statements, present)
-    () => statements
+  ret next(statements, CompiledStatements(List(), List(), noHints()))
 
 fun compileExprOpt(x: Expression|None, resolver: Resolver, expected: TypeSpec|None): ExprOut|None
   ret match(x)
@@ -407,5 +225,7 @@ fun globalsOfSpec(out: SpecOut|None): List<Statement>
     (present: SpecOut) => present.soGlobals
     () => List()
 
-fun stmtOr(out: StmtOut, fallback: Statement): Statement
-  ret out.statement ?? fallback
+fun typeOfExpr(out: ExprOut|None, resolver: Resolver): TypeSpec|None
+  ret match(out)
+    (present: ExprOut) => present.expression.getType(resolver)
+    () => None

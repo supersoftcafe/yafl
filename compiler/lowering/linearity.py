@@ -497,7 +497,7 @@ class _Checker:
 
         if isinstance(stmt, s.DestructureStatement):
             c = self._count(stmt.default_value, local_env, resolver) if stmt.default_value else Counter()
-            for tgt in stmt.targets:
+            for tgt in stmt.flatten():
                 if tgt.declared_type is not None and self.carries_linearity(tgt.declared_type):
                     local_env[tgt.name] = tgt.declared_type
                     local_bindings.append((tgt.name, tgt.declared_type, tgt.line_ref))

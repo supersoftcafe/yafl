@@ -606,6 +606,29 @@ class Point(x: Int, y: Int)
   fun neg() => Point(0 - x, 0 - y)
 """),
 
+    # A `let` in the body of a class keeps its `let`.
+    "class_let": ("""\
+namespace Fmt
+
+import System
+
+class Counter(start: Int)
+  let step: Int = 2
+  fun next(): Int
+    ret start + step
+""",
+"""\
+namespace Fmt
+
+import System
+
+class Counter(start: Int)
+  let step: Int = 2
+
+  fun next(): Int
+    ret start + step
+"""),
+
     # Top level: one-line declarations pack, as members do.
     "packing": ("""\
 namespace Fmt

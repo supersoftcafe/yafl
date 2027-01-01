@@ -28,6 +28,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Parse::Literals
 import Bootstrap::Parse::Tokenizer
@@ -187,7 +188,8 @@ fun _attributesClose(attributes: List<Attribute>,
     ret (attributes, _bump(rest))
   ret (_hardFail("expected ',' or ']' in attributes", rest), rest)
 
-fun _targetsClose(statements: List<Statement>, rest: ParserState): (v: List<Statement>|ParseFailure, rest: ParserState)
+fun _targetsClose(statements: List<BindingStatement>,
+    rest: ParserState): (v: List<BindingStatement>|ParseFailure, rest: ParserState)
   if _atSymbol(rest, ")")
     ret (statements, _bump(rest))
   ret (_hardFail("expected ',' or ')' in binding list", rest), rest)
@@ -410,24 +412,24 @@ fun _attributeNumber(name: String, lexeme: String, lineRef: LineRef,
 # unique name is `ident@hash6` of the target's own position. A nested-parts
 # target becomes the destructure holder. VERIFY vs contract: which line_ref
 # Python hashes (target start vs ident token) — the AST diff adjudicates.
-fun _parseTarget(state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+fun _parseTarget(state: ParserState): (v: BindingStatement|ParseFailure, rest: ParserState)
   let lineRef = _lineAt(state)
   ret _parseMaybeAttributes(state)
       ?> (attributes: List<Attribute>, rest: ParserState) => _parseTargetNamed(attributes, lineRef, rest)
 
 fun _parseTargetNamed(attributes: List<Attribute>, lineRef: LineRef,
-    state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+    state: ParserState): (v: BindingStatement|ParseFailure, rest: ParserState)
   let token = _peek(state)
   if _isIdentifierToken(token)
     ret _parseTargetTail(attributes, token.text, List(), lineRef, _lineAt(state), _bump(state))
   if _isSymbolToken(token, "(")
     ret _parseTargetList(_bump(state), List())
-        ?> (targets: List<Statement>, rest: ParserState) => _parseTargetTail(attributes, "", targets, lineRef,
+        ?> (targets: List<BindingStatement>, rest: ParserState) => _parseTargetTail(attributes, "", targets, lineRef,
             inventedAt(lineRef), rest)
   ret (_softFail("expected binding name", state), state)
 
 fun [tail] _parseTargetList(state: ParserState,
-    statements: List<Statement>): (v: List<Statement>|ParseFailure, rest: ParserState)
+    statements: List<BindingStatement>): (v: List<BindingStatement>|ParseFailure, rest: ParserState)
   if _atSymbol(state, ")")
     ret (statements, _bump(state))
   let parsed = _parseTarget(state)
@@ -435,18 +437,19 @@ fun [tail] _parseTargetList(state: ParserState,
     (failure: ParseFailure) => failure.hard ? (failure, parsed.rest)
         : _atSymbol(state, ")") ? (statements, _bump(state))
         : (_harden(failure, "expected binding"), state)
-    (statement: Statement) =>
+    (statement: BindingStatement) =>
         _atSymbol(parsed.rest, ",") ? _parseTargetList(_bump(parsed.rest), append(statements, statement))
         : _targetsClose(append(statements, statement), parsed.rest)
 
-fun _parseTargetTail(attributes: List<Attribute>, name: String, statements: List<Statement>, lineRef: LineRef,
-    nameAt: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+fun _parseTargetTail(attributes: List<Attribute>, name: String, statements: List<BindingStatement>, lineRef: LineRef,
+    nameAt: LineRef, state: ParserState): (v: BindingStatement|ParseFailure, rest: ParserState)
   ret _parseMaybeColonType(state)
       ?> (declared: TypeSpec|None, rest: ParserState) => _parseTargetArray(attributes, name, statements, declared,
           lineRef, nameAt, rest)
 
-fun _parseTargetArray(attributes: List<Attribute>, name: String, statements: List<Statement>, type: TypeSpec|None,
-    lineRef: LineRef, nameAt: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+fun _parseTargetArray(attributes: List<Attribute>, name: String, statements: List<BindingStatement>,
+    type: TypeSpec|None, lineRef: LineRef, nameAt: LineRef,
+    state: ParserState): (v: BindingStatement|ParseFailure, rest: ParserState)
   let mark = _atSymbol(state, "[")
       && state |> _bump |> _peek |> _isIdentifierToken
       && _atSymbol(_bump(_bump(state)), "]") ? _peek(_bump(state)).text : ""
@@ -460,8 +463,8 @@ fun _parseTargetArray(attributes: List<Attribute>, name: String, statements: Lis
       ?> (expression: Expression, rest: ParserState) => (_targetStatement(attributes, name, statements, type, mark,
           expression, lineRef, nameAt), rest)
 
-fun _targetStatement(attributes: List<Attribute>, name: String, statements: List<Statement>, type: TypeSpec|None,
-    mark: String, defaultValue: Expression|None, lineRef: LineRef, nameAt: LineRef): Statement
+fun _targetStatement(attributes: List<Attribute>, name: String, statements: List<BindingStatement>, type: TypeSpec|None,
+    mark: String, defaultValue: Expression|None, lineRef: LineRef, nameAt: LineRef): BindingStatement
   if name == "" && !isEmpty(statements)
     ret DestructureStatement(lineRef, "_", None, attributes, List(), List(), None, type, false, statements)
   ret LetStatement(lineRef, hashName(name, lineRef), None, attributes, List(), List(), defaultValue,
@@ -476,7 +479,7 @@ fun _arrayType(type: TypeSpec|None, mark: String, lineRef: LineRef): TypeSpec|No
     () => type
 
 # "(" target-list ")"
-fun _parseParameters(state: ParserState): (v: List<Statement>|ParseFailure, rest: ParserState)
+fun _parseParameters(state: ParserState): (v: List<BindingStatement>|ParseFailure, rest: ParserState)
   if !_atSymbol(state, "(")
     ret (_softFail("expected '('", state), state)
   ret _parseTargetList(_bump(state), List())
@@ -1066,7 +1069,7 @@ fun _parseLambdaOrParen(state: ParserState): (v: Expression|ParseFailure, rest: 
   let parsed = _parseParameters(state)
   ret match(parsed.v)
     (failure: ParseFailure) => _parenTerm(state)
-    (parameters: List<Statement>) => !_atSymbol(parsed.rest, "=>") ? _parenTerm(state)
+    (parameters: List<BindingStatement>) => !_atSymbol(parsed.rest, "=>") ? _parenTerm(state)
         : _parseLambdaBody(parameters, lineRef, lineRef, _bump(parsed.rest))
 
 # `( expr )` as a PRIMARY: a single un-named, non-spread entry collapses to the
@@ -1086,12 +1089,11 @@ fun _collapseParen(expression: Expression)
       () => expression
     () => expression
 
-fun _parseLambdaBody(parameters: List<Statement>, lineRef: LineRef, inner: LineRef,
+fun _parseLambdaBody(parameters: List<BindingStatement>, lineRef: LineRef, inner: LineRef,
     state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
   ret _parseBodyExpression(state, "missing lambda body")
-      ?> (expression: Expression, rest: ParserState) => (LambdaExpression(lineRef,
-          DestructureStatement(inner, "_", None, List(), List(), List(), None, None, false, parameters), expression),
-          rest)
+      ?> (expression: Expression, rest: ParserState) => (LambdaExpression(lineRef, parameterList(parameters, inner),
+          expression), rest)
 
 # ── leading lets ────────────────────────────────────────────────────────────
 # The lets that may open an `if` or `else if` condition, a match guard, and the
@@ -1120,7 +1122,7 @@ fun _parseLeadingLet(state: ParserState): (v: Statement|ParseFailure, rest: Pars
 fun _parseBodyExpression(state: ParserState, message: String): (v: Expression|ParseFailure, rest: ParserState)
   fun scoped(lets: List<Statement>, value: Expression): Expression
     ret match(head(lets))
-      (first: Statement) => BlockExpression(first.lineRef, lets, value, "")
+      (first: Statement) => BlockExpression(first.position(), lets, value, "")
       () => value
 
   ret _hardened(_parseLeadingLets(state, List()), message)
@@ -1534,19 +1536,29 @@ fun _recovered(state: ParserState): (statements: List<Statement>, linesBelow: Li
   # them: it has those after the line too.
   fun partlyRead(statement: Statement): List<Statement>
     ret match(statement)
-      (binding: BindingStatement) if hasLeftovers && binding.defaultValue is None =>
-          concat(binding.declaredType is TypeSpec || _isNameWhole(reached) ? List() : listOf(_namelessAt(start)),
-              listOf(_partlyReadOf(with binding(declaredType = None))))
+      (binding: LetStatement) if hasLeftovers && binding.defaultValue is None => cutShort(binding.declaredType,
+          with binding(declaredType = None))
+      (destructure: DestructureStatement) if hasLeftovers && destructure.defaultValue is None =>
+          cutShort(destructure.declaredType, with destructure(declaredType = None))
       (enumeration: EnumStatement) if hasLeftovers =>
           listOf(_partlyReadOf(with enumeration(variants = _variantsIn(reached,
               append(enumeration.variants, _namelessAt(reached))))))
-      (named: NamedStatement) => listOf(_partlyReadOf(named))
-      (imported: ImportStatement) => listOf(with imported(path = ""))
-      (space: NamespaceStatement) => listOf(_gapAt(start), with space(path = ""))
+      (imported: ImportStatement) => listOf<Statement>(with imported(path = ""))
+      (space: NamespaceStatement) => listOf<Statement>(_gapAt(start), with space(path = ""))
       # An `else` stays next to its `if`, so its gap is in its block.
-      (branch: ElseIfStatement) => listOf(with branch(body = prepend(_gapAt(start), branch.body)))
-      (branch: ElseStatement) => listOf(with branch(body = prepend(_gapAt(start), branch.body)))
-      () => listOf(_gapAt(start), statement)
+      (branch: ElseIfStatement) => listOf<Statement>(with branch(body = prepend(_gapAt(start), branch.body)))
+      (branch: ElseStatement) => listOf<Statement>(with branch(body = prepend(_gapAt(start), branch.body)))
+      () => marked(statement)
+
+  # A `let` that got no further than its name, or its type, `type`.
+  fun cutShort(type: TypeSpec|None, withoutType: Statement): List<Statement>
+    let read = listOf(_partlyReadOf(withoutType))
+    ret type is TypeSpec || _isNameWhole(reached) ? read : prepend(_namelessAt(start), read)
+
+  # A statement that can have no attributes, and so no mark, has a gap beside it.
+  fun marked(statement: Statement): List<Statement>
+    let one = _partlyReadOf(statement)
+    ret isPartlyRead(one) ? listOf(one) : listOf(_gapAt(start), statement)
 
   # Leftover tokens are an error, unless something in the statement was skipped
   # already, which says more (parselib.block).
@@ -1604,14 +1616,10 @@ let _partlyReadMark: Attribute = Attribute("$skipped", None)
 let _remnantMark: Attribute = Attribute("$remnant", None)
 
 fun isPartlyRead(statement: Statement): Bool
-  ret match(statement)
-    (named: NamedStatement) => hasAttr(named.attributes, _partlyReadMark.name)
-    () => false
+  ret statement.hasAttribute(_partlyReadMark.name)
 
 fun isRemnant(statement: Statement): Bool
-  ret match(statement)
-    (named: NamedStatement) => hasAttr(named.attributes, _remnantMark.name)
-    () => false
+  ret statement.hasAttribute(_remnantMark.name)
 
 # Whether `statement` is a gap, where something was skipped that no mark tells
 # of: an action of nothing, which no source can write either, or an `else` with
@@ -1639,8 +1647,8 @@ fun _namelessAt(state: ParserState): Statement
   ret LetStatement(lineRef, hashName("", lineRef), None, listOf(_remnantMark), List(), List(), None, None, false, "",
       inventedAt(lineRef))
 
-fun _partlyReadOf(statement: NamedStatement): Statement
-  ret with statement(attributes = append(statement.attributes, _partlyReadMark))
+fun _partlyReadOf(statement: Statement): Statement
+  ret statement.withAttribute(_partlyReadMark)
 
 # What is left of the statement at `state`, which could not be read. A declaration
 # leaves its name, at the place and under the unique name it would have had, so
@@ -1700,17 +1708,17 @@ fun _remnant(state: ParserState, below: List<Statement>): List<Statement>
       ret None
     ret !isInside && _atSymbol(rest, "(") ? _bump(rest) : pastOpener(_bump(rest))
 
-  fun parameters(): Statement
+  fun parameters(): DestructureStatement
     let targets = match(pastOpener(afterName))
       (inside: ParserState) => _targetsLeft(inside)
       () => _lacksOpener(afterName) ? _targetsLeft(afterName) : List()
-    ret functionParametersStatement(targets, lineRef)
+    ret parameterList(targets, lineRef)
 
   # The statements under the header.
   fun lines(): List<Statement>
     ret isEmpty(below) ? _statementsIn(atName) : below
 
-  fun typeOf(fields: Statement, members: List<Statement>, isInterface: Bool): Statement
+  fun typeOf(fields: DestructureStatement, members: List<Statement>, isInterface: Bool): Statement
     ret ClassStatement(lineRef, name, None, marked, generics.read, List(), fields, List(), members, isInterface, nameAt)
 
   fun declaredType(): TypeSpec|None
@@ -1739,10 +1747,10 @@ fun _remnant(state: ParserState, below: List<Statement>): List<Statement>
     (*"fun") if isNamed => FunctionStatement(lineRef, name, None, marked, generics.read, List(), parameters(),
         _funBlock(lines(), lineRef), None, nameAt)
     (*"class") if isNamed => typeOf(parameters(), lines(), false)
-    (*"interface") if isNamed => typeOf(functionParametersStatement(List(), lineRef), lines(), true)
-    (*"typealias") if isNamed => typeOf(functionParametersStatement(List(), lineRef), List(), true)
+    (*"interface") if isNamed => typeOf(parameterList(List(), lineRef), lines(), true)
+    (*"typealias") if isNamed => typeOf(parameterList(List(), lineRef), List(), true)
     (*"enum") if isNamed => EnumStatement(lineRef, name, None, marked, generics.read, List(),
-        functionParametersStatement(List(), lineRef), _variantsIn(atName, List()), true, nameAt)
+        parameterList(List(), lineRef), _variantsIn(atName, List()), true, nameAt)
     () => isDeclaration && (_hasNoBlock(state) || isAlone(afterKeyword)) ? _namelessAt(state) : _gapAt(state)
   if keyword == "namespace" || keyword == "enum" && !generics.areRead
     ret listOf(_gapAt(state), statement)
@@ -1770,7 +1778,7 @@ fun [tail] _lacksOpener(state: ParserState): Bool
 # name. A target with a `,` after it, or that the list ends with, is as written. Of
 # any other only the name is known, its first word; unless that starts a line and is
 # called, or starts a path, which is what comes below a list that has no `)`.
-fun _targetsLeft(state: ParserState): List<Statement>
+fun _targetsLeft(state: ParserState): List<BindingStatement>
   # Whether it is the list's `)` at `rest`, and not one with a `,` after it, which
   # is only there for want of its `(`.
   fun isClosed(rest: ParserState): Bool
@@ -1782,24 +1790,26 @@ fun _targetsLeft(state: ParserState): List<Statement>
   # The state at the `,` that ends the target at `rest`, or where the list is over,
   # and `targets` with the names on the way: the first word, and any with a `:`,
   # which a `,` is missing before. Those inside brackets are apart.
-  fun [tail] passed(rest: ParserState, isFirst: Bool, targets: List<Statement>,
-      inBrackets: List<Statement>): (rest: ParserState, targets: List<Statement>, inBrackets: List<Statement>)
+  fun [tail] passed(rest: ParserState, isFirst: Bool, targets: List<BindingStatement>,
+      inBrackets: List<BindingStatement>): (rest: ParserState, targets: List<BindingStatement>,
+          inBrackets: List<BindingStatement>)
     if isOver(rest) || rest.bracketDepth == 0 && _atSymbol(rest, ",")
       ret (rest = rest, targets = targets, inBrackets = inBrackets)
     let next = _bump(rest)
     let isExpression = _startsLine(_peek(rest)) && contains(_callOrPath, _peek(next).text)
     let found = _isIdentifierToken(_peek(rest)) && (isFirst ? !isExpression : _atSymbol(next, ":"))
         ? listOf(_targetStatement(List(), _peek(rest).text, List(), None, "", None, _lineAt(rest), _lineAt(rest)))
-        : List<Statement>()
+        : List<BindingStatement>()
     ret rest.bracketDepth > 0 ? passed(next, false, targets, concat(inBrackets, found))
         : passed(next.bracketDepth < 0 ? with next(bracketDepth = 0) : next, false, concat(targets, found), inBrackets)
 
   # A name in brackets is an entry's of a tuple type, unless the list has no `)`:
   # then the brackets may lack theirs.
-  fun [tail] loop(rest: ParserState, targets: List<Statement>, inBrackets: List<Statement>): List<Statement>
+  fun [tail] loop(rest: ParserState, targets: List<BindingStatement>,
+      inBrackets: List<BindingStatement>): List<BindingStatement>
     let parsed = _parseTarget(rest)
     let read = match(parsed.v)
-      (target: Statement) if _atSymbol(parsed.rest, ",") || isOver(parsed.rest) => (rest = parsed.rest,
+      (target: BindingStatement) if _atSymbol(parsed.rest, ",") || isOver(parsed.rest) => (rest = parsed.rest,
           targets = append(targets, target), inBrackets = inBrackets)
       () => passed(rest, true, targets, inBrackets)
     if _atSymbol(read.rest, ",")
@@ -1822,7 +1832,7 @@ fun [tail] _statementsIn(state: ParserState): List<Statement>
 fun _withLines(declaration: Statement, lines: List<Statement>): Statement
   # The statements of a function's body, its `ret` among them.
   fun inBody(function: FunctionStatement): List<Statement>
-    ret match(bodyBlock(function))
+    ret match(function.block())
       (block: BlockExpression) => block.value is NothingExpression ? block.statements
           : append(block.statements, ReturnStatement(block.lineRef, block.value))
       () => List()
@@ -1921,7 +1931,7 @@ fun _parseIfCondition(lets: List<Statement>, keywordAt: LineRef, state: ParserSt
 # first leading let, else its condition (parser.py __if_start).
 fun _ifStart(lets: List<Statement>, conditionAt: LineRef): LineRef
   ret match(head(lets))
-    (first: Statement) => first.lineRef
+    (first: Statement) => first.position()
     () => conditionAt
 
 fun _parseIfBody(lets: List<Statement>, condition: Expression, branchKind: Int, lineRef: LineRef, keywordAt: LineRef,
@@ -1997,16 +2007,16 @@ fun _parseLetNamed(attributes: List<Attribute>, lineRef: LineRef,
     let parsedTargets = _parseTargetList(_bump(state), List())
     ret match(parsedTargets.v)
       (failure: ParseFailure) => (_harden(failure, "invalid let statement"), parsedTargets.rest)
-      (targets: List<Statement>) => _parseDestructureLet(attributes, targets, lineRef, parsedTargets.rest)
+      (targets: List<BindingStatement>) => _parseDestructureLet(attributes, targets, lineRef, parsedTargets.rest)
   ret (_hardFail("invalid let statement", state), state)
 
-fun _parseDestructureLet(attributes: List<Attribute>, statements: List<Statement>, lineRef: LineRef,
+fun _parseDestructureLet(attributes: List<Attribute>, statements: List<BindingStatement>, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseMaybeColonType(state)
       ?> (declared: TypeSpec|None, rest: ParserState) => _parseDestructureInit(attributes, statements, declared,
           lineRef, rest)
 
-fun _parseDestructureInit(attributes: List<Attribute>, statements: List<Statement>, type: TypeSpec|None,
+fun _parseDestructureInit(attributes: List<Attribute>, statements: List<BindingStatement>, type: TypeSpec|None,
     lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   if !_atSymbol(state, "=")
     ret (DestructureStatement(lineRef, "_", None, attributes, List(), List(), None, type, false, statements), state)
@@ -2019,24 +2029,24 @@ fun _parseDestructureInit(attributes: List<Attribute>, statements: List<Statemen
 
 # A destructuring let with an initialiser: the holder carries the value
 # (DestructureStatement.default_value), the targets destructure it.
-fun _destructureWith(attributes: List<Attribute>, statements: List<Statement>, type: TypeSpec|None, value: Expression,
-    lineRef: LineRef)
+fun _destructureWith(attributes: List<Attribute>, statements: List<BindingStatement>, type: TypeSpec|None,
+    value: Expression, lineRef: LineRef)
   ret DestructureStatement(lineRef, "_", None, attributes, List(), List(), value, type, false, statements)
 
 fun _parseLetTail(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
     lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _hardened(_parseTargetTail(attributes, name, List(), lineRef, nameAt, state), "invalid let statement")
-      ?> (statement: Statement, rest: ParserState) => _parseLetWhere(generics, statement, lineRef, rest)
+      ?> (binding: BindingStatement, rest: ParserState) => _parseLetWhere(generics, binding, lineRef, rest)
 
-fun _parseLetWhere(generics: List<GenericParameter>, target: Statement, lineRef: LineRef,
+fun _parseLetWhere(generics: List<GenericParameter>, target: BindingStatement, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseMaybeWhere(state)
       ?> (constraints: List<TypeSpec>, rest: ParserState) => (_letWith(generics, target, constraints), rest)
 
-fun _letWith(generics: List<GenericParameter>, target: Statement, constraints: List<TypeSpec>): Statement
+fun _letWith(generics: List<GenericParameter>, target: BindingStatement, constraints: List<TypeSpec>): Statement
   ret match(target)
     (binding: LetStatement) => with binding(typeParameters = generics, traitParameters = constraints)
-    (other) => target
+    () => target
 
 fun _parseFun(lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseMaybeAttributes(state)
@@ -2056,11 +2066,12 @@ fun _parseFunctionParameters(attributes: List<Attribute>, name: String, nameAt: 
     generics: List<GenericParameter>, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _hardened(_parseParameters(state), "invalid function statement")
-      ?> (parameters: List<Statement>, rest: ParserState) => _parseFunRet(attributes, name, nameAt, generics,
+      ?> (parameters: List<BindingStatement>, rest: ParserState) => _parseFunRet(attributes, name, nameAt, generics,
           parameters, lineRef, rest)
 
 fun _parseFunRet(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    parameters: List<Statement>, lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+    parameters: List<BindingStatement>, lineRef: LineRef,
+    state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   let parsed = _parseMaybeColonType(state)
       ?> (declared: TypeSpec|None, rest: ParserState) => _parseFunWhere(attributes, name, nameAt, generics, parameters,
           declared, lineRef, rest)
@@ -2073,21 +2084,18 @@ fun _parseFunRet(attributes: List<Attribute>, name: String, nameAt: LineRef, gen
     () => parsed
 
 fun _parseFunWhere(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    parameters: List<Statement>, returnType: TypeSpec|None, lineRef: LineRef,
+    parameters: List<BindingStatement>, returnType: TypeSpec|None, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseMaybeWhere(state)
       ?> (constraints: List<TypeSpec>, rest: ParserState) => _parseFunBody(attributes, name, nameAt, generics,
           parameters, returnType, constraints, lineRef, rest)
 
-fun functionParametersStatement(parameters: List<Statement>, lineRef: LineRef) => DestructureStatement(lineRef, "_",
-    None, List(), List(), List(), None, None, false, parameters)
-
 fun _parseFunBody(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    parameters: List<Statement>, returnType: TypeSpec|None, constraints: List<TypeSpec>, lineRef: LineRef,
+    parameters: List<BindingStatement>, returnType: TypeSpec|None, constraints: List<TypeSpec>, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   fun function(body: Expression|None): Statement
     ret FunctionStatement(lineRef, hashName(name, lineRef), None, attributes, generics, constraints,
-        functionParametersStatement(parameters, lineRef), body, returnType, nameAt)
+        parameterList(parameters, lineRef), body, returnType, nameAt)
 
   if _atSymbol(state, "=>")
     let value = _hardened(_parseLeadingLets(_bump(state), List()), "invalid function statement")
@@ -2112,7 +2120,7 @@ fun _parseBody(state: ParserState): (v: List<Statement>|ParseFailure, rest: Pars
   let isMoreHeader = !_startsLine(first) && !contains(_statementKeywords, _keywordOf(state))
   ret match(isMoreHeader ? _failureOf(body.rest.skipped) : None)
     (failure: ParseFailure) => (with failure(below = filter(body.v,
-        (statement) => statement.lineRef.line > first.line)), with body.rest(skipped = List()))
+        (statement) => statement.position().line > first.line)), with body.rest(skipped = List()))
     () => body
 
 # __to_function: a trailing ReturnStatement becomes the block VALUE; any other
@@ -2179,11 +2187,11 @@ fun _parseClassParameters(attributes: List<Attribute>, name: String, nameAt: Lin
   if isInterface || !_atSymbol(state, "(")
     ret _parseClassParents(attributes, name, nameAt, generics, List(), isInterface, lineRef, state)
   ret _parseParameters(state)
-      ?> (parameters: List<Statement>, rest: ParserState) => _parseClassParents(attributes, name, nameAt, generics,
-          parameters, isInterface, lineRef, rest)
+      ?> (parameters: List<BindingStatement>, rest: ParserState) => _parseClassParents(attributes, name, nameAt,
+          generics, parameters, isInterface, lineRef, rest)
 
 fun _parseClassParents(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    parameters: List<Statement>, isInterface: Bool, lineRef: LineRef,
+    parameters: List<BindingStatement>, isInterface: Bool, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseMaybeColonType(state)
       ?> (declared: TypeSpec|None, rest: ParserState) => _parseClassWhere(attributes, name, nameAt, generics,
@@ -2195,19 +2203,19 @@ fun _parentList(declared: TypeSpec|None)
     () => List()
 
 fun _parseClassWhere(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    parameters: List<Statement>, parents: List<TypeSpec>, isInterface: Bool, lineRef: LineRef,
+    parameters: List<BindingStatement>, parents: List<TypeSpec>, isInterface: Bool, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseMaybeWhere(state)
       ?> (constraints: List<TypeSpec>, rest: ParserState) => _parseClassBody(attributes, name, nameAt, generics,
           parameters, parents, constraints, isInterface, lineRef, rest)
 
 fun _parseClassBody(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    parameters: List<Statement>, parents: List<TypeSpec>, constraints: List<TypeSpec>, isInterface: Bool,
+    parameters: List<BindingStatement>, parents: List<TypeSpec>, constraints: List<TypeSpec>, isInterface: Bool,
     lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseBody(state)
       ?> (body: List<Statement>, rest: ParserState) => (ClassStatement(lineRef, hashName(name, lineRef), None,
-          attributes, generics, constraints, functionParametersStatement(parameters, lineRef), parents, body,
-          isInterface, nameAt), rest)
+          attributes, generics, constraints, parameterList(parameters, lineRef), parents, body, isInterface, nameAt),
+          rest)
 
 # Attributes come BEFORE the name, exactly as parseClass takes them:
 # `enum [hashed] Foo`. Enums carried none until now, which is why `[mutable]`
@@ -2231,15 +2239,15 @@ fun _parseEnumParameters(attributes: List<Attribute>, name: String, nameAt: Line
   if !_atSymbol(state, "(")
     ret _parseEnumVariants(attributes, name, nameAt, generics, false, List(), lineRef, state)
   ret _parseParameters(state)
-      ?> (parameters: List<Statement>, rest: ParserState) => _parseEnumVariants(attributes, name, nameAt, generics,
-          true, parameters, lineRef, rest)
+      ?> (parameters: List<BindingStatement>, rest: ParserState) => _parseEnumVariants(attributes, name, nameAt,
+          generics, true, parameters, lineRef, rest)
 
 fun _parseEnumVariants(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
-    hasParameterList: Bool, parameters: List<Statement>, lineRef: LineRef,
+    hasParameterList: Bool, parameters: List<BindingStatement>, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseVariants(state, List())
       |> (variants, rest) => (EnumStatement(lineRef, hashName(name, lineRef), None, attributes, generics, List(),
-          functionParametersStatement(parameters, lineRef), variants, hasParameterList, nameAt), rest)
+          parameterList(parameters, lineRef), variants, hasParameterList, nameAt), rest)
 
 # Variants recover exactly as statements do (see _parseStatements).
 fun [tail] _parseVariants(state: ParserState, variants: List<Statement>): (v: List<Statement>, rest: ParserState)

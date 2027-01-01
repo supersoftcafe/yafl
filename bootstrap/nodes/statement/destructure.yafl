@@ -1,0 +1,247 @@
+# The Python compiler's version is in pyast/statement/lets.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Frontend::GenerateStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
+
+# A destructure gives a name to each part of a value, as in `let (a, b) = pair`. A part may be one in its turn, as in
+# `let (a, (b, c)) = parts`. The parameters of a function are a destructure without a value, and so are the fields of a
+# class or an enum.
+class DestructureStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None,
+    attributes: List<Attribute>, typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>,
+    defaultValue: Expression|None, declaredType: TypeSpec|None, typeInferred: Bool,
+    targets: List<BindingStatement>): BindingStatement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Destructure"
+
+  fun label(): String
+    ret $"{name}|{attributeLabels(attributes)}|{typeLabel(declaredType)}"
+
+  # The dump leaves out its value.
+  fun dumpedChildren(): List<Child>
+    ret _targetChildren()
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (destructure: DestructureStatement) => name == destructure.name
+          && sameAttributes(attributes, destructure.attributes)
+          && eqBy(targets, destructure.targets, (mine, its) => mine.equals(its))
+          && eqSpecOpt(declaredType, destructure.declaredType)
+          && sameExpression(defaultValue, destructure.defaultValue)
+          && sameGenerics(typeParameters, destructure.typeParameters)
+          && eqSpecs(traitParameters, destructure.traitParameters)
+          && samePlace(lineRef, destructure.lineRef)
+          && sameImports(imports, destructure.imports)
+      () => false
+
+  fun children(): List<Child>
+    ret expressionChildren(listOfSome(defaultValue))
+        |> (values) => concat(values, typeChildren(listOfSome(declaredType)))
+        |> (own) => concat(own, _targetChildren())
+
+  fun _targetChildren(): List<Child>
+    ret map<BindingStatement, Child>(targets, (target) => StatementChild(false, target))
+
+  fun withChildren(replacements: List<Child>): Statement
+    ret with this(defaultValue = head(expressionsOf(replacements)), declaredType = head(typesOf(replacements)),
+        targets = flatMap(replacements, (child) => match(child)
+          (:StatementChild(statement = target: BindingStatement)) => listOf(target)
+          () => List()))
+
+  fun declaredName(): String
+    ret name
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  fun getType(): TypeSpec|None
+    ret tupleType()
+
+  # Returns the tuple of the types of its parts. A default, as in `(width: Int = 5)`, is an entry's default: this is how
+  # a call of a function gets to see it.
+  fun tupleType(): TupleSpec
+    ret TupleSpec(lineRef,
+        map(targets, (target) => TupleEntrySpec(target.declaredName(), target.getType(), target.value())))
+
+  # Returns the type of the variable that its value goes into: what the value converges toward and boxes itself against,
+  # and what codegen sizes. The TARGETS' tuple type, not the value's own: an annotated target may be WIDER than its
+  # entry (`(s: String|None, n) = (None, 7)`, the shape a |>-lambda binds). Only once every target is typed: while a
+  # target still infers, the parent type is being derived FROM the value and must not be fed back as its expected, so
+  # the declared type stands in.
+  fun slotType(): TypeSpec|None
+    let targets = tupleType()
+    ret any(targets.entries, (entry) => entry.type is None) ? declaredType : targets
+
+  fun value(): Expression|None
+    ret defaultValue
+
+  fun flattened(): List<LetStatement>
+    ret flatMap(targets, (target) => target.flattened())
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports)
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  fun given(value: Expression, attributes: (:List<Attribute>): List<Attribute>, type: TypeSpec|None): BindingStatement
+    ret with this(defaultValue = value, attributes = attributes(this.attributes), declaredType = declaredType ?? type)
+
+  fun receiving(type: TypeSpec|None, resolver: Resolver): BindingStatement
+    ret with this(declaredType = inferType(declaredType, type, _hasDeclaredType(), resolver),
+        typeInferred = _hasDeclaredType() ? typeInferred : true)
+
+  fun _hasDeclaredType(): Bool
+    ret declaredType is TypeSpec && !typeInferred
+
+  fun compile(resolver: Resolver, _returnType: TypeSpec|None): CompiledStatement
+    ret compiled(resolver) |> (out) => CompiledStatement(out.destructure, out.globals, out.hints)
+
+  # Does what `compile` does, for one that is known to be a destructure, such as the parameters of a function.
+  #
+  # A destructure propagates the parent tuple's entry types onto its targets: a target with no annotation ADOPTS the
+  # entry's type and is thereafter inferred (so it keeps tracking a late widening); one with its own annotation keeps
+  # it, refined but never overwritten.
+  fun compiled(resolver: Resolver): DestructureOut
+    # The inherited LetStatement.compile half first: the RHS's sink is the
+    # TARGETS' tuple type (slotType), and an untyped destructure
+    # converges on the RHS like any let (refine when declared, refine-widening
+    # when inferred).
+    let value = compileExprOpt(defaultValue, resolver, slotType())
+    let written = compileSpecOpt(declaredType, resolver)
+    # An initialiser that cannot say all it will yet is not stored (LetStatement.compile).
+    let settled = match(value)
+      (out: ExprOut) => !isUnsettled(out.hints)
+      () => false
+    let finalType = settled ? inferType(specOf(written), typeOfExpr(value, resolver), _hasDeclaredType(), resolver)
+        : specOf(written)
+
+    # THEN propagate the parent tuple's entry types onto the RAW targets, and only
+    # then compile them: Python refines first. A nested destructure is a target
+    # like any other, and passes the entry on to its own targets.
+    let refined = match(finalType)
+      (tuple: TupleSpec) if sameLen(tuple.entries, targets) => zipMap(targets, tuple.entries,
+          (target, entry) => target.receiving(entry.type, resolver))
+      () => targets
+
+    let compiled = compileStatements(map<BindingStatement, Statement>(refined, (target) => target), resolver, None)
+    let compiledTargets = flatMap(compiled.statements, (statement) => match(statement)
+      (binding: BindingStatement) => listOf(binding)
+      () => List())
+
+    ret DestructureOut(with this(declaredType = finalType, targets = compiledTargets, defaultValue = exprOf(value),
+        typeInferred = settled && !_hasDeclaredType() || typeInferred),
+        globalsOfSpec(written)
+            |> (globals) => concat(globalsOf(value), globals)
+            |> (globals) => concat(globals, compiled.globals), mergeHints(hintsOf(value), compiled.hints))
+
+  # Returns the parameters, each that has no type of its own with the one its uses in the body give it. The type is read
+  # again every pass and may change; nothing is read while a name in the body has not resolved. A declared type always
+  # stands.
+  #
+  # Nor is anything read while a use's type is still a name: that use is evidence
+  # not yet known, and deciding from the uses that happen to be known is a guess.
+  # `ring(x) + heavy(x)` once typed x a Rock from heavy alone, ring's Circle still
+  # a name, and kept it once the two were found to disagree (#136: a program
+  # converged above a settled stdlib reached that pass). Decided only on certain
+  # evidence, a type stands when a later verdict finds none: the uses that then
+  # disagree were shaped by the type itself (a conversion now wraps the argument),
+  # and unsetting it would only bring the first answer back next pass.
+  fun typedFromUses(hints: Dict<String, List<Hint>>, resolver: Resolver): DestructureStatement
+    fun fromUses(binding: LetStatement): BindingStatement
+      let uses = hintsFor(hints, binding.name)
+      if any(uses, (use) => containsNamedSpec(use.hSpec))
+        ret binding
+      ret match(hintVerdict(uses, resolver).vType)
+        (fresh: TypeSpec) => with binding(declaredType = fresh, typeInferred = true)
+        () => binding
+
+    fun parameter(target: BindingStatement): BindingStatement
+      ret match(target)
+        (binding: LetStatement) if !binding.hasDeclaredType() => fromUses(binding)
+        () => target
+
+    ret isUnsettled(hints) ? this : with this(targets = map(targets, parameter))
+
+  fun check(resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    ret bindingErrors(defaultValue, declaredType, attributes, traitParameters, lineRef, resolver)
+
+  # The widening into the slot was inserted at compile (generate never coerces);
+  # this only sizes the slot to match.
+  fun generate(resolver: Resolver, _returnType: TypeSpec|None): OperationBundle
+    let value = withPrefix(generateOptional(defaultValue, resolver, slotType()), "expr")
+    let variable = StackVariable(specGenerateOpt(slotType(), resolver), name)
+    let initial = bundleFull(listOf(variable),
+        arrayOf<Operation>(MoveOperation(Dict(), variable, mustResult(value), false)), None)
+    # The variable is at the un-prefixed root of `initial`; pass it directly as the
+    # destructure root rather than predicting a renamed name.
+    ret withPrefix(unpackedFrom(variable, resolver), "unpack")
+        |> (unpacked) => bundleJoin(initial, unpacked)
+        |> (bound) => bundleJoin(value, bound)
+
+  # A leaf let is a move into a stack var named for the let; a destructure moves
+  # each target off its `_i` field.
+  fun unpackedFrom(from: RValue, resolver: Resolver): OperationBundle
+    ret fold(targets, (bundle = emptyBundle(), index = 0),
+        (sofar, target) => (bundle = bundleJoin(sofar.bundle,
+            withPrefix(target.unpackedFrom(StructField(from, $"_{sofar.index}"), resolver), $"f{sofar.index}")),
+            index = sofar.index + 1)).bundle
+
+  fun layout(): Doc
+    ret group(cat(text("let "), targetLayout()))
+
+  fun targetLayout(): Doc
+    ret cat(attributesDoc(attributes), parametersDoc(this, None), resultDoc(declaredType), initialiserDoc(defaultValue))
+
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret match(defaultValue)
+      (value: Expression) => value.countUses(owed, scope, resolver, errors)
+      () => Uses(Dict(), errors)
+
+# What compiling a destructure gives: the destructure itself, any global statements that its code needs, and what it
+# shows of the types of the names it uses.
+class DestructureOut(destructure: DestructureStatement, globals: List<Statement>, hints: Dict<String, List<Hint>>)
+
+# Returns the parameter list made of `parameters`.
+fun parameterList(parameters: List<BindingStatement>, lineRef: LineRef): DestructureStatement
+  ret DestructureStatement(lineRef, "_", None, List(), List(), List(), None, None, false, parameters)

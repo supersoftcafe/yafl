@@ -1,0 +1,139 @@
+# The Python compiler's version is in pyast/statement/control.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Frontend::GenerateStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+
+# An `if`, with the statements to run when its condition is true, and those to run when it is false. An `else if` or an
+# `else` after it is a statement of its own at first, and compiling puts it in `falseBlock`. `lets` are those written
+# before the condition, as in `if let half = total / 2; half > 5`: the condition and both sides see them.
+class IfStatement(lineRef: LineRef, condition: Expression, trueBlock: List<Statement>, falseBlock: List<Statement>,
+    lets: List<Statement>): Statement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "If"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (conditional: IfStatement) => eqStmts(lets, conditional.lets)
+          && condition.equals(conditional.condition)
+          && eqStmts(trueBlock, conditional.trueBlock)
+          && eqStmts(falseBlock, conditional.falseBlock)
+          && samePlace(lineRef, conditional.lineRef)
+      () => false
+
+  # Each side is a scope of its own.
+  fun children(): List<Child>
+    ret listOf<Child>(ScopeChild(false, lets), ExpressionChild(true, condition), ScopeChild(true, trueBlock),
+        ScopeChild(true, falseBlock))
+
+  fun withChildren(replacements: List<Child>): Statement
+    let scopes = scopesOf(replacements)
+    ret with this(lets = forceNth(scopes, 0), condition = expressionOf(replacements), trueBlock = forceNth(scopes, 1),
+        falseBlock = forceNth(scopes, 2))
+
+  fun innerScope(resolver: Resolver): Resolver
+    ret localScope(lets, resolver)
+
+  # The leading lets compile first, in order; the condition and the branches see
+  # them. Each branch marks its functions inner, as a block does, and folds its
+  # OWN else-if chain before compiling (the second fold site; a block's statement
+  # list is the first).
+  fun compile(resolver: Resolver, returnType: TypeSpec|None): CompiledStatement
+    let lets = compileScoped(this.lets, resolver, returnType)
+    let scope = localScope(lets.statements, resolver)
+
+    fun branch(statements: List<Statement>): CompiledStatements
+      ret compileScoped(collapseElseIf(innerFunctionsMarked(statements)), scope, returnType)
+
+    let condition = this.condition.compile(scope, BuiltinSpec(lineRef, "bool"))
+    let whenTrue = branch(trueBlock)
+    let whenFalse = branch(falseBlock)
+    ret CompiledStatement(with this(lets = lets.statements, condition = condition.expression,
+        trueBlock = whenTrue.statements, falseBlock = whenFalse.statements),
+        concat(lets.globals, condition.globals)
+            |> (globals) => concat(globals, whenTrue.globals)
+            |> (globals) => concat(globals, whenFalse.globals),
+        withoutLocals(whenTrue.hints, whenTrue.statements)
+            |> (hints) => mergeHints(condition.hints, hints)
+            |> (hints) => mergeHints(hints, withoutLocals(whenFalse.hints, whenFalse.statements))
+            |> (hints) => mergeHints(lets.hints, hints)
+            |> (hints) => withoutLocals(hints, lets.statements))
+
+  fun check(resolver: Resolver, returnType: TypeSpec|None): Set<Diagnostic>
+    let scope = innerScope(resolver)
+
+    fun boolean(): Set<Diagnostic>
+      ret match(condition.getType(scope))
+        (actual: TypeSpec) if !triTrue(assignableEq(scope, BuiltinSpec(lineRef, "bool"), actual)) =>
+            oneErr(condition.position(), "if condition must be Bool")
+        () => noErrs()
+
+    fun branch(statements: List<Statement>, errors: Set<Diagnostic>): Set<Diagnostic>
+      ret branchChecks(statements, blockScope(statements, scope), returnType, errors)
+          |> (found) => union(found, unevaluableLetErrors(statements, List(), List()))
+          |> (found) => union(found, localLetErrors(statements))
+
+    ret branchChecks(lets, scope, returnType, noErrs())
+        |> (errors) => union(errors, condition.check(scope, BuiltinSpec(lineRef, "bool")))
+        |> (errors) => union(errors, boolean())
+        |> (errors) => branch(trueBlock, errors)
+        |> (errors) => branch(falseBlock, errors)
+        |> (errors) => union(errors, localLetErrors(lets))
+        |> (errors) => union(errors, unevaluableLetErrors(lets, concat(trueBlock, falseBlock), listOf(condition)))
+        |> (errors) => union(errors,
+            unusedBindingWarnings(lets, concat(lets, concat(trueBlock, falseBlock)), listOf(condition)))
+
+  # Branches are pure scopes (branch-local lets and nested fns). Labels are
+  # prefix-relative names: withPrefix renames them per call site, exactly like
+  # Python's bare "T_branch"/"F_branch"/"if_end".
+  fun generate(resolver: Resolver, returnType: TypeSpec|None): OperationBundle
+    let scope = innerScope(resolver)
+
+    fun branch(statements: List<Statement>, prefix: String): OperationBundle
+      ret generateStatements(statements, localScope(statements, scope), returnType, prefix)
+
+    let lets = generateStatements(this.lets, scope, returnType, "L")
+    let condition = withPrefix(this.condition.generate(scope), "cond")
+    let whenTrue = branch(trueBlock, "T")
+    let whenFalse = branch(falseBlock, "F")
+    let dispatch = arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condition), false),
+        LabelOperation(Dict(), "F_branch"))
+    let between = arrayOf<Operation>(JumpOperation(Dict(), "if_end"), LabelOperation(Dict(), "T_branch"))
+    ret bundleJoin(lets, condition)
+        |> (joined) => bundleJoin(joined, bundleOps(dispatch))
+        |> (joined) => bundleJoin(joined, whenFalse)
+        |> (joined) => bundleJoin(joined, bundleOps(between))
+        |> (joined) => bundleJoin(joined, whenTrue)
+        |> (joined) => bundleJoin(joined, bundleOp1(LabelOperation(Dict(), "if_end")))
+
+  fun partThatAlwaysRuns(): Statement|None
+    ret with this(trueBlock = List(), falseBlock = List())
+
+  fun layout(): Doc
+    ret cat(text("if "), letsThenDoc(lets, condition), blockDoc(trueBlock))
+
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    ret countStatementList(listOf<Statement>(this), None, owed, scope, resolver, errors)

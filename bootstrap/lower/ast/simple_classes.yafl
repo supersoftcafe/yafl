@@ -21,7 +21,6 @@ namespace Bootstrap::Lower::Ast::SimpleClasses
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
@@ -30,6 +29,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 
@@ -154,11 +154,9 @@ fun _liftMethod(className: String, tupleSpec: TypeSpec, method: FunctionStatemen
       (reference: NamedExpression(name = *"this")) => with reference(name = "$this")
       () => None
 
-  let receiver = LetStatement(line, "$this", List<Statement>(), List(), List(), List(), None, tupleSpec, false, "",
+  let receiver = LetStatement(line, "$this", List(), List(), List(), List(), None, tupleSpec, false, "",
       inventedAt(line))
-  let parameters = match(method.parameters)
-    (targets: DestructureStatement) => with targets(targets = concat(listOf<Statement>(receiver), targets.targets))
-    () => method.parameters
+  let parameters = with method.parameters(targets = prepend<BindingStatement>(receiver, method.parameters.targets))
   let body = method.body ?> (present: Expression) => rewriteExpression(present, onExpressions(renamed))
   ret with method(name = $"{className}__{method.name}", parameters = parameters, body = body)
 
@@ -187,10 +185,10 @@ fun _findSimpleClasses(statements: List<Statement>): Dict<String, ClassStatement
 
   let baseClassNames = fold(sort(keys(declaredClasses)), Set<String>(), parentNames)
 
-  # The declaration's own half first (classNeverFlattens), then the program's.
+  # The declaration's own half first (neverFlattens), then the program's.
   fun simpleOnly(kept: Dict<String, ClassStatement>, name: String): Dict<String, ClassStatement>
     ret match(get(declaredClasses, name))
-      (declaration: ClassStatement) if !classNeverFlattens(declaration) && !contains(baseClassNames, name) => kept
+      (declaration: ClassStatement) if !declaration.neverFlattens() && !contains(baseClassNames, name) => kept
       () => remove(kept, name)
 
   ret _pruneRecursive(fold(sort(keys(declaredClasses)), declaredClasses, simpleOnly))
@@ -208,16 +206,16 @@ fun _pruneRecursive(classes: Dict<String, ClassStatement>): Dict<String, ClassSt
           replacement = None)
       () => (state = state, replacement = None)
 
-  fun referenced(acc: Set<String>, field: Statement): Set<String>
-    ret match(field)
-      (:LetStatement(declaredType = declared: TypeSpec)) => walkSpec(declared, emptyResolver, acc,
+  fun referenced(acc: Set<String>, field: LetStatement): Set<String>
+    ret match(field.declaredType)
+      (declared: TypeSpec) => walkSpec(declared, emptyResolver, acc,
           Walk<Set<String>>(unchangedExpression<Set<String>>, unchangedStatement<Set<String>>, named)).state
       () => acc
 
   fun edge(acc: Dict<String, Set<String>>, name: String): Dict<String, Set<String>>
     ret match(get(classes, name))
       (declaration: ClassStatement) => put(acc, name,
-          fold(flattenParams(declaration.parameters), Set<String>(), referenced))
+          fold(declaration.parameters.flattened(), Set<String>(), referenced))
       () => acc
 
   let edges = fold(sort(keys(classes)), Dict<String, Set<String>>(), edge)
@@ -236,15 +234,11 @@ fun [tail] _reaches(start: String, stack: List<String>, seen: Set<String>, edges
 
 # The flat tuple of each class's fields.
 fun _buildTupleSpecs(classes: Dict<String, ClassStatement>): Dict<String, TypeSpec>
-  fun entry(acc: List<TupleEntrySpec>, field: Statement): List<TupleEntrySpec>
-    ret match(field)
-      (variable: LetStatement) => append(acc, TupleEntrySpec("", variable.declaredType, None))
-      () => acc
-
   fun tuple(acc: Dict<String, TypeSpec>, name: String): Dict<String, TypeSpec>
     ret match(get(classes, name))
       (declaration: ClassStatement) => put(acc, name,
-          TupleSpec(declaration.lineRef, fold(flattenParams(declaration.parameters), List<TupleEntrySpec>(), entry)))
+          TupleSpec(declaration.lineRef,
+              map(declaration.parameters.flattened(), (field) => TupleEntrySpec("", field.declaredType, None))))
       () => acc
 
   ret fold(sort(keys(classes)), Dict<String, TypeSpec>(), tuple)
@@ -388,8 +382,8 @@ fun _methodOwners(classes: Dict<String, ClassStatement>): Dict<String, String>
 fun _fieldsByPosition(statements: List<Statement>, classes: Dict<String, ClassStatement>,
     resolver: Resolver): List<Statement>
   fun positionsOf(declaration: ClassStatement): Dict<String, Int>
-    ret fold(flattenParams(declaration.parameters), (positions = Dict<String, Int>(), index = 0),
-        (acc, field) => (positions = put(acc.positions, stmtName(field), acc.index), index = acc.index + 1)).positions
+    ret fold(declaration.parameters.flattened(), (positions = Dict<String, Int>(), index = 0),
+        (acc, field) => (positions = put(acc.positions, field.name, acc.index), index = acc.index + 1)).positions
 
   fun position(acc: Dict<String, Dict<String, Int>>, name: String): Dict<String, Dict<String, Int>>
     ret match(get(classes, name))

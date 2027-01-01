@@ -5,21 +5,19 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::AstDump
-import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
-import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
-import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
@@ -82,6 +80,11 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
   fun label(): String
     ret typeLabel(type)
 
+  fun staticValue(resolver: Resolver, chasing: List<String>, name: String): StaticInitialiser
+    ret match(type, parameter)
+      (made: ClassSpec, arguments: TupleExpression) => staticObject(made.name, arguments, resolver, chasing, name)
+      () => notStatic
+
   fun layout(): Doc
     ret argumentsDoc(parameter)
 
@@ -92,21 +95,21 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
       let held = StackVariable(specGenerate(argumentType, resolver), "params")
       let result = StackVariable(specGenerate(classSpec, resolver), "result")
 
-      fun fieldMove(field: Statement, index: Int): Operation
+      fun fieldMove(field: LetStatement, index: Int): Operation
         ret _fieldMoveOp(field, classSpec.name, result, held, index, resolver)
 
       fun plain(): OperationBundle
         let start = arrayOf<Operation>(MoveOperation(Dict(), held, mustResult(arguments), false),
             NewObjectOperation(Dict(), classSpec.name, result, None, pinned))
 
-        let operations = fold(classFields(declaration), (operations = start, index = 0),
+        let operations = fold(declaration.fields(), (operations = start, index = 0),
             (sofar, field) => (operations = push<Operation>(sofar.operations, fieldMove(field, sofar.index)),
                 index = sofar.index + 1)).operations
 
         ret bundleJoin(arguments, bundleFull(listOf(held, result), operations, result))
 
       # An array class pins itself for its fill (Python rejects new_pinned on one).
-      ret match(asPsLetVariant(classArrayField(declaration)))
+      ret match(declaration.arrayField())
         (arrayField: LetStatement) => _genNewArray(declaration, arrayField, classSpec.name, held, mustResult(arguments),
             result, resolver)
             |> (filled) => bundleJoin(arguments, filled)
@@ -120,9 +123,9 @@ class NewExpression(lineRef: LineRef, type: TypeSpec, parameter: Expression): Ex
         () => emptyBundle() # unreachable
       (other, spec) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
 
-fun _fieldMoveOp(field: Statement, cname: String, resultVar: RValue, paramsVar: RValue, index: Int,
+fun _fieldMoveOp(field: LetStatement, cname: String, resultVar: RValue, paramsVar: RValue, index: Int,
     resolver: Resolver): Operation
-  let target = ObjectField(specGenerateOpt(stmtType(field), resolver), resultVar, cname, stmtName(field), None, true,
+  let target = ObjectField(specGenerateOpt(field.declaredType, resolver), resultVar, cname, field.name, None, true,
       false)
   ret MoveOperation(Dict(), target, StructField(paramsVar, $"_{index}"), false)
 
@@ -131,14 +134,10 @@ fun _fieldMoveOp(field: Statement, cname: String, resultVar: RValue, paramsVar: 
 fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar: RValue, paramsValue: RValue,
     resultVar: RValue, resolver: Resolver): OperationBundle
   fun fill(afSpec: ArrayFieldSpec): OperationBundle
-    let parameters = flattenParams(cs.parameters)
-    fun isArrayParam(st: Statement): Bool
-      ret match(st)
-        (l: LetStatement) => asArrayFieldVariant(l.declaredType) is ArrayFieldSpec
-        (o: Statement) => false
+    let parameters = cs.parameters.flattened()
     let elemCtype = specGenerate(afSpec.element, resolver)
-    let arrIdx = findIndex(parameters, isArrayParam) ?? -1 # classArrayField already found one
-    let lenIdx = findIndex(parameters, (p) => nameMatches(stmtName(p), afSpec.lengthField))
+    let arrIdx = findIndex(parameters, (field) => field.elementType() is TypeSpec) ?? -1 # arrayField already found one
+    let lenIdx = findIndex(parameters, (field) => nameMatches(field.name, afSpec.lengthField))
         ?? -1 # check() guarantees it
     fun param(index: Int): RValue
       ret StructField(paramsVar, $"_{index}")
@@ -148,7 +147,7 @@ fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar:
     # A [capacity] field sizes the storage past the length; the fill still
     # stops at the length. The larger of the two, so a capacity below the
     # length cannot shrink the storage under the elements (new.py).
-    let size = match(findIndex(parameters, isCapacityField))
+    let size = match(findIndex(parameters, (field) => field.hasAttribute("capacity")))
       (capIdx: Int) => int32Op("int32_max", length2, param(capIdx), IntType(32))
       () => length2
     let sizeVar = StackVariable(IntType(32), "fillsize")
@@ -188,6 +187,6 @@ fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar:
     let vars = prepend(paramsVar, prepend(resultVar, prepend(sizeVar, listOf(unpinVar, iVar, iNext, elemVar))))
     ret bundleFull(vars, ops, resultVar)
 
-  ret match(asArrayFieldVariant(af.declaredType))
+  ret match(af.declaredType)
     (afSpec: ArrayFieldSpec) => fill(afSpec)
     () => emptyBundle() # unreachable

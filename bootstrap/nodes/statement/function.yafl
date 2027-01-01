@@ -1,28 +1,31 @@
-# bootstrap/nodes/statement/function.yafl — FunctionStatement: every question the
-# compiler asks of this node kind, in one place (Python's pyast/statement/function.py).
-namespace Bootstrap::Nodes::Statement::Function
+# The Python compiler's version is in pyast/statement/function.py.
+namespace Bootstrap::Nodes::Statement
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
+import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement
-import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -31,305 +34,484 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Generate
 
-# The SIGNATURE (return type, parameters, wheres) resolves in the generic scope
-# WITHOUT the trait layer (Python compiles them against `resolver` before
-# __body_resolver runs); the BODY additionally sees the trait and operator scope
-# (for a TOP-LEVEL function only; an inner one inherits its owner's lexically)
-# and its parameters as locals.
-fun compileFun(function: FunctionStatement, outer: Resolver): StmtOut
-  let r = genScope(function.typeParameters, function.traitParameters, outer)
-  let result = compileSpecOpt(function.returnType, r)
-  let declaredResult = specOf(result)
-  let params = compileStmt(function.parameters, r, None)
-  let wheres = compileParams(function.traitParameters, r)
-  # The body scope reads the PASS-INPUT parameters (Python's __body_resolver
-  # closes over self.parameters): a type the params resolved THIS pass only
-  # becomes visible to the body on the NEXT pass, and the fixpoint's pass count
-  # depends on it.
-  let bodyScope = _bodyScope(function, r)
-  # The body converges on the PASS-INPUT return type (Python's self.return_type).
-  let body = compileExprOpt(function.body, bodyScope, function.returnType)
-  let hints = hintsOf(body)
-  let hasBody = function.body is Expression
-  # An un-annotated parameter takes its type from the body's hints.
-  let compiledParams = stmtOr(params, function.parameters)
-  let finalParams = hasBody ? inferredParams(compiledParams, hints, bodyScope) : compiledParams
-  let declared = _hasDeclaredResult(function)
-  # As for the parameters: a body that cannot say all it will yet (a name in it
-  # did not resolve this pass) leaves the return as it is: its type now is only
-  # the part that resolved, and refinement only ever widens.
-  let settled = !isUnsettled(hints)
-  let finalResult = match(body)
-    # The body's own type is derived in the BODY's scope: its parameters must
-    # resolve there too, not just inside its compile.
-    (compiled: ExprOut) if settled => inferType(declaredResult, compiled.expression.getType(bodyScope), declared, r)
-    () => declaredResult
-  ret StmtOut(with function(parameters = finalParams, body = exprOf(body), returnType = finalResult,
-      traitParameters = wheres.psSpecs, returnInferred = declared || !settled ? function.returnInferred : hasBody),
-      globalsOfSpec(result)
-          |> (globals) => concat(globalsOf(body), globals)
-          |> (globals) => concat(globals, params.extraStatements)
-          |> (globals) => concat(globals, wheres.psGlobals),
-      hintsWithout(hints, letNames(flattenParams(function.parameters)),
-          Set(map(function.typeParameters, (gen) => gen.name))))
+# A function, such as `fun area(width: Int): Int` with its body below it. It has no body if it is [foreign], and it may
+# have none in an interface. `returnType` is the type that was written or, if none was, the one that `compile` works
+# out, and `returnInferred` is then true.
+#
+# isNested: a function declared inside a block is an INNER function — marked by
+# the block's own compile (never by the parser), it establishes no trait
+# scope of its own and inherits its owner's lexically. Part of program
+# identity (Python's is_nested has no compare=False), so equality sees it.
+#
+# isGlobal: false when declared anywhere other than top level — in a block, or
+# as a class / instance member. Set by whoever declares it; only a global
+# function may carry type parameters, and that is what check asks. NOT
+# program identity (Python's is_global is compare=False), so equality does not
+# see it.
+#
+# inlineSuffixes: how many `$inl` suffixes AST inlining has made in the body, so
+# the next continues from there. The suffixes are unique within the function,
+# which is all they need be (every name built from an inlined local carries the
+# function's name), and no function waits on another for its next one.
+# Bookkeeping, not identity: equality does not see it.
+class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None,
+    attributes: List<Attribute>, typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>,
+    parameters: DestructureStatement, body: Expression|None, returnType: TypeSpec|None, nameAt: LineRef,
+    returnInferred: Bool = false, isNested: Bool = false, isGlobal: Bool = true, inlineSuffixes: Int = 0): Statement
+  fun position(): LineRef
+    ret lineRef
 
-fun _bodyScope(function: FunctionStatement, resolver: Resolver): Resolver
-  ret localScope(paramLets(function.parameters),
-      function.isNested ? resolver : traitScope(function.traitParameters, resolver))
+  fun kind(): String
+    ret "Fun"
 
-fun _hasDeclaredResult(function: FunctionStatement): Bool
-  ret function.returnType is TypeSpec && !function.returnInferred
+  fun label(): String
+    ret $"{name}|{attributeLabels(attributes)}|{genericLabels(typeParameters)}|{typeLabel(returnType)}|{typeLabels(traitParameters)}"
 
-fun checkFun(function: FunctionStatement, outer: Resolver): Set<Diagnostic>
-  let r = genScope(function.typeParameters, function.traitParameters, outer)
-  let bodyScope = _bodyScope(function, r)
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (function: FunctionStatement) => name == function.name
+          && sameAttributes(attributes, function.attributes)
+          && sameGenerics(typeParameters, function.typeParameters)
+          && parameters.equals(function.parameters)
+          && eqSpecOpt(returnType, function.returnType)
+          && eqSpecs(traitParameters, function.traitParameters)
+          && sameExpression(body, function.body)
+          && samePlace(lineRef, function.lineRef)
+          && isNested == function.isNested
+          && sameImports(imports, function.imports)
+      () => false
 
-  fun body(): Set<Diagnostic>
-    ret match(function.body)
-      (present: Expression) => present.check(bodyScope, function.returnType)
+  # Only its body sees its parameters.
+  fun children(): List<Child>
+    ret listOf<Child>(StatementChild(false, parameters))
+        |> (own) => concat(own, map<Expression, Child>(listOfSome(body), (value) => ExpressionChild(true, value)))
+        |> (own) => concat(own, typeChildren(concat(listOfSome(returnType), traitParameters)))
+
+  fun withChildren(replacements: List<Child>): Statement
+    let types = splitTypes(returnType, typesOf(replacements))
+    ret with this(parameters = parametersOf(replacements), body = head(expressionsOf(replacements)),
+        returnType = types.own, traitParameters = types.wheres)
+
+  # The trait layer (top level only), then every parameter (Python's
+  # __body_resolver).
+  fun innerScope(resolver: Resolver): Resolver
+    ret localScope(listOf<Statement>(parameters), isNested ? resolver : traitScope(traitParameters, resolver))
+
+  # Returns the resolver for its body, made from the one for the function itself, to which it adds the generics too.
+  fun bodyScope(resolver: Resolver): Resolver
+    ret innerScope(genScope(typeParameters, traitParameters, resolver))
+
+  fun declaredName(): String
+    ret name
+
+  fun namePosition(): LineRef
+    ret nameAt
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  fun getType(): TypeSpec|None
+    ret functionType()
+
+  # Returns its type, such as `(:Int): Int`: that of its parameters, and that of its result, if it is known.
+  fun functionType(): CallableSpec
+    ret CallableSpec(lineRef, parameters.tupleType(), returnType)
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports)
+
+  fun specialised(name: String, _arguments: List<TypeSpec>): Statement
+    ret with this(name = name, typeParameters = List())
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  # Returns its body if that is a block, or None if there is none. Only a function that was a global lambda may have a
+  # plain value for its body.
+  fun block(): BlockExpression|None
+    ret match(body)
+      (block: BlockExpression) => block
+      () => None
+
+  # Returns the C function that it stands for, `symbol` for `[foreign("symbol")]`, or None if it is not [foreign].
+  fun foreignSymbol(): String|None
+    ret match(attrValueOf(attributes, "foreign"))
+      (arguments: TupleExpression) if exactly(arguments.expressions, 1) => match(head(arguments.expressions))
+        (:TupleEntryExpression(value = symbol: StringExpression)) => symbol.value
+        () => None
+      () => None
+
+  # Returns when it is to be inlined: InlineAuto for no `[inline]`, InlineEarly for `[inline]` alone, InlineAlways for
+  # `[inline(always)]` and InlineNever for `[inline(never)]`. Returns None for any other argument, which is an error.
+  fun inlineMode(): InlineMode|None
+    fun word(entry: TupleEntryExpression): InlineMode|None
+      if entry.name != "" || entry.spread
+        ret None
+
+      ret match(entry.value)
+        (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "always" => InlineAlways()
+        (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "never" => InlineNever()
+        () => None
+
+    fun argument(value: Expression): InlineMode|None
+      ret match(value)
+        (tuple: TupleExpression) if isEmpty(dropOne(tuple.expressions)) => match(head(tuple.expressions))
+          (only: TupleEntryExpression) => word(only)
+          () => None
+        () => None
+
+    if !hasAttribute("inline")
+      ret InlineAuto()
+    ret match(attrValueOf(attributes, "inline"))
+      (value: Expression) => argument(value)
+      () => InlineEarly()
+
+  # The SIGNATURE (return type, parameters, wheres) resolves in the generic scope
+  # WITHOUT the trait layer (Python compiles them against `resolver` before
+  # __body_resolver runs); the BODY additionally sees the trait and operator scope
+  # (for a TOP-LEVEL function only; an inner one inherits its owner's lexically)
+  # and its parameters as locals.
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatement
+    let scope = genScope(typeParameters, traitParameters, outer)
+    let result = compileSpecOpt(returnType, scope)
+    let declaredResult = specOf(result)
+    let compiledParameters = parameters.compiled(scope)
+    let wheres = compileParams(traitParameters, scope)
+    # The body scope reads the PASS-INPUT parameters (Python's __body_resolver
+    # closes over self.parameters): a type the parameters resolved THIS pass only
+    # becomes visible to the body on the NEXT pass, and the fixpoint's pass count
+    # depends on it.
+    let bodyScope = innerScope(scope)
+    # The body converges on the PASS-INPUT return type (Python's self.return_type).
+    let body = compileExprOpt(this.body, bodyScope, returnType)
+    let hints = hintsOf(body)
+    let hasBody = this.body is Expression
+    # An un-annotated parameter takes its type from the body's hints.
+    let typedParameters = hasBody ? compiledParameters.destructure.typedFromUses(hints, bodyScope)
+        : compiledParameters.destructure
+    let declared = _hasDeclaredResult()
+    # As for the parameters: a body that cannot say all it will yet (a name in it
+    # did not resolve this pass) leaves the return as it is: its type now is only
+    # the part that resolved, and refinement only ever widens.
+    let settled = !isUnsettled(hints)
+    let finalResult = match(body)
+      # The body's own type is derived in the BODY's scope: its parameters must
+      # resolve there too, not just inside its compile.
+      (compiled: ExprOut) if settled => inferType(declaredResult, compiled.expression.getType(bodyScope), declared,
+          scope)
+      () => declaredResult
+    ret CompiledStatement(with this(parameters = typedParameters, body = exprOf(body), returnType = finalResult,
+        traitParameters = wheres.psSpecs, returnInferred = declared || !settled ? returnInferred : hasBody),
+        globalsOfSpec(result)
+            |> (globals) => concat(globalsOf(body), globals)
+            |> (globals) => concat(globals, compiledParameters.globals)
+            |> (globals) => concat(globals, wheres.psGlobals),
+        hintsWithout(hints, namesOf(parameters.flattened()), Set(map(typeParameters, (generic) => generic.name))))
+
+  fun _hasDeclaredResult(): Bool
+    ret returnType is TypeSpec && !returnInferred
+
+  fun check(outer: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    let scope = genScope(typeParameters, traitParameters, outer)
+    let bodyScope = innerScope(scope)
+
+    fun body(): Set<Diagnostic>
+      ret match(this.body)
+        (present: Expression) => present.check(bodyScope, returnType)
+        () => noErrs()
+
+    fun parameterDefaults(errors: Set<Diagnostic>): Set<Diagnostic>
+      ret fold(parameters.flattened(), errors,
+          (sofar, binding) => union(sofar,
+              defaultValueErrors(binding.defaultValue, scope, binding.lineRef, "parameter")))
+
+    fun known(name: String): Bool
+      ret name == "foreign"
+          || name == "impure"
+          || name == "sync"
+          || name == "tail"
+          || name == "terminal"
+          || name == "inline"
+          || name == "hashed"
+          || name == "refeq"
+          || name == "linear"
+          || name == "lazy"
+          || name == "final"
+          || name == "future"
+          || name == "pinnable"
+          || name == "test"
+
+    ret checkSpecOpt(returnType, scope)
+        |> (errors) => union(errors, parameters.check(scope, None))
+        |> (errors) => union(errors, body())
+        |> (errors) => checkSpecs(traitParameters, scope, errors)
+        |> (errors) => union(errors, _attributeErrors())
+        |> (errors) => parameterDefaults(errors)
+        |> (errors) => union(errors, _missingResultErrors(bodyScope))
+        # A top-level function's are reported before the check phase.
+        |> (errors) => (isGlobal ? errors : untypedErrors(bodyScope, errors))
+        |> (errors) => union(errors, attrErrs(attributes, known, lineRef, "a function"))
+        |> (errors) => union(errors, parameterAttrErrs(parameters))
+        |> (errors) => union(errors, _unusedParameterWarnings())
+
+  # Adds to `errors` one for each parameter whose type was not written and could not be worked out. `scope` is the
+  # resolver for the body.
+  fun untypedErrors(scope: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    ret untypedParamErrors(parameters, body, returnType, $"'{simpleName(name)}'", scope, errors)
+
+  # A declared result must actually be produced: a body that type-checks to no
+  # value (no `ret` reaches the function block and no trailing value) would
+  # generate `Return(None)` and crash codegen: a bare tail-call STATEMENT where
+  # `ret f(...)` was meant.
+  fun _missingResultErrors(bodyScope: Resolver): Set<Diagnostic>
+    fun missing(body: Expression): Set<Diagnostic>
+      let produced = body.getType(bodyScope) is TypeSpec
+      if _hasDeclaredResult()
+        ret produced ? noErrs()
+            : oneErr(lineRef,
+                $"function '{bareOfUnique(name)}' declares a result but its body never returns a value — missing `ret`?")
+      ret returnType is TypeSpec && produced ? noErrs()
+          : oneErr(lineRef, $"Return type of '{bareOfUnique(name)}' could not be inferred — declare it")
+
+    ret match(body)
+      (present: Expression) => missing(present)
       () => noErrs()
 
-  fun parameterDefaults(errors: Set<Diagnostic>): Set<Diagnostic>
-    ret fold(flattenParams(function.parameters), errors, (acc, param) => match(param)
-      (binding: LetStatement) => union(acc, defaultValueErrors(binding.defaultValue, r, binding.lineRef, "parameter"))
-      () => acc)
+  # Returns the error that attribute `name`, which takes no argument, is given one, if it is.
+  fun _argumentErrors(name: String): Set<Diagnostic>
+    ret attrValueOf(attributes, name) is Expression ? oneErr(lineRef, $"[{name}] takes no arguments") : noErrs()
 
-  fun known(name: String): Bool
-    ret name == "foreign"
-        || name == "impure"
-        || name == "sync"
-        || name == "tail"
-        || name == "terminal"
-        || name == "inline"
-        || name == "hashed"
-        || name == "refeq"
-        || name == "linear"
-        || name == "lazy"
-        || name == "final"
-        || name == "future"
-        || name == "pinnable"
-        || name == "test"
+  fun _attributeErrors(): Set<Diagnostic>
+    let inline = inlineMode() is None ? oneErr(lineRef, "[inline] takes `always` or `never`") : noErrs()
 
-  ret checkSpecOpt(function.returnType, r)
-      |> (errors) => union(errors, checkStmtKind(function.parameters, r, None))
-      |> (errors) => union(errors, body())
-      |> (errors) => checkSpecs(function.traitParameters, r, errors)
-      |> (errors) => union(errors, _attributeErrors(function))
-      |> (errors) => parameterDefaults(errors)
-      |> (errors) => union(errors, _missingResultErrors(function, bodyScope))
-      # A top-level function's are reported before the check phase.
-      |> (errors) => (function.isGlobal ? errors : funUntypedErrors(function, bodyScope, errors))
-      |> (errors) => union(errors, attrErrs(function.attributes, known, function.lineRef, "a function"))
-      |> (errors) => union(errors, parameterAttrErrs(function.parameters))
-      |> (errors) => union(errors, _unusedParameterWarnings(function))
+    ret _foreignErrors()
+        |> (errors) => union(errors, _argumentErrors("impure"))
+        |> (errors) => union(errors, _argumentErrors("sync"))
+        |> (errors) => union(errors, _tailErrors())
+        |> (errors) => union(errors, inline)
+        |> (errors) => union(errors, _futureErrors())
+        |> (errors) => _linearParameterErrors(errors)
+        |> (errors) => union(errors, _argumentErrors("terminal"))
+        |> (errors) => union(errors, _testErrors())
+        |> (errors) => union(errors, _innerFunctionErrors())
 
-# A declared result must actually be produced: a body that type-checks to no
-# value (no `ret` reaches the function block and no trailing value) would
-# generate `Return(None)` and crash codegen: a bare tail-call STATEMENT where
-# `ret f(...)` was meant.
-fun _missingResultErrors(function: FunctionStatement, bodyScope: Resolver): Set<Diagnostic>
-  fun missing(body: Expression): Set<Diagnostic>
-    let produced = body.getType(bodyScope) is TypeSpec
-    if _hasDeclaredResult(function)
-      ret produced ? noErrs()
-          : oneErr(function.lineRef,
-              $"function '{bareOfUnique(function.name)}' declares a result but its body never returns a value — missing `ret`?")
-    ret function.returnType is TypeSpec && produced ? noErrs()
-        : oneErr(function.lineRef,
-            $"Return type of '{bareOfUnique(function.name)}' could not be inferred — declare it")
+  fun _foreignErrors(): Set<Diagnostic>
+    if !hasAttribute("foreign")
+      ret noErrs()
+    if foreignSymbol() is None
+      ret oneErr(lineRef, "[foreign] requires exactly one string argument: [foreign(\"symbol\")]")
+    ret body is Expression ? oneErr(lineRef, "[foreign] functions must have no body") : noErrs()
 
-  ret match(function.body)
-    (body: Expression) => missing(body)
-    () => noErrs()
+  # [test], the unit-test annotation (docs/testing-proposal.md). The optional
+  # argument is the description. The RETURN TYPE is deliberately not checked here:
+  # `--test` puts the function in a TestCase whose `body` field is typed
+  # `(): None|TestFailure`, so a wrong return type is caught there by ordinary type
+  # checking rather than by a rule restated in two compilers.
+  fun _testErrors(): Set<Diagnostic>
+    if !hasAttribute("test")
+      ret noErrs()
+    let argument = testAttrParts(attrValueOf(attributes, "test")) is TestAttr ? noErrs()
+        : oneErr(lineRef,
+            "[test] takes an optional description and an optional expected stdout: "
+                + "[test(\"description\", stdout = \"expected output\")]")
+    ret (body is Expression ? argument
+        : union(argument, oneErr(lineRef, "[test] cannot be applied to a foreign function")))
+        |> (errors) => isEmpty(parameters.flattened()) ? errors
+            : union(errors, oneErr(lineRef, "[test] functions take no parameters"))
 
+  fun _tailErrors(): Set<Diagnostic>
+    if !hasAttribute("tail")
+      ret noErrs()
+    ret body is Expression ? _argumentErrors("tail")
+        : union(_argumentErrors("tail"), oneErr(lineRef, "[tail] cannot be applied to a foreign function"))
 
-# ── attributes ──────────────────────────────────────────────────────────────
+  # [linear] on a parameter: a promise to call it exactly once (checked by
+  # linearity), meaningful only for a function.
+  fun _linearParameterErrors(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(parameters.flattened(), errors,
+        (sofar, binding) => binding.hasAttribute("linear") && !(binding.declaredType is CallableSpec)
+            ? union(sofar, oneErr(binding.lineRef, "[linear] applies only to a function-typed parameter"))
+            : sofar)
 
-# The error when attribute `name`, which takes no argument, is given one.
-fun _argumentErrors(function: FunctionStatement, name: String, message: String): Set<Diagnostic>
-  ret hasAttr(function.attributes, name) && attrValueOf(function.attributes, name) is Expression
-      ? oneErr(function.lineRef, message)
-      : noErrs()
+  # [future]: a call hands the body to a worker and answers later, with a task, so
+  # the function cannot also promise [sync], and a foreign one has no body to hand
+  # over.
+  fun _futureErrors(): Set<Diagnostic>
+    if !hasAttribute("future")
+      ret noErrs()
+    ret (body is Expression ? _argumentErrors("future")
+        : union(_argumentErrors("future"), oneErr(lineRef, "[future] cannot be applied to a foreign function")))
+        |> (errors) => hasAttribute("sync")
+            ? union(errors, oneErr(lineRef, "[future] and [sync] contradict: a [future] function answers with a task"))
+            : errors
 
-fun _attributeErrors(function: FunctionStatement): Set<Diagnostic>
-  fun inline(): Set<Diagnostic>
-    ret funInlineMode(function) is None ? oneErr(function.lineRef, "[inline] takes `always` or `never`") : noErrs()
+  # An inner function declares neither a `where` nor type parameters: it has no
+  # scope of its own but inherits its owner's, so a `where` here would silently do
+  # nothing and a type parameter would rebind a name that is already bound (a
+  # restated `<T>` resolves ambiguously, a fresh `<X>` is not in scope inside its
+  # own body).
+  fun _innerFunctionErrors(): Set<Diagnostic>
+    let generics = !isGlobal && !isEmpty(typeParameters)
+        ? oneErr(lineRef,
+            "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
+        : noErrs()
+    ret isNested && !isEmpty(traitParameters)
+        ? union(generics,
+            oneErr(lineRef, "`where` is not allowed on an inner function — move it to a top-level function"))
+        : generics
 
-  ret _foreignErrors(function)
-      |> (errors) => union(errors, _argumentErrors(function, "impure", "[impure] takes no arguments"))
-      |> (errors) => union(errors, _argumentErrors(function, "sync", "[sync] takes no arguments"))
-      |> (errors) => union(errors, _tailErrors(function))
-      |> (errors) => union(errors, inline())
-      |> (errors) => union(errors, _futureErrors(function))
-      |> (errors) => _linearParameterErrors(function, errors)
-      |> (errors) => union(errors, _argumentErrors(function, "terminal", "[terminal] takes no arguments"))
-      |> (errors) => union(errors, _testErrors(function))
-      |> (errors) => union(errors, _innerFunctionErrors(function))
+  # No value vanishes silently: a parameter the body never reads. `this` is
+  # implicit; a `_` prefix is the opt-out; [terminal] params are consumed on
+  # arrival.
+  fun _unusedParameterWarnings(): Set<Diagnostic>
+    fun unused(body: Expression): Set<Diagnostic>
+      let referenced = referencedNames(body, List())
 
-fun _foreignErrors(function: FunctionStatement): Set<Diagnostic>
-  if !hasAttr(function.attributes, "foreign")
-    ret noErrs()
-  if foreignSymbol(function) is None
-    ret oneErr(function.lineRef, "[foreign] requires exactly one string argument: [foreign(\"symbol\")]")
-  ret function.body is Expression ? oneErr(function.lineRef, "[foreign] functions must have no body") : noErrs()
+      fun used(binding: LetStatement): Bool
+        ret startsWith(bareOfUnique(binding.name), "_")
+            || bareOfUnique(binding.name) == "this"
+            || binding.hasAttribute("terminal")
+            || contains(referenced, binding.name)
 
-# [test], the unit-test annotation (docs/testing-proposal.md). The optional
-# argument is the description. The RETURN TYPE is deliberately not checked here:
-# `--test` puts the function in a TestCase whose `body` field is typed
-# `(): None|TestFailure`, so a wrong return type is caught there by ordinary type
-# checking rather than by a rule restated in two compilers.
-fun _testErrors(function: FunctionStatement): Set<Diagnostic>
-  if !hasAttr(function.attributes, "test")
-    ret noErrs()
-  let argument = testAttrParts(attrValueOf(function.attributes, "test")) is TestAttr ? noErrs()
-      : oneErr(function.lineRef,
-          "[test] takes an optional description and an optional expected stdout: "
-              + "[test(\"description\", stdout = \"expected output\")]")
-  ret (function.body is Expression ? argument
-      : union(argument, oneErr(function.lineRef, "[test] cannot be applied to a foreign function")))
-      |> (errors) => isEmpty(flattenParams(function.parameters)) ? errors
-          : union(errors, oneErr(function.lineRef, "[test] functions take no parameters"))
+      ret fold(parameters.flattened(), noErrs(),
+          (errors, binding) => used(binding) ? errors
+              : add(errors,
+                  Diagnostic(binding.lineRef, $"parameter '{bareOfUnique(binding.name)}' is never used", true,
+                      "unused-parameter")))
 
-fun _tailErrors(function: FunctionStatement): Set<Diagnostic>
-  if !hasAttr(function.attributes, "tail")
-    ret noErrs()
-  let argument = _argumentErrors(function, "tail", "[tail] takes no arguments")
-  ret function.body is Expression ? argument
-      : union(argument, oneErr(function.lineRef, "[tail] cannot be applied to a foreign function"))
+    ret match(body)
+      (present: Expression) => unused(present)
+      () => noErrs()
 
-# [linear] on a parameter: a promise to call it exactly once (checked by
-# linearity), meaningful only for a function.
-fun _linearParameterErrors(function: FunctionStatement, errors: Set<Diagnostic>): Set<Diagnostic>
-  ret fold(flattenParams(function.parameters), errors, (acc, param) => match(param)
-    (binding: LetStatement) if hasAttr(binding.attributes, "linear") && !(binding.declaredType is CallableSpec) =>
-        union(acc, oneErr(binding.lineRef, "[linear] applies only to a function-typed parameter"))
-    () => acc)
+  fun globalCodegen(resolver: Resolver): Application
+    ret appPutFunction(emptyApp, generateFunction(resolver))
 
-# [future]: a call hands the body to a worker and answers later, with a task, so
-# the function cannot also promise [sync], and a foreign one has no body to hand
-# over.
-fun _futureErrors(function: FunctionStatement): Set<Diagnostic>
-  if !hasAttr(function.attributes, "future")
-    ret noErrs()
-  let argument = _argumentErrors(function, "future", "[future] takes no arguments")
-  ret (function.body is Expression ? argument
-      : union(argument, oneErr(function.lineRef, "[future] cannot be applied to a foreign function")))
-      |> (errors) => hasAttr(function.attributes, "sync")
-          ? union(errors,
-              oneErr(function.lineRef, "[future] and [sync] contradict: a [future] function answers with a task"))
-          : errors
+  # Generates the function itself, as a function of the program or of a class.
+  fun generateFunction(outer: Resolver): Function
+    let scope = genScope(typeParameters, traitParameters, outer)
+    let bodyScope = innerScope(scope)
 
-# An inner function declares neither a `where` nor type parameters: it has no
-# scope of its own but inherits its owner's, so a `where` here would silently do
-# nothing and a type parameter would rebind a name that is already bound (a
-# restated `<T>` resolves ambiguously, a fresh `<X>` is not in scope inside its
-# own body).
-fun _innerFunctionErrors(function: FunctionStatement): Set<Diagnostic>
-  let generics = !function.isGlobal && !isEmpty(function.typeParameters)
-      ? oneErr(function.lineRef,
-          "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
-      : noErrs()
-  ret function.isNested && !isEmpty(function.traitParameters)
-      ? union(generics,
-          oneErr(function.lineRef, "`where` is not allowed on an inner function — move it to a top-level function"))
-      : generics
+    # A leaf target contributes nothing; a destructure target declares its own
+    # tuple root and unpacks off it.
+    fun unpacked(target: BindingStatement, index: Int): OperationBundle
+      ret match(target)
+        (inner: DestructureStatement) => StackVariable(specGenerate(inner.tupleType(), scope), inner.name)
+            |> (root) => withPrefix(inner.unpackedFrom(root, scope), $"p{index}")
+        () => emptyBundle()
 
-# No value vanishes silently: a parameter the body never reads. `this` is
-# implicit; a `_` prefix is the opt-out; [terminal] params are consumed on
-# arrival.
-fun _unusedParameterWarnings(function: FunctionStatement): Set<Diagnostic>
-  fun unused(body: Expression): Set<Diagnostic>
-    let referenced = referencedNames(body, List())
+    let unpacking = fold(parameters.targets, (bundle = emptyBundle(), index = 0),
+        (sofar, target) => (bundle = bundleJoin(sofar.bundle, unpacked(target, sofar.index)),
+            index = sofar.index + 1)).bundle
 
-    fun used(binding: LetStatement): Bool
-      ret startsWith(bareOfUnique(binding.name), "_")
-          || bareOfUnique(binding.name) == "this"
-          || hasAttr(binding.attributes, "terminal")
-          || contains(referenced, binding.name)
+    # A body with no result never finishes: a [tail] function whose every path
+    # recurses is a loop with no exit. Nothing returns.
+    fun returning(generated: OperationBundle): OperationBundle
+      ret match(generated.resultVariable)
+        (result: RValue) => bundleJoin(generated, bundleOp1(ReturnOperation(Dict(), result)))
+        () => generated
 
-    ret fold(flattenParams(function.parameters), noErrs(), (errors, param) => match(param)
-      (binding: LetStatement) if !used(binding) => add(errors,
-          Diagnostic(binding.lineRef, $"parameter '{bareOfUnique(binding.name)}' is never used", true,
-              "unused-parameter"))
-      () => errors)
+    let bundle = match(body)
+      (present: Expression) => present.generateTo(bodyScope, returnType)
+          |> (generated) => returning(generated)
+          |> (generated) => withPrefix(generated, "body")
+          |> (generated) => bundleJoin(unpacking, generated)
+      () => unpacking
 
-  ret match(function.body)
-    (body: Expression) => unused(body)
-    () => noErrs()
+    let given = prepend(StructMember("this", DataPointerType(false)),
+        map(parameters.targets,
+            (target) => StructMember(target.declaredName(), specGenerateOpt(target.getType(), bodyScope))))
+    let variables = map(bundle.stackVariables,
+        (variable) => StructMember(stackVarName(variable), Bootstrap::Ir::Param::getType(variable)))
 
-fun foreignSymbol(f: FunctionStatement): None|String
-  ret match(attrValueOf(f.attributes, "foreign"))
-    (arguments: TupleExpression) if exactly(arguments.expressions, 1) => match(head(arguments.expressions))
-      (:TupleEntryExpression(value = symbol: StringExpression)) => symbol.value
-      () => None
-    () => None
+    # An invalid `[inline]` argument is a check error, so it never reaches here;
+    # it reads as unmarked.
+    ret Function(name, StructType(given), specGenerateOpt(returnType, bodyScope), StructType(variables),
+        bundle.operations, name, foreignSymbol(), hasAttribute("sync"), hasAttribute("tail"), false,
+        inlineMode() ?? InlineAuto(), lineRef.filename, lineRef.line, hasAttribute("future"))
 
-fun isImpureFn(f: FunctionStatement): Bool
-  ret hasAttr(f.attributes, "impure")
+  # `=> e` when the body is one value, or lets and then one value (`=> let a =
+  # …; e`), the function declares no return type, and that takes at most two
+  # lines, the `fun` line included; otherwise an indented block ending in
+  # `ret e` (USER RULING #91). How the source wrote it makes no difference.
+  fun layout(): Doc
+    let signature = whereDoc(cat(text("fun "), attributesDoc(attributes), text(bareOf(name)),
+        genericsDoc(typeParameters), parametersDoc(parameters, returnType)), traitParameters)
 
-fun isSyncFn(f: FunctionStatement): Bool
-  ret hasAttr(f.attributes, "sync")
+    fun withBody(block: BlockExpression): Doc
+      let hasValue = block.value !is NothingExpression
+      let statements = hasValue ? append(block.statements, ReturnStatement(block.value.start(), block.value))
+          : block.statements
+      let lines = cat(signature, blockDoc(statements))
+      let isLineable = hasValue
+          && returnType is None
+          && all(block.statements, (statement) => statement is BindingStatement)
+      let body: Expression = isEmpty(block.statements) ? block.value : block
+      ret isLineable ? choice(cat(signature, arrowDoc(body)), lines, 2) : lines
 
+    ret match(block())
+      (present: BlockExpression) => withBody(present)
+      () => signature
 
-# ── FunctionStatement.global_codegen ────────────────────────────────────────
+  # Its body runs when it is called.
+  fun partThatAlwaysRuns(): Statement|None
+    ret with this(body = None)
 
-# ── generate ────────────────────────────────────────────────────────────────
+  # A nested function is its own scope; it may not capture an enclosing
+  # linear binding. Returning a linear type is fine — each invocation
+  # mints one obligation that the caller threads (the stdlib's `?>`
+  # continuations).
+  fun countUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    let checked = match(body)
+      (present: Expression) => checkCapture(present, owed, lineRef, errors)
+      () => errors
+    ret Uses(Dict(), linearityErrors(resolver, checked))
 
-fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): Function
-  let r = genScope(f.typeParameters, f.traitParameters, outer)
-  let bodyR = localScope(paramLets(f.parameters), f.isNested ? r : traitScope(f.traitParameters, r))
+  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    ret linearityErrorsOn(None, resolver, errors)
 
-  fun targets(): List<Statement>
-    ret match(f.parameters)
-      (d: DestructureStatement) => d.targets
-      (o: Statement) => List() # unreachable: a fun's parameters node is a destructure
+  # Does what `linearityErrors` does, for a function of a class that is linear, as `receiver` says: it has to use `this`
+  # exactly once as well.
+  fun linearityErrorsOn(receiver: TypeSpec|None, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    let bindings = parameters.flattened()
 
-  # A leaf target contributes nothing; a destructure target declares its own
-  # tuple root and unpacks off it.
-  fun unpacked(st: Statement): OperationBundle
-    ret match(st)
-      (destructure: DestructureStatement) => toCDestructureTargets(destructure,
-          StackVariable(specGenerate(destructureType(destructure), r), destructure.name), r)
-      (o: Statement) => emptyBundle()
+    # A linear parameter must be consumed exactly once — unless opted out with
+    # `[terminal]`: on the method it opts out the implicit `this` (IO.close()),
+    # on a parameter that parameter. There is no implicit drop.
+    fun owed(env: Dict<String, Owed>, variable: LetStatement): Dict<String, Owed>
+      ret match(variable.declaredType)
+        (declared: TypeSpec) if carriesLinearity(declared, resolver) && !variable.hasAttribute("terminal") => put(env,
+            variable.name, OwedValue(declared))
+        # A `[linear]` function parameter: a promise to call it exactly once —
+        # which lets a caller's lambda capture linear values.
+        () => variable.hasAttribute("linear") ? put(env, variable.name, OwedCall()) : env
 
-  fun unpackedAt(st: Statement, i: Int): OperationBundle
-    ret unpacked(st) |> (b) => withPrefix(b, $"p{i}")
-
-  let paramBundle = fold(targets(), (acc = emptyBundle(), i = 0),
-      (st, x) => (acc = bundleJoin(st.acc, unpackedAt(x, st.i)), i = st.i + 1)).acc
-
-  # A body with no result never finishes: a [tail] function whose every path
-  # recurses is a loop with no exit. Nothing returns.
-  fun returning(b: OperationBundle): OperationBundle
-    ret match(b.resultVariable)
-      (v: RValue) => bundleJoin(b, bundleOp1(ReturnOperation(Dict(), v)))
-      () => b
-
-  fun withBody(body: Expression): OperationBundle
-    ret body.generateTo(bodyR, f.returnType)
-        |> (b) => returning(b)
-        |> (b) => withPrefix(b, "body")
-        |> (b) => bundleJoin(paramBundle, b)
-
-  let bundle = match(f.body)
-    (b: Expression) => withBody(b)
-    () => paramBundle
-
-  fun targetType(st: Statement): TypeSpec|None
-    ret match(st)
-      (binding: BindingStatement) => binding.declaredType
-      () => None
-
-  # An invalid `[inline]` argument is a check error, so it never reaches here;
-  # it reads as unmarked.
-  fun inlineMode(): InlineMode
-    ret match(funInlineMode(f))
-      (m: InlineMode) => m
-      () => InlineAuto()
-
-  let params = concat(listOf(StructMember("this", DataPointerType(false))),
-      map(targets(), (t) => StructMember(stmtName(t), specGenerateOpt(targetType(t), bodyR))))
-  let vars = map(bundle.stackVariables, (sv) => StructMember(stackVarName(sv), getType(sv)))
-  ret Function(f.name, StructType(params), specGenerateOpt(f.returnType, bodyR), StructType(vars), bundle.operations,
-      f.name, foreignSymbol(f), hasAttr(f.attributes, "sync"), hasAttr(f.attributes, "tail"), false, inlineMode(),
-      f.lineRef.filename, f.lineRef.line, hasAttr(f.attributes, "future"))
+    let checked = checkTypePosition(returnType, lineRef, resolver,
+        fold(bindings, errors,
+            (sofar, variable) => checkTypePosition(variable.declaredType, variable.lineRef, resolver, sofar)))
+    # [foreign] functions: the C side is unchecked, so no linear type crosses.
+    if hasAttribute("foreign")
+      ret any(bindings, (variable) => carriesLinearity(variable.declaredType, resolver))
+          || carriesLinearity(returnType, resolver)
+              ? add(checked, Diagnostic(lineRef, "[foreign] functions may not name a linear type"))
+              : checked
+    let own = match(receiver)
+      (receiverType: TypeSpec) if !hasAttribute("terminal") => put(Dict<String, Owed>(), "this",
+          OwedValue(receiverType))
+      () => Dict<String, Owed>()
+    ret match(body)
+      (present: Expression) => analyzeScope(present, fold(bindings, own, owed), lineRef,
+          localScope(listOf<Statement>(parameters), genScope(typeParameters, traitParameters, resolver)), resolver,
+          checked)
+      () => checked

@@ -5,7 +5,6 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::EnumTree
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
@@ -13,6 +12,7 @@ import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
@@ -124,14 +124,14 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
   # Returns the names of the fields that the subject has for certain, going by its type.
   fun _visibleFields(resolver: Resolver): List<String>
     fun ofClass(declaration: ClassStatement): List<String>
-      ret map(flattenParams(declaration.parameters), (parameter) => bareName(stmtName(parameter)))
+      ret map(declaration.parameters.flattened(), (field) => bareName(field.name))
 
     ret match(subject.getType(resolver))
       (classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
         (:Found(statement = declaration: ClassStatement)) => ofClass(declaration)
         () => List()
       (enumeration: EnumSpec) => match(findEnum(resolver, enumeration.rootName))
-        (root: EnumStatement) => map(visibleFields(root, enumeration.path), (field) => bareName(field.name))
+        (root: EnumStatement) => map(root.fieldsAt(enumeration.path), (field) => bareName(field.name))
         () => List()
       () => List()
 
@@ -150,8 +150,9 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
       ret None
 
     fun ofClass(declaration: ClassStatement): Expression
-      let fields = flattenParams(declaration.parameters)
-      ret _construct(declaration.name, fields, "$ws") |> (copy) => _assemble(copy, map(fields, stmtName), resolver)
+      let fields = declaration.parameters.flattened()
+      ret _construct(declaration.name, fields, "$ws")
+          |> (copy) => _assemble(copy, map(fields, (field) => field.name), resolver)
 
     fun ofEnum(root: EnumStatement, enumeration: EnumSpec): Expression|None
       let leaves = _withLeaves(root, List(), (List(), List()))
@@ -174,7 +175,7 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
           () => NamedExpression(lineRef, "$ws", List()) # unreachable: a valid leaf exists
 
       fun arm(sofar: (index: Int, arms: List<MatchArm>), leaf: String,
-          fields: List<Statement>): (index: Int, arms: List<MatchArm>)
+          fields: List<LetStatement>): (index: Int, arms: List<MatchArm>)
         if !contains(enumeration.validLeafNames, leaf)
           ret (index = sofar.index + 1, arms = sofar.arms)
 
@@ -187,7 +188,7 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
         ret MatchExpression(lineRef, NamedExpression(lineRef, "$ws", List()), arms)
 
       ret _assemble(isThatLeaf() ? singleLeaf() : dispatch(),
-          map(visibleFields(root, enumeration.path), (field) => field.name), resolver)
+          map(root.fieldsAt(enumeration.path), (field) => field.name), resolver)
 
     ret match(subject.getType(resolver))
       (classSpec: ClassSpec) => match(soleItem(findType(resolver, classSpec.name)))
@@ -199,13 +200,13 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
       () => None
 
   # Returns a call of `constructor` with the replacements, and the value `carrier` has for each other field.
-  fun _construct(constructor: String, fields: List<Statement>, carrier: String): Expression
+  fun _construct(constructor: String, fields: List<LetStatement>, carrier: String): Expression
     fun value(name: String): Expression
       ret match(findIndex(_entries(), (entry) => entry.name == name))
         (index: Int) => NamedExpression(lineRef, $"$w{index}", List())
         () => DotExpression(lineRef, NamedExpression(lineRef, carrier, List()), name)
 
-    let arguments = map(fields, (field) => madeEntry("", false, field |> stmtName |> bareName |> value))
+    let arguments = map(fields, (field) => madeEntry("", false, field.name |> bareName |> value))
     let callee = NamedExpression(lineRef, constructor, List())
     ret CallExpression(lineRef, callee, TupleExpression(lineRef, arguments), None)
 
@@ -256,14 +257,13 @@ class WithExpression(lineRef: LineRef, subject: Expression, replacements: Expres
 
 # (leaf unique name, fields root-down), POSITIONALLY paired, in declaration
 # order.
-fun _withLeaves(enumeration: EnumStatement, inherited: List<Statement>,
-    leaves: (names: List<String>, sets: List<List<Statement>>)): (names: List<String>, sets: List<List<Statement>>)
-  let own = concat(inherited, flattenParams(enumeration.parameters))
+fun _withLeaves(enumeration: EnumStatement, inherited: List<LetStatement>,
+    leaves: (names: List<String>, sets: List<List<LetStatement>>)): (names: List<String>,
+        sets: List<List<LetStatement>>)
+  let own = concat(inherited, enumeration.parameters.flattened())
 
   if isEmpty(enumeration.variants)
     ret enumeration.hasParameterList ? (names = append(leaves.names, enumeration.name), sets = append(leaves.sets, own))
         : leaves
 
-  ret fold(enumeration.variants, leaves, (acc, statement) => match(statement)
-    (variant: EnumStatement) => _withLeaves(variant, own, acc)
-    () => acc)
+  ret fold(enumeration.subEnums(), leaves, (found, variant) => _withLeaves(variant, own, found))

@@ -42,7 +42,6 @@ import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
 import Bootstrap::Lsp::Workspace
 import Bootstrap::Nodes::Expression
-import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -83,7 +82,7 @@ fun declarations(statements: List<Statement>, pathOf: (:String): String,
       (places: Dict<String, Place>, expression: Expression) => _armsDeclared(places, expression, pathOf), initial)
 
 fun declared(places: Dict<String, Place>, statement: Statement, pathOf: (:String): String): Dict<String, Place>
-  ret placed(places, stmtName(statement), statementNameAt(statement), pathOf)
+  ret placed(places, statement.declaredName(), statement.namePosition(), pathOf)
 
 fun placed(places: Dict<String, Place>, name: String, at: LineRef,
     pathOf: (:String): String): Dict<String, Place>
@@ -103,8 +102,8 @@ fun _armsDeclared(places: Dict<String, Place>, expression: Expression,
 fun uses(statements: List<Statement>, parsed: List<Statement>, root: Resolver): Uses
   ret walkStatements(statements, emptyResolver, _typeUses(parsed, root),
       Walk<List<Use>>((found, _resolver, expression) => (state = _usedIn(found, expression), replacement = None),
-          (found, _resolver, statement) => (state = _notedUse(found, stmtName(statement), statementNameAt(statement)),
-              replacement = None),
+          (found, _resolver, statement) => (state = _notedUse(found, statement.declaredName(),
+              statement.namePosition()), replacement = None),
           (found, _resolver, spec) => (state = _usedType(found, spec), replacement = None))).state
       |> (everything) => _usesIndexed(everything)
 

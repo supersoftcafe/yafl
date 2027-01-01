@@ -23,12 +23,11 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Expression
-import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -164,8 +163,8 @@ fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>)
       || hasAttr(function.attributes, "future")
       || !isEmpty(function.typeParameters)
     ret false
-  ret match(bodyBlock(function))
-    (body: BlockExpression) => match(funInlineMode(function))
+  ret match(function.block())
+    (body: BlockExpression) => match(function.inlineMode())
       (:InlineNever) => false
       # Bare `[inline]`: a structural hint, taken at every level.
       (:InlineEarly) => true
@@ -241,34 +240,27 @@ fun [tail] _reaches(stack: List<String>, start: String, edges: Dict<String, List
 fun _freshSuffix(counter: Int): (counter: Int, suffix: String)
   ret (counter = counter + 1, suffix = $"$inl{counter + 1}")
 
-# A parameter's declared type.
-fun _declaredType(parameter: Statement): TypeSpec|None
-  ret match(parameter)
-    (variable: LetStatement) => variable.declaredType
-    () => None
-
 # A call to `target` expanded: the lets binding each parameter to its
 # argument, then the body's statements, and the body's value, which replaces
 # the call. None when the call cannot be inlined.
 class _Expansion(counter: Int, statements: List<Statement>, value: Expression)
 
 fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: LineRef, counter: Int): _Expansion|None
-  let parameters = flattenParams(target.parameters)
+  let parameters = target.parameters.flattened()
 
   fun expanded(body: BlockExpression, arguments: List<TupleEntryExpression>): _Expansion|None
     let fresh = _freshSuffix(counter)
     # Each parameter becomes a let holding its argument, under the name the
     # renamed body already uses for it.
-    let prologue = zipFold(parameters, arguments, List<Statement>(),
-        (lets, parameter, argument) => append(lets,
-            LetStatement(line, stmtName(parameter) + fresh.suffix, List<Statement>(), List(), List(), List(),
-                argument.value, _declaredType(parameter), false, "", inventedAt(line))))
+    let prologue = zipMap<LetStatement, TupleEntryExpression, Statement>(parameters, arguments,
+        (parameter, argument) => LetStatement(line, parameter.name + fresh.suffix, List(), List(), List(), List(),
+            argument.value, parameter.declaredType, false, "", inventedAt(line)))
 
-    ret match(_renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix))
+    ret match(_renameBoundNames(body, namesOf(parameters), fresh.suffix))
       (renamed: BlockExpression) => _Expansion(fresh.counter, concat(prologue, renamed.statements), renamed.value)
       () => None
 
-  ret match(bodyBlock(target), call.parameter)
+  ret match(target.block(), call.parameter)
     (body: BlockExpression, arguments: TupleExpression) if sameLen(arguments.expressions, parameters) => expanded(body,
         arguments.expressions)
     () => None
@@ -287,7 +279,7 @@ fun _tryInlineCallAtStmt(statement: Statement, catalog: Dict<String, FunctionSta
     # A deferred-init let's value becomes the body of a deferred closure:
     # lifting an inlined call's arguments into outer lets would move them out
     # of it, ahead of the let. Expression-position inlining still reaches it.
-    (variable: LetStatement) if !isDeferredInit(variable) => variable.defaultValue
+    (variable: LetStatement) if !variable.isDeferred() => variable.defaultValue
     (action: ActionStatement) => action.action
     () => None
 
@@ -299,10 +291,10 @@ fun _tryInlineCallAtStmt(statement: Statement, catalog: Dict<String, FunctionSta
       () => statement
 
   fun inlined(call: CallExpression, target: FunctionStatement): _Statements|None
-    ret match(_inlineFunctionCall(call, target, statement.lineRef, counter))
+    ret match(_inlineFunctionCall(call, target, statement.position(), counter))
       (expansion: _Expansion) => _Statements(expansion.counter,
           listOf(wrapped(isEmpty(expansion.statements) ? expansion.value
-              : BlockExpression(statement.lineRef, expansion.statements, expansion.value, ""))))
+              : BlockExpression(statement.position(), expansion.statements, expansion.value, ""))))
       () => None
 
   let target = value
@@ -328,28 +320,28 @@ class _Bound(counter: Int, expression: Expression|None)
 # by their arguments: a loop-carried parameter, a union-typed one (its let
 # keeps the declared type for dispatch and conversion) and an argument used
 # many times or with effects all behave alike.
-fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: List<Expression>,
+fun _inlineLetBound(body: Expression, parameters: List<LetStatement>, arguments: List<Expression>,
     returnType: TypeSpec|None, resolver: Resolver|None, counter: Int): _Bound|None
   if !sameLen(parameters, arguments)
     ret None
   let fresh = _freshSuffix(counter)
 
-  let renamed = _renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix)
+  let renamed = _renameBoundNames(body, namesOf(parameters), fresh.suffix)
 
   # The let takes the parameter's declared type — for a specialisation, the
   # concrete one, where the argument's inferred type can still be the pruned
   # generic — and the argument's type only when the parameter is untyped.
-  fun bindType(parameter: Statement, argument: Expression): TypeSpec|None
-    ret match(_declaredType(parameter))
+  fun bindType(parameter: LetStatement, argument: Expression): TypeSpec|None
+    ret match(parameter.declaredType)
       (declared: TypeSpec) => declared
       () => match(resolver)
         (scope: Resolver) => argument.getType(scope)
         () => None
 
-  fun parameterLet(acc: List<Statement>|None, parameter: Statement, argument: Expression): List<Statement>|None
+  fun parameterLet(acc: List<Statement>|None, parameter: LetStatement, argument: Expression): List<Statement>|None
     ret match(acc, bindType(parameter, argument))
       (lets: List<Statement>, bound: TypeSpec) => append(lets,
-          LetStatement(argument.position(), stmtName(parameter) + fresh.suffix, None, List(), List(), List(), argument,
+          LetStatement(argument.position(), parameter.name + fresh.suffix, None, List(), List(), List(), argument,
               bound, false, "", inventedAt(argument.position())))
       () => None
 
@@ -364,7 +356,7 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
       (block: BlockExpression) => converted(concat(prologue, block.statements), block.value, block.lineRef)
       () => converted(prologue, renamed, renamed.position())
 
-  ret match(zipFold<Statement, Expression, List<Statement>|None>(parameters, arguments, List<Statement>(),
+  ret match(zipFold<LetStatement, Expression, List<Statement>|None>(parameters, arguments, List<Statement>(),
       parameterLet))
     (prologue: List<Statement>) => _Bound(fresh.counter, assembled(prologue))
     () => _Bound(fresh.counter, None)
@@ -374,10 +366,10 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
 # unbounded inlining would not terminate — and so is one applied to an
 # argument that is not cheap: a computed call would lead into them again.
 fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, counter: Int): _Bound|None
-  let parameters = flattenParams(lambda.parameters)
+  let parameters = lambda.parameters.flattened()
 
-  fun higherOrder(parameter: Statement): Bool
-    ret match(_declaredType(parameter))
+  fun higherOrder(parameter: LetStatement): Bool
+    ret match(parameter.declaredType)
       (:CombinationSpec) => true
       (:TupleSpec) => true
       (:CallableSpec) => true
@@ -395,8 +387,8 @@ fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, cou
 # `target` inlined at expression position (see _inlineLetBound).
 fun _exprInlineFunction(target: FunctionStatement, arguments: List<Expression>, resolver: Resolver|None,
     counter: Int): _Bound|None
-  ret match(bodyBlock(target))
-    (body: BlockExpression) => _inlineLetBound(body, flattenParams(target.parameters), arguments, target.returnType,
+  ret match(target.block())
+    (body: BlockExpression) => _inlineLetBound(body, target.parameters.flattened(), arguments, target.returnType,
         resolver, counter)
     () => None
 
@@ -568,6 +560,6 @@ fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, Function
       (block: BlockExpression) => _Rewritten(with function(body = block, inlineSuffixes = second.counter), true)
       () => _Rewritten(function, false)
 
-  ret match(bodyBlock(function))
+  ret match(function.block())
     (body: BlockExpression) => rewritten(body)
     () => _Rewritten(function, false)

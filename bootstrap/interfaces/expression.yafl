@@ -5,6 +5,7 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Lower::Ast::Linearity
@@ -15,10 +16,7 @@ import Bootstrap::Types::CheckTypes
 
 # An expression is a piece of code that has a value, such as `1`, `a + b`, a call or a `match`. Each kind is a class in
 # a file of its own in bootstrap/nodes/expression/.
-interface Expression: Printed|Checked|Lowered
-  # Returns the place an error message points to. For `a + b` that is the `+`.
-  fun position(): LineRef
-
+interface Expression: Node|Printed|Checked|Lowered
   # Returns the place its text begins. For `a + b` that is the `a`.
   fun start(): LineRef
     ret position()
@@ -27,19 +25,9 @@ interface Expression: Printed|Checked|Lowered
   # nothing.
   fun equals(other: Expression): Bool
 
-  # Returns the expressions, statements and types directly inside it. With these a pass can go through all the code
-  # without knowing every kind of expression.
-  fun children(): List<Child>
-    ret List()
-
   # Returns a copy with `replacements` as its children, in the order that `children` lists them.
   fun withChildren(replacements: List<Child>): Expression
     ret this
-
-  # Returns the resolver that the code inside it uses to find names. A block adds its `let`s to the names around it, and
-  # a lambda its parameters.
-  fun innerScope(resolver: Resolver): Resolver
-    ret resolver
 
   # Returns its type, or None if that is not known yet.
   fun getType(resolver: Resolver): TypeSpec|None
@@ -63,13 +51,14 @@ interface Expression: Printed|Checked|Lowered
   fun generatePinned(_resolver: Resolver): OperationBundle
     ret emptyBundle() # unreachable: only asked of an expression that creates an object
 
-  # The last four belong with the functions of `Printed`, `Checked` and `Lowered`. They are here because their defaults
-  # use the expression itself, and in those three `this` is not known to be an expression.
+  # Returns its value as C can write it into a global variable, or no value if working it out takes instructions. An
+  # object, such as the one in `let origin = Point(0, 0)`, becomes a global variable of its own, called `name`. `chasing`
+  # are the `let`s whose values led here, so that a cycle of them ends.
+  fun staticValue(resolver: Resolver, _chasing: List<String>, _name: String): StaticInitialiser
+    ret staticOf(generate(resolver))
 
-  # Returns the parts of it that the AST dump lists below its line. That is all its children, unless a class says
-  # otherwise.
-  fun dumpedChildren(): List<Child>
-    ret children()
+  # The last three belong with the functions of `Printed`, `Checked` and `Lowered`. They are here because their defaults
+  # use the expression itself, and in those three `this` is not known to be an expression.
 
   # Returns the form that the formatter prints it in, such as `left + right` or `x is Int`, or `ShOther` if it has none.
   # The parser turns `a + b` into a call and `x is Int` into a `match`, and the formatter needs this to print them as

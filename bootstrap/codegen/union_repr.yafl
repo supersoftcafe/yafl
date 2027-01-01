@@ -25,7 +25,6 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
@@ -34,9 +33,9 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
-import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
@@ -46,27 +45,6 @@ import Bootstrap::Types::Generate
 
 
 # ── leaves of a declared enum ───────────────────────────────────────────────
-
-# One field list per leaf: a field declared on a parent node is inherited by
-# every descendant leaf.
-fun collectLeafFieldSets(st: EnumStatement, inherited: List<Statement>): List<List<Statement>>
-  let combined = flattenParams(st.parameters)
-      |> (parameters) => filterDeclaredFields(parameters, List())
-      |> (own) => concat(inherited, own)
-  fun below(sets: List<List<Statement>>, variant: Statement): List<List<Statement>>
-    ret match(variant)
-      (v: EnumStatement) => concat(sets, collectLeafFieldSets(v, combined))
-      (o: Statement) => sets
-  if !isEmpty(st.variants)
-    ret fold(st.variants, List<List<Statement>>(), below)
-  ret st.hasParameterList ? listOf(combined) : List()
-
-fun filterDeclaredFields(ps: List<Statement>, acc: List<Statement>): List<Statement>
-  fun add(kept: List<Statement>, st: Statement): List<Statement>
-    ret match(st)
-      (l: LetStatement) if isSome(l.declaredType) => append(kept, st)
-      (o: Statement) => kept
-  ret fold(ps, acc, add)
 
 # The per-variant object name for a complex-enum leaf: qualified with the
 # root's `$generic$` suffix (an already-suffixed name is untouched).
@@ -86,14 +64,6 @@ fun leafId(allLeafNames: List<String>, leaf: String): Int
 
 fun indexOfString(xs: List<String>, target: String): Int
   ret findIndex(xs, (x) => x == target) ?? 0 # unreachable default: check() guarantees a member
-
-fun letNamed(fields: List<Statement>, name: String): Statement|None
-  ret firstWhere(fields, (f) => stmtName(f) == name)
-
-fun letTypeOf(st: Statement|None): None|TypeSpec
-  ret match(asPsLetVariant(st))
-    (l: LetStatement) => l.declaredType
-    () => None
 
 fun getOr0(d: Dict<String, Int>, key: String): Int
   ret get(d, key) ?? 0
@@ -417,14 +387,10 @@ fun classifyRepr(sp: TypeSpec, resolver: Resolver): UnionRepresentation
   # leaf, or a bare pointer for a BOXED leaf (a payload over the value-struct
   # threshold is a heap object everywhere it appears).
   fun variantTypes(st: EnumStatement): List<CType>
-    fun field(p: Statement): StructMember
-      ret match(p)
-        (l: LetStatement) => StructMember(l.name, specGenerateOpt(l.declaredType, resolver))
-        (o: Statement) => StructMember("", VoidType()) # unreachable: only declared fields are kept
-    fun whole(fields: List<Statement>): CType
-      ret StructType(map(fields, field))
-    let sets = collectLeafFieldSets(st, List())
-    ret match(asEnumVariant(st.enumSpec))
+    fun whole(fields: List<LetStatement>): CType
+      ret StructType(map(fields, (field) => field.generateField(resolver)))
+    let sets = st.leafFields()
+    ret match(st.enumSpec)
       (sp2: EnumSpec) => zipFold(sp2.allLeafNames, sets, List<CType>(),
           (types, name, set) => append(types,
               isBoxedLeaf(resolver, st.name, name) ? DataPointerType(true) : whole(set)))
@@ -876,35 +842,32 @@ fun _taggedReadField(gt: TaggedRepresentation, baseValue: RValue, fieldName: Str
 
   # Boxed leaf: the slot holds one pointer to the per-leaf heap object, and the
   # field lives there under its own name.
-  fun boxed(root: String, leaf: String, fields: List<Statement>, slots: List<SlotEntry>): RValue|None
+  fun boxed(root: String, leaf: String, fields: List<LetStatement>, slots: List<SlotEntry>): RValue|None
     ret match(listAt(slots, 0))
       (e: SlotEntry) => _complexReadFieldInLeaf(fields, leaf, root,
           StructField(baseValue, _fieldNameAt(slotFields, e.slotIndex)), fieldName, resolver)
       () => None # unreachable: a boxed leaf has exactly one slot
 
-  fun flat(fields: List<Statement>, slots: List<SlotEntry>): RValue|None
-    fun fieldAt(offset: Int, l: LetStatement, ctype: CType): (offset: Int, found: RValue|None)
+  fun flat(fields: List<LetStatement>, slots: List<SlotEntry>): RValue|None
+    fun step(st: (offset: Int, found: RValue|None), field: LetStatement): (offset: Int, found: RValue|None)
+      let ctype = specGenerateOpt(field.declaredType, resolver)
       let width = primitiveCount(ctype)
-      if l.name != fieldName
-        ret (offset = offset + width, found = None)
-      let own = take(drop(slots, offset), width)
-      ret (offset = offset, found = _valueFromSlots(ctype, own, slotFields, baseValue, 0).rfValue)
-    fun step(st: (offset: Int, found: RValue|None), field: Statement): (offset: Int, found: RValue|None)
-      ret match(field)
-        (l: LetStatement) => fieldAt(st.offset, l, specGenerateOpt(l.declaredType, resolver))
-        (o: Statement) => st
+      if field.name != fieldName
+        ret (offset = st.offset + width, found = None)
+      let own = take(drop(slots, st.offset), width)
+      ret (offset = st.offset, found = _valueFromSlots(ctype, own, slotFields, baseValue, 0).rfValue)
     let start: (offset: Int, found: RValue|None) = (offset = 0, found = None)
     ret foldWhile(fields, start, step, (st) => st.found is None).found
 
   fun inEnum(e: EnumSpec, root: EnumStatement): RValue
-    fun step(st: (i: Int, found: RValue|None), leaf: String, fields: List<Statement>): (i: Int, found: RValue|None)
+    fun step(st: (i: Int, found: RValue|None), leaf: String, fields: List<LetStatement>): (i: Int, found: RValue|None)
       if st.found is RValue
         ret st
       let slots = forceNth(gt.variantMap, st.i)
       let found = isBoxedLeaf(resolver, e.rootName, leaf) ? boxed(e.rootName, leaf, fields, slots) : flat(fields, slots)
       ret (i = st.i + 1, found = found)
     let start: (i: Int, found: RValue|None) = (i = 0, found = None)
-    let walked = zipFold(e.allLeafNames, collectLeafFieldSets(root, List()), start, step)
+    let walked = zipFold(e.allLeafNames, root.leafFields(), start, step)
     ret walked.found ?? NullPointer() # unreachable default: check() guarantees the field
 
   fun ofEnum(e: EnumSpec): RValue
@@ -920,7 +883,7 @@ fun _taggedReadField(gt: TaggedRepresentation, baseValue: RValue, fieldName: Str
 # field stores after `start`, in program order, and the argument bundles in the
 # order they are emitted. A field with no argument is zero-filled in place, so
 # that all-constant constructions can become static.
-fun _constructFields(fields: List<Statement>, objName: String, resultVar: RValue, fieldArgs: List<FieldArgument>,
+fun _constructFields(fields: List<LetStatement>, objName: String, resultVar: RValue, fieldArgs: List<FieldArgument>,
     resolver: Resolver, start: Array<Operation>,
     generate: (:Expression, :TypeSpec|None): OperationBundle): (ops: Array<Operation>, bundles: List<OperationBundle>)
   fun add(st: (ops: Array<Operation>, bundles: List<OperationBundle>),
@@ -937,13 +900,7 @@ fun _constructFields(fields: List<Statement>, objName: String, resultVar: RValue
       (arg: FieldArgument) => given(arg)
       () => zeroed()
 
-  fun each(st: (ops: Array<Operation>, bundles: List<OperationBundle>),
-      field: Statement): (ops: Array<Operation>, bundles: List<OperationBundle>)
-    ret match(field)
-      (l: LetStatement) => add(st, l)
-      (o: Statement) => st
-
-  ret fold(fields, (ops = start, bundles = List<OperationBundle>()), each)
+  ret fold(fields, (ops = start, bundles = List<OperationBundle>()), add)
 
 
 fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldArgs: List<FieldArgument>,
@@ -953,7 +910,7 @@ fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldA
 
   fun built(e: EnumSpec, root: EnumStatement): OperationBundle
     let index = indexOfString(e.allLeafNames, leafName)
-    let leafFields = forceNth(collectLeafFieldSets(root, List()), index)
+    let leafFields = forceNth(root.leafFields(), index)
     let slots = forceNth(gt.variantMap, index)
     let zeroes = map(slotFields, (f) => NamedValue(f.name, ZeroOf(f.type)))
 
@@ -991,16 +948,15 @@ fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldA
 
     # Where each field's primitives start among the variant's slots.
     fun startOf(name: String): Int
-      fun step(st: (offset: Int, found: Bool), field: Statement): (offset: Int, found: Bool)
-        ret match(field)
-          (l: LetStatement) => l.name == name ? (offset = st.offset, found = true)
-              : (offset = st.offset + primitiveCount(specGenerateOpt(l.declaredType, resolver)), found = false)
-          (o: Statement) => st
+      fun step(st: (offset: Int, found: Bool), field: LetStatement): (offset: Int, found: Bool)
+        ret field.name == name ? (offset = st.offset, found = true)
+            : (offset = st.offset + primitiveCount(specGenerateOpt(field.declaredType, resolver)), found = false)
       ret foldWhile(leafFields, (offset = 0, found = false), step, (st) => !st.found).offset
 
     fun argument(st: (values: List<NamedValue>, bundles: List<OperationBundle>),
         arg: FieldArgument): (values: List<NamedValue>, bundles: List<OperationBundle>)
-      let fieldType = letTypeOf(letNamed(leafFields, arg.name))
+      let fieldType = firstWhere(leafFields, (field) => field.name == arg.name)
+          ?> (field: LetStatement) => field.declaredType
       let value = arg.value.generateTo(resolver, fieldType) |> (b) => withPrefix(b, $"arg_{bareName(arg.name)}")
       let written = _intoSlots(mustResult(value), specGenerateOpt(fieldType, resolver), slots, slotFields,
           startOf(arg.name), st.values)
@@ -1276,28 +1232,21 @@ fun _pointerWidenFromTagged(gp: PointerRepresentation, source: TaggedRepresentat
 
 # ── complex enum ────────────────────────────────────────────────────────────
 
-fun _complexReadFieldInLeaf(fields: List<Statement>, leafName: String, rootName: String, baseValue: RValue,
+fun _complexReadFieldInLeaf(fields: List<LetStatement>, leafName: String, rootName: String, baseValue: RValue,
     fieldName: String, resolver: Resolver): None|RValue
-  fun named(st: Statement): Bool
-    ret match(st)
-      (l: LetStatement) => l.name == fieldName
-      (o: Statement) => false
-  fun read(l: LetStatement): RValue
-    ret ObjectField(specGenerateOpt(l.declaredType, resolver), baseValue, enumLeafObjectName(rootName, leafName),
-        l.name, None, false, false)
-  ret match(asPsLetVariant(firstWhere(fields, named)))
-    (l: LetStatement) => read(l)
-    () => None
+  ret firstWhere(fields, (field) => field.name == fieldName)
+      ?> (field: LetStatement) => ObjectField(specGenerateOpt(field.declaredType, resolver), baseValue,
+          enumLeafObjectName(rootName, leafName), field.name, None, false, false)
 
 # The read of `fieldName` off a variant's object, by the first leaf that has it.
 fun _complexReadField(gc: ComplexEnumRepresentation, baseValue: RValue, fieldName: String, resolver: Resolver): RValue
   fun inEnum(e: EnumSpec, root: EnumStatement): RValue
-    fun step(found: RValue|None, leaf: String, fields: List<Statement>): RValue|None
+    fun step(found: RValue|None, leaf: String, fields: List<LetStatement>): RValue|None
       ret match(found)
         (read: RValue) => read
         () => _complexReadFieldInLeaf(fields, leaf, e.rootName, baseValue, fieldName, resolver)
     let start: RValue|None = None
-    let found = zipFold(e.allLeafNames, collectLeafFieldSets(root, List()), start, step)
+    let found = zipFold(e.allLeafNames, root.leafFields(), start, step)
     ret found ?? NullPointer() # unreachable default: check() guarantees the field
 
   fun ofEnum(e: EnumSpec): RValue
@@ -1313,7 +1262,7 @@ fun _complexConstructEnumValue(gc: ComplexEnumRepresentation, leafName: String, 
     resolver: Resolver, pinned: Bool): OperationBundle
   fun built(e: EnumSpec, root: EnumStatement): OperationBundle
     let index = indexOfString(e.allLeafNames, leafName)
-    let leafFields = forceNth(collectLeafFieldSets(root, List()), index)
+    let leafFields = forceNth(root.leafFields(), index)
     let objName = enumLeafObjectName(e.rootName, leafName)
     let result = StackVariable(DataPointerType(false), "result")
     let fields = _constructFields(leafFields, objName, result, fieldArgs, resolver,

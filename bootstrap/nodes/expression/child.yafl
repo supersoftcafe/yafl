@@ -6,16 +6,19 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::StdlibCandidates
 
-# A child is something directly inside an expression, as `Expression.children` lists it. `isInner` is true if it can use
-# the names that `innerScope` adds, such as the parameters of a lambda, which its body can use.
+# A child is something directly inside a node, as `Node.children` lists it. `isInner` is true if it can use the names that
+# `innerScope` adds, such as the parameters of a lambda, which its body can use. The statements of a `ScopeChild` are a
+# scope of their own, as those of a block or of one side of an `if` are: each can use the names that the others declare.
 #
 # TODO: remove it when every node is an interface, statements, types, tuple
 # entries and match arms included: a common parent above them can do this job.
 enum Child(isInner: Bool)
   enum ExpressionChild(expression: Expression)
   enum StatementChild(statement: Statement)
+  enum ScopeChild(statements: List<Statement>)
   enum TypeChild(spec: TypeSpec)
   enum EntryChild(entry: TupleEntryExpression)
   enum ArmChild(arm: MatchArm)
@@ -39,6 +42,11 @@ fun statementsOf(children: List<Child>): List<Statement>
     (one: StatementChild) => listOf(one.statement)
     () => List())
 
+fun scopesOf(children: List<Child>): List<List<Statement>>
+  ret flatMap(children, (child) => match(child)
+    (one: ScopeChild) => listOf(one.statements)
+    () => List())
+
 fun typesOf(children: List<Child>): List<TypeSpec>
   ret flatMap(children, (child) => match(child)
     (one: TypeChild) => listOf(one.spec)
@@ -50,3 +58,14 @@ fun expressionOf(children: List<Child>): Expression
 
 fun typeOf(children: List<Child>): TypeSpec
   ret forceNth(typesOf(children), 0)
+
+# Returns the types of a statement that may have one of its own, as `own` says, before those of its `where`: that one, or
+# None, and the others.
+fun splitTypes(own: TypeSpec|None, types: List<TypeSpec>): (own: TypeSpec|None, wheres: List<TypeSpec>)
+  ret own is None ? (own = None, wheres = types) : (own = head(types), wheres = dropOne(types))
+
+# Returns the first parameter list among the children: that of a function, a lambda, a class or an enum.
+fun parametersOf(children: List<Child>): DestructureStatement
+  ret forceNth(flatMap(children, (child) => match(child)
+    (:StatementChild(statement = parameters: DestructureStatement)) => listOf(parameters)
+    () => List()), 0)

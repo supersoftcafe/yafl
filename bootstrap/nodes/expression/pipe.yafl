@@ -4,6 +4,7 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
@@ -11,6 +12,7 @@ import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
@@ -85,21 +87,18 @@ class PipeExpression(lineRef: LineRef, subject: Expression, stage: Expression): 
     fun betaReduced(stageLambda: LambdaExpression): Expression
       let reference = NamedExpression(stageLambda.lineRef, temporary, List())
 
-      let binder = match(stageLambda.parameters)
-        (parameters: DestructureStatement) if isEmpty(dropOne(parameters.targets)) => match(head(parameters.targets))
-          (only: LetStatement) => with only(defaultValue = reference)
-          (only: Statement) => only
-          () => with parameters(defaultValue = reference)
-        (parameters: DestructureStatement) => with parameters(defaultValue = reference)
-        (other: Statement) => other
+      let parameters = stageLambda.parameters
+      let binder = exactly(parameters.targets, 1) ? forceNth(parameters.targets, 0) : parameters
 
-      ret BlockExpression(stageLambda.lineRef, listOf(binder), stageLambda.expression, "")
+      ret BlockExpression(stageLambda.lineRef,
+          listOf<Statement>(binder.given(reference, (attributes) => attributes, None)), stageLambda.expression, "")
 
     if placeholderCount(stage) == 1
-      ret BlockExpression(place, listOf(binding), filled(), "")
+      ret BlockExpression(place, listOf<Statement>(binding), filled(), "")
 
     ret match(stage)
-      (stageLambda: LambdaExpression) => BlockExpression(place, listOf(binding), betaReduced(stageLambda), "")
+      (stageLambda: LambdaExpression) => BlockExpression(place, listOf<Statement>(binding), betaReduced(stageLambda),
+          "")
       () => CallExpression(place, stage,
           subject is TupleExpression ? subject : oneEntryTuple(subject, subject.position()), None)
 

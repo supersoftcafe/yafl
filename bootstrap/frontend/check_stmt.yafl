@@ -1,9 +1,8 @@
-# bootstrap/check_stmt.yafl — Statement.check per kind, ported from the
-# check() methods in compiler/pyast/statement/. Message strings VERBATIM.
+# bootstrap/check_stmt.yafl — Statement.check, ported from the check() methods in
+# compiler/pyast/statement/. Message strings VERBATIM.
 #
-# LAYOUT: each node kind's own check lives with the rest of that node in
-# bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
-# helpers several node kinds share.
+# LAYOUT: each kind of statement checks itself, in bootstrap/nodes/statement/
+# (one file per kind, as pyast/); this file keeps what several of them share.
 namespace Bootstrap::Frontend::CheckStmt
 
 import System
@@ -11,16 +10,18 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
-import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
-import Bootstrap::Nodes::Statement::ClassDef
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
-
 
 # ── attributes ──────────────────────────────────────────────────────────────
 
@@ -39,33 +40,6 @@ fun attrValueOf(attributes: List<Attribute>, name: String): Expression|None
   ret match(firstWhere(attributes, (attr) => attr.name == name))
     (found: Attribute) => found.value
     () => None
-
-# The `[inline]` attribute (Python FunctionStatement.inline_mode): InlineAuto
-# unmarked, InlineEarly for `[inline]`, InlineAlways for `[inline(always)]`,
-# InlineNever for `[inline(never)]`, and None for any other argument, which
-# inlineErrs reports.
-fun funInlineMode(function: FunctionStatement): InlineMode|None
-  fun word(entry: TupleEntryExpression): InlineMode|None
-    if entry.name != "" || entry.spread
-      ret None
-
-    ret match(entry.value)
-      (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "always" => InlineAlways()
-      (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "never" => InlineNever()
-      () => None
-
-  fun argument(value: Expression): InlineMode|None
-    ret match(value)
-      (tuple: TupleExpression) if isEmpty(dropOne(tuple.expressions)) => match(head(tuple.expressions))
-        (only: TupleEntryExpression) => word(only)
-        () => None
-      () => None
-
-  if !hasAttr(function.attributes, "inline")
-    ret InlineAuto()
-  ret match(attrValueOf(function.attributes, "inline"))
-    (value: Expression) => argument(value)
-    () => InlineEarly()
 
 # `[test]`'s argument as its description and expected stdout, or None when it
 # is not one of `[test]`, `[test("d")]`, `[test("d", stdout = "s")]`,
@@ -96,65 +70,189 @@ fun testAttrParts(value: Expression|None): TestAttr|None
     () => None
 
 
-# ── writes after construction ───────────────────────────────────────────────
+# ── bindings ────────────────────────────────────────────────────────────────
 
-# A [capacity] field (classdef capacity_field).
-fun isCapacityField(statement: Statement): Bool
-  ret match(statement)
-    (binding: LetStatement) => hasAttr(binding.attributes, "capacity")
+fun _isLetAttribute(name: String): Bool
+  ret name == "terminal"
+      || name == "const"
+      || name == "lazy"
+      || name == "trait"
+      || name == "future"
+      || name == "linear"
+      || name == "final"
+      || name == "mutable"
+      || name == "ambient"
+      || name == "pinnable"
+      || name == "capacity"
+
+# The rules every binding shares, a let and a destructure alike (Python's
+# BindingStatement.check): `value` is its initialiser and `type` its declared type.
+fun bindingErrors(value: Expression|None, type: TypeSpec|None, attributes: List<Attribute>, wheres: List<TypeSpec>,
+    lineRef: LineRef, resolver: Resolver): Set<Diagnostic>
+  # Whether the initialiser does not fit the written type.
+  let mismatch = match(value, type)
+    (initial: Expression, want: TypeSpec) => match(initial.getType(resolver))
+      (actual: TypeSpec) => triFalse(assignableInScope(resolver, want, actual))
+      () => false
     () => false
+  if mismatch
+    ret oneErr(lineRef, "Incorrect type")
 
-# A write after construction needs a class that admits one (control.py
-# late_write_errors).
-fun lateWriteErrors(lineRef: LineRef, cls: ClassStatement, what: String): Set<Diagnostic>
-  ret hasAttr(cls.attributes, "pinnable") || hasAttr(cls.attributes, "mutable") ? noErrs()
-      : oneErr(lineRef,
-          $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(cls.name)}' is neither")
+  let valueErrors = match(value)
+    (initial: Expression) => initial.check(resolver, type)
+    () => noErrs()
+  ret valueErrors
+      |> (errors) => union(errors, checkSpecOpt(type, resolver))
+      |> (errors) => union(errors, _bindingAttributeErrors(attributes, lineRef, value))
+      |> (errors) => checkSpecs(wheres, resolver, errors)
+
+# The attribute rules every binding shares: a let, and a destructure.
+fun _bindingAttributeErrors(attributes: List<Attribute>, lineRef: LineRef, value: Expression|None): Set<Diagnostic>
+  fun argument(name: String, message: String): Set<Diagnostic>
+    ret attrValueOf(attributes, name) is Expression ? oneErr(lineRef, message) : noErrs()
+
+  fun constant(): Set<Diagnostic>
+    if !hasAttr(attributes, "const")
+      ret noErrs()
+    let errors = argument("const", "[const] takes no arguments")
+    ret match(value)
+      (written: Expression) if isLiteralValue(written) => errors
+      () => union(errors, oneErr(lineRef, "[const] requires a literal value"))
+
+  # An attribute that needs an initialiser to run later.
+  fun deferred(name: String): Set<Diagnostic>
+    if !hasAttr(attributes, name)
+      ret noErrs()
+    let errors = argument(name, $"[{name}] takes no arguments")
+    ret value is Expression ? errors : union(errors, oneErr(lineRef, $"[{name}] requires an initialiser"))
+
+  fun exclusive(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret hasAttr(attributes, "future") && hasAttr(attributes, "lazy")
+        ? union(errors,
+            oneErr(lineRef,
+                "[lazy] and [future] are mutually exclusive — a future IS lazy when the worker pool is busy; pick one"))
+        : errors
+
+  ret constant()
+      |> (errors) => union(errors, deferred("lazy"))
+      |> (errors) => union(errors, deferred("future"))
+      |> (errors) => exclusive(errors)
+      |> (errors) => union(errors, attrErrs(attributes, _isLetAttribute, lineRef, "a let"))
+
+# A parameter is a let, so it takes the attributes a let takes and no others, on
+# a function and on a class alike (base.py parameter_attribute_errors). The
+# parameters' own check never reaches them: they are the parameter list's
+# targets.
+fun parameterAttrErrs(parameters: DestructureStatement): Set<Diagnostic>
+  ret fold(parameters.flattened(), noErrs(),
+      (errors, binding) => union(errors, attrErrs(binding.attributes, _isLetAttribute, binding.lineRef, "a parameter")))
+
+
+# ── lists of statements ─────────────────────────────────────────────────────
 
 fun isUnitType(sp: TypeSpec): Bool
   ret match(sp)
     (tuple: TupleSpec) => isEmpty(tuple.entries)
     () => false
 
-fun branchChecks(statements: List<Statement>, resolver: Resolver, retTy: TypeSpec|None,
+fun branchChecks(statements: List<Statement>, resolver: Resolver, returnType: TypeSpec|None,
     errors: Set<Diagnostic>): Set<Diagnostic>
-  ret fold(statements, errors, (acc, statement) => union(acc, checkStmtKind(statement, resolver, retTy)))
+  ret fold(statements, errors, (sofar, statement) => union(sofar, statement.check(resolver, returnType)))
 
+# The lets of a scope inside a function (local_let_errors). A let is a binding,
+# so it has a value; and only a global declaration takes type parameters: a
+# let inside a function inherits the enclosing function's, as an inner
+# function does.
+fun localLetErrors(statements: List<Statement>): Set<Diagnostic>
+  fun valued(binding: BindingStatement): Set<Diagnostic>
+    ret binding.value() is None ? oneErr(binding.position(), "a let inside a function must have a value") : noErrs()
 
-# ── classes / enums / typealiases ───────────────────────────────────────────
+  fun ungeneric(binding: BindingStatement): Set<Diagnostic>
+    ret isEmpty(binding.generics()) ? noErrs()
+        : oneErr(binding.position(),
+            "only a global declaration takes type parameters — a let inside a function inherits the enclosing function's")
 
-fun classFields(cls: ClassStatement): List<Statement>
-  ret concat(flattenParams(cls.parameters), filter(cls.statements, (member) => member is LetStatement))
+  ret fold(statements, noErrs(), (errors, statement) => match(statement)
+    (binding: BindingStatement) => union(errors, union(valued(binding), ungeneric(binding)))
+    () => errors)
 
-fun arrayFieldsOf(fields: List<Statement>, found: List<Statement>): List<Statement>
-  ret concat(found, filter(fields, isArrayField))
+# No value vanishes silently (unused_binding_warnings): a binding `statements`
+# declare that none of `readers` and `values` reads discards its value into
+# the ether. In a pure language that is dead computation, and for an
+# effect-carrying value possibly a lost error. A `_`-prefixed name is the
+# explicit opt-out.
+fun unusedBindingWarnings(statements: List<Statement>, readers: List<Statement>,
+    values: List<Expression>): Set<Diagnostic>
+  let declared = bindingLets(statements)
+  if isEmpty(declared)
+    ret noErrs()
+  let inValues = fold(values, List<String>(), (names, value) => referencedNames(value, names))
+  let referenced = Set(walkStatements(readers, emptyResolver, inValues, referencedNamesWalk).state)
 
-fun fieldNamed(fields: List<Statement>, name: String): LetStatement|None
-  ret firstSome(fields, (field) => match(field)
-    (binding: LetStatement) if matchName(binding.name, name) => binding
-    () => None)
+  let unused = filter(declared,
+      (binding) => !startsWith(bareOfUnique(binding.name), "_") && !contains(referenced, binding.name))
+  ret Set(map(unused,
+      (binding) => Diagnostic(binding.lineRef, $"'{bareOfUnique(binding.name)}' is never used", true,
+          "unused-variable")))
 
-# A field may not reuse the name of a field declared at a parent level: a value
-# would then carry two different fields of that name. `above` maps each field
-# name declared above this level to its level.
-fun redeclaredFieldErrs(node: EnumStatement, above: Dict<String, String>, errors: Set<Diagnostic>): Set<Diagnostic>
-  let lets = flattenParams(node.parameters)
+# A let whose value needs itself on every evaluation can never produce one
+# (unevaluable_let_errors): `let a = a + 1`, or `let a = b` beside `let b = a`.
+# Only reads that happen on every path count (namesAlwaysRead): one inside a
+# lambda, a branch or a match arm may never run, and a cycle through it is
+# promoted to [lazy] by the let-order pass and may well work.
+#
+# Like an ambiguous name, such a let is an error only where it is read: a cycle
+# that nothing outside it reads is never evaluated. Each read from outside the
+# cycle — a sibling statement, a nested scope, and `readers` and `values`, the
+# statements and expressions beyond the sequence that see it (a block's value,
+# an `if`'s condition and branches) — is reported.
+fun unevaluableLetErrors(statements: List<Statement>, readers: List<Statement>,
+    values: List<Expression>): Set<Diagnostic>
+  let numbered = enumerate(statements)
+  # The position of the statement that binds each name.
+  let binders = fold(numbered, Dict<String, Int>(),
+      (found, one) => fold(bindingLets(listOf(one.item)), found,
+          (inner, binding) => put(inner, binding.name, one.position)))
+  if isEmpty(binders)
+    ret noErrs()
 
-  fun redeclared(acc: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
-    ret match(statement)
-      (binding: LetStatement) => match(get(above, simpleName(binding.name)))
-        (level: String) => add(acc,
-            Diagnostic(binding.lineRef,
-                $"Field '{bareOfUnique(binding.name)}' is already declared on {bareOfUnique(level)}"))
-        () => acc
-      () => acc
+  # What each statement's value always reads, by the position of the statement
+  # binding it: the edges of the cycle search, and its self-loops.
+  fun neededBy(one: (position: Int, item: Statement)): (position: Int, needs: Set<Int>)
+    fun binder(found: Set<Int>, name: String): Set<Int>
+      ret match(get(binders, name))
+        (position: Int) => add(found, position)
+        () => found
 
-  fun declared(levels: Dict<String, String>, statement: Statement): Dict<String, String>
-    ret match(statement)
-      (binding: LetStatement) => put(levels, simpleName(binding.name), node.name)
-      () => levels
+    let reads = one.item is BindingStatement ? namesAlwaysRead(one.item) : Set<String>()
+    ret (position = one.position, needs = fold(reads, Set<Int>(), binder))
 
-  let here = fold(lets, above, declared)
-  ret fold(node.variants, fold(lets, errors, redeclared), (acc, variant) => match(variant)
-    (child: EnumStatement) => redeclaredFieldErrs(child, here, acc)
-    () => acc)
+  let needed = map(numbered, neededBy)
+  let edges = fold(needed, Dict<String, List<String>>(),
+      (found, one) => put(found, $"{one.position}", map(sort(one.needs), (position) => $"{position}")))
+  let selfLoops = Set(map(filter(needed, (one) => contains(one.needs, one.position)), (one) => $"{one.position}"))
+
+  fun cyclic(component: List<String>): Bool
+    ret !exactly(component, 1) || any(component, (position) => contains(selfLoops, position))
+
+  fun errorsOf(component: List<String>): Set<Diagnostic>
+    let members = Set(component)
+    let split = partition(numbered, (one) => contains(members, $"{one.position}"))
+    let cycleNames = map(split.yes, (one) => one.item) |> (cycle) => namesOf(bindingLets(cycle))
+    let written = sort(map(cycleNames, bareOfUnique))
+    let outside = concat(map(split.no, (one) => one.item), readers)
+
+    fun error(reference: NamedExpression): Diagnostic
+      let others = filter(written, (name) => name != bareOfUnique(reference.name))
+      let quoted = map(others, (name) => $"'{name}'")
+      let through = isEmpty(others) ? "" : $", through {join(quoted, ", ")}"
+      ret Diagnostic(reference.lineRef,
+          $"'{bareOfUnique(reference.name)}' can never be evaluated: its value needs itself{through}")
+
+    ret flatMap(values, (value) => nameReferences(value, cycleNames))
+        |> (inValues) => concat(inValues, flatMap(outside, (reader) => nameReferences(reader, cycleNames)))
+        |> (references) => Set(map(references, error))
+
+  ret stronglyConnectedComponents(map(numbered, (one) => $"{one.position}"), edges)
+      |> (components) => filter(components, cyclic)
+      |> (components) => fold(components, noErrs(), (errors, component) => union(errors, errorsOf(component)))

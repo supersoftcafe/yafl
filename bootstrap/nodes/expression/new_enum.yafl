@@ -4,7 +4,6 @@ namespace Bootstrap::Nodes::Expression
 import System
 import System::Containers
 
-import Bootstrap::Ast::EnumTree
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
@@ -13,6 +12,7 @@ import Bootstrap::Format::Layout
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -53,8 +53,8 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   # stale copy).
   fun getType(resolver: Resolver): TypeSpec|None
     ret match(findEnum(resolver, rootName))
-      (root: EnumStatement) => match(findVariant(root, leafName))
-        (found: VariantAt) => found.vaNode.enumSpec
+      (root: EnumStatement) => match(root.findVariant(leafName))
+        (found: VariantFound) => found.declaration.enumSpec
         () => root.enumSpec
       () => None
 
@@ -62,20 +62,21 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
   # argument node owns any boxing toward it, and the constructed value owns its
   # own conversion to the receiver.
   fun compile(resolver: Resolver, expected: TypeSpec|None): ExprOut
-    fun fieldsOfLeaf(root: EnumStatement): List<Statement>
-      ret match(asEnumVariant(root.enumSpec))
-        (spec: EnumSpec) if contains(spec.allLeafNames, leafName) => forceNth(collectLeafFieldSets(root, List()),
+    fun fieldsOfLeaf(root: EnumStatement): List<LetStatement>
+      ret match(root.enumSpec)
+        (spec: EnumSpec) if contains(spec.allLeafNames, leafName) => forceNth(root.leafFields(),
             indexOfString(spec.allLeafNames, leafName))
         () => List()
 
     let leafFields = match(soleItem(findType(resolver, rootName)))
-      (found: Found) => match(found.statement)
-        (root: EnumStatement) => fieldsOfLeaf(root)
-        (other: Statement) => List<Statement>()
-      () => List<Statement>()
+      (:Found(statement = root: EnumStatement)) => fieldsOfLeaf(root)
+      () => List<LetStatement>()
+
+    fun fieldType(name: String): TypeSpec|None
+      ret firstWhere(leafFields, (field) => field.name == name) ?> (field: LetStatement) => field.declaredType
 
     let out = fold(fieldArguments, (arguments = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
-        (sofar, argument) => argument.value.compile(resolver, letTypeOf(letNamed(leafFields, argument.name)))
+        (sofar, argument) => argument.value.compile(resolver, fieldType(argument.name))
             |> (compiled) => (arguments = append(sofar.arguments, with argument(value = compiled.expression)),
                 globals = concat(sofar.globals, compiled.globals), hints = mergeHints(sofar.hints, compiled.hints)))
 
@@ -129,7 +130,7 @@ class NewEnumExpression(lineRef: LineRef, rootName: String, leafName: String, fi
 
     ret match(findEnum(resolver, rootName))
       (root: EnumStatement) => match(root.enumSpec)
-        (rootSpec: TypeSpec) => construct(rootSpec)
+        (rootSpec: EnumSpec) => construct(rootSpec)
         () => emptyBundle() # unreachable: compile always fills enumSpec before generate
       () => emptyBundle() # unreachable
 

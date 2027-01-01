@@ -1,68 +1,23 @@
-# bootstrap/gettype.yafl — get_type for STATEMENTS, ported from the get_type
-# methods in compiler/pyast/statement/.
+# bootstrap/gettype.yafl — what several nodes share for get_type. Each kind of
+# expression and statement says its own type, in bootstrap/nodes/ (one file per
+# kind, as pyast/).
 #
-# Nothing here caches. A statement's type is DERIVED from the statement each
-# time it is asked for — that is what lets the compile fixpoint use plain
-# structural equality of the AST as its termination test (see equality.yafl):
-# the tree is the whole state, and every type is a function of it.
-#
-# LAYOUT: each node kind's own get_type lives with the rest of that node in
-# bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
-# helpers several node kinds share.
+# Nothing here caches. A type is DERIVED from the node and the resolver every time
+# it is asked for: that is what lets the compile fixpoint use plain structural
+# equality of the AST as its termination test (see equality.yafl). The tree is
+# the whole state, and every type is a function of it.
 namespace Bootstrap::Resolve::GetType
 
 import System
 import System::Containers
 
-import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 
-# A destructure IS a tuple type, a nested destructure an entry of its own, and
-# this is where a parameter's `= literal` default surfaces, into the
-# CallableSpec that every call site sees.
-fun destructureType(destructure: DestructureStatement): TupleSpec
-  fun entry(entries: List<TupleEntrySpec>, target: Statement): List<TupleEntrySpec>
-    ret match(target)
-      (binding: LetStatement) => append(entries,
-          TupleEntrySpec(binding.name, binding.declaredType, binding.defaultValue))
-      (inner: DestructureStatement) => append(entries,
-          TupleEntrySpec(inner.name, destructureType(inner), inner.defaultValue))
-      () => entries
-
-  ret TupleSpec(destructure.lineRef, fold(destructure.targets, List<TupleEntrySpec>(), entry))
-
-# A function is a callable over its parameter tuple.
-fun funType(function: FunctionStatement): TypeSpec
-  ret CallableSpec(function.lineRef, paramsTuple(function.parameters), function.returnType)
-
-# The parameter tuple of a fun or class param list. A class's parameters are
-# its STRUCTURAL type, which is what a [final] class member of a union is
-# represented as (see conversions).
-fun paramsTuple(parameters: Statement): TypeSpec
-  ret match(parameters)
-    (destructure: DestructureStatement) => destructureType(destructure)
-    () => TupleSpec(parameters.lineRef, List())
-
-# The type a statement DECLARES, if it declares one.
-fun stmtType(statement: Statement): TypeSpec|None
-  ret match(statement)
-    (function: FunctionStatement) => funType(function)
-    (binding: LetStatement) => binding.declaredType
-    (destructure: DestructureStatement) => destructureType(destructure)
-    () => None
-
-
-# ── expressions ─────────────────────────────────────────────────────────────
-# get_type over Expression. Nothing is cached: a type is DERIVED from the node and
-# the resolver every time it is asked for. That is what lets the fixpoint use
-# structural equality of the AST as its termination test: the tree is the whole
-# state (see equality).
-#
 # `None` means "not knowable YET", never "no type": an unresolved name, a call
 # whose callee has not resolved, a lambda not yet inferred. The fixpoint asks
 # again next pass.
@@ -95,9 +50,9 @@ fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|N
   # search can't give a trustworthy type yet.
   fun classMember(cls: ClassSpec): TypeSpec|None
     fun member(declared: ClassStatement): TypeSpec|None
-      let found = classFindData(declared, resolver, name)
+      let found = declared.findMember(resolver, name)
       ret match(soleItem(found))
-        (sole: Found) if found.complete => substituteClassTypeParams(resolver, cls, declared, stmtType(sole.statement))
+        (sole: Found) if found.complete => substituteClassTypeParams(resolver, cls, declared, sole.statement.getType())
         () => None
 
     ret match(soleItem(findType(resolver, cls.name)))
@@ -118,9 +73,4 @@ fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|N
     (tuple: TupleSpec) => entry(tuple.entries)
     (cls: ClassSpec) => classMember(cls)
     (enumeration: EnumSpec) => enumField(enumeration)
-    () => None
-
-fun arrayElemOf(statement: Statement): TypeSpec|None
-  ret match(statement)
-    (:LetStatement(declaredType = field: ArrayFieldSpec)) => field.element
     () => None

@@ -28,6 +28,8 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Interfaces
+import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
@@ -53,46 +55,25 @@ fun scopeResolver(statement: Statement, resolver: Resolver): Resolver
   # The statement's ImportGroup paths, plus its OWN namespace, which comes
   # after its imports: the search order is the list's order.
   fun scopes(): List<String>
-    let imported = importPaths(stmtImports(statement), List())
-    let own = ownNamespace(stmtName(statement))
+    let imported = importPaths(statement.importsInScope(), List())
+    let own = ownNamespace(statement.declaredName())
     ret own == "" || contains(imported, own) ? imported : append(imported, own)
 
   let found = scopes()
-  let scoped = isEmpty(found) ? resolver : RScopes(resolver, found, ownNamespace(stmtName(statement)))
+  let scoped = isEmpty(found) ? resolver : RScopes(resolver, found, ownNamespace(statement.declaredName()))
   # A TOP-LEVEL let's initialiser resolves like a function body (Python:
   # __stmt_scope_resolver calls _initialiser_resolver on a LetStatement): its
   # generic type params plus the trait/operator scope. A block-scoped let gets
   # NEITHER: it never passes through here, and its compile adds none.
   ret match(statement)
-    (binding: BindingStatement) => traitScope(binding.traitParameters,
-        genScope(binding.typeParameters, binding.traitParameters, scoped))
+    (binding: BindingStatement) => traitScope(binding.wheres(), genScope(binding.generics(), binding.wheres(), scoped))
     () => scoped
 
-fun stmtImports(statement: Statement): List<Statement>
-  ret match(statement)
-    (named: NamedStatement) => named.imports ?? List<Statement>()
-    () => List<Statement>()
-
-# The import paths in `statements`, after `paths`, each once.
-fun importPaths(statements: List<Statement>, paths: List<String>): List<String>
-  fun step(acc: (paths: List<String>, seen: Set<String>),
-      statement: Statement): (paths: List<String>, seen: Set<String>)
-    ret match(statement)
-      (imported: ImportStatement) => contains(acc.seen, imported.path) ? acc
-          : (paths = append(acc.paths, imported.path), seen = add(acc.seen, imported.path))
-      () => acc
-
-  let walked = fold(statements, (paths = paths, seen = Set(paths)), step)
-  ret walked.paths
-
-fun classScope(cls: ClassStatement, resolver: Resolver): Resolver
-  ret genScope(cls.typeParameters, cls.traitParameters, resolver)
-
-fun enumScope(enumeration: EnumStatement, resolver: Resolver): Resolver
-  ret genScope(enumeration.typeParameters, List(), resolver)
-
-fun typealiasScope(alias: TypeAliasStatement, resolver: Resolver): Resolver
-  ret genScope(alias.typeParameters, alias.traitParameters, resolver)
+# The import paths in `imports`, after `paths`, each once.
+fun importPaths(imports: List<ImportStatement>, paths: List<String>): List<String>
+  ret fold(imports, (paths = paths, seen = Set(paths)),
+      (sofar, imported) => contains(sofar.seen, imported.path) ? sofar
+          : (paths = append(sofar.paths, imported.path), seen = add(sofar.seen, imported.path))).paths
 
 
 # ── generic type params ─────────────────────────────────────────────────────
@@ -117,41 +98,16 @@ fun genNames(typeParameters: List<GenericParameter>, acc: List<String>): List<St
 
 # ── locals ──────────────────────────────────────────────────────────────────
 
-# A function's parameters, and a block's own lets.
-fun localScope(lets: List<Statement>, resolver: Resolver): Resolver
-  ret isEmpty(lets) ? resolver : RData(resolver, _letFounds(lets, List()))
-
-fun _letFounds(statements: List<Statement>, founds: List<Found>): List<Found>
-  ret fold(statements, founds, (acc, statement) => match(statement)
-    (binding: LetStatement) => append(acc, Found(binding.name, statement, ScLocal()))
-    # A NESTED FUNCTION binds a name in its block, exactly as a let does: a
-    # `[tail] loop` helper must be visible to its siblings and to the body.
-    (function: FunctionStatement) => append(acc, Found(function.name, statement, ScLocal()))
-    (destructure: DestructureStatement) => _letFounds(destructure.targets, acc)
-    () => acc)
-
-# The lets a parameter list introduces: a destructure's targets ARE the
-# parameters.
-fun paramLets(params: Statement): List<Statement>
-  ret match(params)
-    (destructure: DestructureStatement) => destructure.targets
-    (:LetStatement) => listOf(params)
-    () => List()
-
-# Python's __body_resolver: the trait layer (top level only), then every
-# parameter, flattened as parameters.flatten() walks nested destructures.
-fun funBodyScope(function: FunctionStatement, resolver: Resolver): Resolver
-  ret localScope(flattenParams(function.parameters),
-      function.isNested ? resolver : traitScope(function.traitParameters, resolver))
-
-# The scope a function's BODY sees, built from the scope its DECLARATION sees.
-fun paramBodyScope(function: FunctionStatement, resolver: Resolver): Resolver
-  ret funBodyScope(function, genScope(function.typeParameters, function.traitParameters, resolver))
-
-# What an `if`'s condition and both branches see: its leading lets
-# (IfStatement.scope). Every pass that walks an `if` with a scope builds it here.
-fun ifScope(conditional: IfStatement, resolver: Resolver): Resolver
-  ret localScope(conditional.lets, resolver)
+# Returns `resolver` with the names that `statements` bind: the lets, each name of
+# a destructure, such as a parameter list, on its own, and the functions. A
+# NESTED FUNCTION binds a name in its block, exactly as a let does: a
+# `[tail] loop` helper must be visible to its siblings and to the body.
+fun localScope(statements: List<Statement>, resolver: Resolver): Resolver
+  let bound = flatMap(statements, (statement) => match(statement)
+    (binding: BindingStatement) => map(binding.flattened(), (one) => Found(one.name, one, ScLocal()))
+    (function: FunctionStatement) => listOf(Found(function.name, function, ScLocal()))
+    () => List())
+  ret isEmpty(bound) ? resolver : RData(resolver, bound)
 
 # A block's statements bind names for the whole block: a block-scoped `let` is
 # visible to the statements after it AND to the block's value.
@@ -250,7 +206,7 @@ fun membersOf(cls: ClassSpec, own: List<String>, query: String, resolver: Resolv
 
     ret match(get(table.mtRows, query))
       (row: MergedRow) => Findings(map(row.mrEntries,
-          (entry) => Found(stmtName(entry.meStmt), entry.meStmt, ScTrait(), instantiated(entry.mePattern),
+          (entry) => Found(entry.meStmt.declaredName(), entry.meStmt, ScTrait(), instantiated(entry.mePattern),
               entry.meOwner, own)), row.mrComplete)
       () => table.mtAbsentInc ? incompleteFindings : emptyFindings
 

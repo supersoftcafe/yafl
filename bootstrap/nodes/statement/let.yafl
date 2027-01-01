@@ -1,0 +1,289 @@
+# The Python compiler's version is in pyast/statement/lets.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::StaticValue
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Frontend::GenerateStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ast::LazyThunks
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
+
+# A `let` gives a name to a value, as in `let width: Int = 5`. So does a parameter, and a field of a class or an enum.
+# `declaredType` is the type that was written or, if none was, the one that `compile` works out, and `typeInferred` is
+# then true. `arrayLength` is only for a field that is an array, such as `items: Int[count]`: the name `count`.
+class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement>|None, attributes: List<Attribute>,
+    typeParameters: List<GenericParameter>, traitParameters: List<TypeSpec>, defaultValue: Expression|None,
+    declaredType: TypeSpec|None, typeInferred: Bool, arrayLength: String, nameAt: LineRef): BindingStatement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Let"
+
+  fun label(): String
+    ret $"{name}|{attributeLabels(attributes)}|{genericLabels(typeParameters)}|{typeLabel(declaredType)}"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (binding: LetStatement) => name == binding.name
+          && arrayLength == binding.arrayLength
+          && sameAttributes(attributes, binding.attributes)
+          && sameGenerics(typeParameters, binding.typeParameters)
+          && eqSpecOpt(declaredType, binding.declaredType)
+          && sameExpression(defaultValue, binding.defaultValue)
+          && eqSpecs(traitParameters, binding.traitParameters)
+          && samePlace(lineRef, binding.lineRef)
+          && sameImports(imports, binding.imports)
+      () => false
+
+  fun children(): List<Child>
+    ret concat(expressionChildren(listOfSome(defaultValue)),
+        typeChildren(concat(listOfSome(declaredType), traitParameters)))
+
+  fun withChildren(replacements: List<Child>): Statement
+    let types = splitTypes(declaredType, typesOf(replacements))
+    ret with this(defaultValue = head(expressionsOf(replacements)), declaredType = types.own,
+        traitParameters = types.wheres)
+
+  fun declaredName(): String
+    ret name
+
+  fun namePosition(): LineRef
+    ret nameAt
+
+  fun hasAttribute(name: String): Bool
+    ret hasAttr(attributes, name)
+
+  fun generics(): List<GenericParameter>
+    ret typeParameters
+
+  fun wheres(): List<TypeSpec>
+    ret traitParameters
+
+  fun importsInScope(): List<ImportStatement>
+    ret imports ?? List()
+
+  fun getType(): TypeSpec|None
+    ret declaredType
+
+  fun value(): Expression|None
+    ret defaultValue
+
+  fun flattened(): List<LetStatement>
+    ret listOf(this)
+
+  fun withAttribute(attribute: Attribute): Statement
+    ret with this(attributes = append(attributes, attribute))
+
+  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
+    ret with this(name = prefix + name, imports = imports)
+
+  fun specialised(name: String, _arguments: List<TypeSpec>): Statement
+    ret with this(name = name, typeParameters = List())
+
+  fun renamed(names: Dict<String, String>): Statement|None
+    ret get(names, name) ?> (kept: String) => with this(name = kept)
+
+  fun given(value: Expression, attributes: (:List<Attribute>): List<Attribute>, type: TypeSpec|None): BindingStatement
+    ret with this(defaultValue = value, attributes = attributes(this.attributes), declaredType = declaredType ?? type)
+
+  fun receiving(type: TypeSpec|None, resolver: Resolver): BindingStatement
+    ret with this(declaredType = inferType(declaredType, type, hasDeclaredType(), resolver),
+        typeInferred = hasDeclaredType() ? typeInferred : true)
+
+  # Returns true if its type was written, and not worked out by an earlier pass. A type that was written stays.
+  fun hasDeclaredType(): Bool
+    ret declaredType is TypeSpec && !typeInferred
+
+  # Returns the type of its elements if it is an array field, such as `items: Int[count]`, or None if it is not.
+  fun elementType(): TypeSpec|None
+    ret match(declaredType)
+      (array: ArrayFieldSpec) => array.element
+      () => None
+
+  # Compile the initialiser against the declared type (so the RHS knows what it is converging toward), compile the type,
+  # then EITHER refine a declared type (holes only) OR widen an inferred one. The generic and trait scope of a TOP-LEVEL
+  # let is supplied by the caller (scopeResolver, Python's _initialiser_resolver); a block-scoped let adds none, exactly
+  # as LetStatement.compile adds none.
+  fun compile(resolver: Resolver, _returnType: TypeSpec|None): CompiledStatement
+    let written = compileSpecOpt(declaredType, resolver)
+    let value = compileExprOpt(defaultValue, resolver, specOf(written))
+    let wheres = compileParams(traitParameters, resolver)
+    # A value that cannot say all it will yet (a name in it did not resolve this
+    # pass) must not be stored: its type is only the part that did, and refinement
+    # only ever widens, so it would latch.
+    let settled = !isUnsettled(hintsOf(value))
+    let finalType = settled ? inferType(specOf(written), typeOfExpr(value, resolver), hasDeclaredType(), resolver)
+        : specOf(written)
+    ret CompiledStatement(with this(declaredType = finalType, defaultValue = exprOf(value),
+        traitParameters = wheres.psSpecs, typeInferred = settled && !hasDeclaredType() || typeInferred),
+        globalsOfSpec(written)
+            |> (globals) => concat(globalsOf(value), globals)
+            |> (globals) => concat(globals, wheres.psGlobals), hintsOf(value))
+
+  fun check(resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    ret bindingErrors(defaultValue, declaredType, attributes, traitParameters, lineRef, resolver)
+
+  # A [lazy] or [future] let is handled out of band, by generateStatements' two-phase emission; any other call site is a
+  # bug (Python raises RuntimeError).
+  fun generate(resolver: Resolver, _returnType: TypeSpec|None): OperationBundle
+    if isDeferred()
+      ret bundleOp1(AbortOperation(Dict(),
+          "[lazy] let reached LetStatement.generate directly — only generateStatements' two-phase emission may generate it"))
+    let value = withPrefix(generateOptional(defaultValue, resolver, declaredType), "expr")
+    ret bundleJoin(value, unpackedFrom(mustResult(value), resolver))
+
+  fun unpackedFrom(from: RValue, resolver: Resolver): OperationBundle
+    let variable = StackVariable(specGenerateOpt(declaredType, resolver), name)
+    ret bundleFull(listOf(variable), arrayOf<Operation>(MoveOperation(Dict(), variable, from, false)), None)
+
+  # Generates the stub of a [lazy] or [future] let. It is made at the start of the block, so that another lazy let there
+  # that refers to this one finds an object to hold on to.
+  fun generateStub(resolver: Resolver): OperationBundle
+    let className = stubClassName(specGenerateOpt(declaredType, resolver))
+    let stub = StackVariable(DataPointerType(false), name)
+    let flag = ObjectField(DataPointerType(false), stub, className, "flag", None, true, false)
+    let closure = ObjectField(FunctionPointerType(false, false), stub, className, "closure", None, true, false)
+    let operations = arrayOf<Operation>(NewObjectOperation(Dict(), className, stub, None, false),
+        MoveOperation(Dict(), flag, NullPointer(), false),
+        MoveOperation(Dict(), closure, ZeroOf(FunctionPointerType(false, false)), false))
+    ret bundleFull(listOf(stub), operations, None)
+
+  # Generates what fills that stub, at the place of the let itself. The lambdas pass has already turned the value into a
+  # function without arguments.
+  fun generateFill(resolver: Resolver): OperationBundle
+    let valueType = specGenerateOpt(declaredType, resolver)
+    let closure = withPrefix(generateOptional(defaultValue, resolver, None), "closure")
+    let stub = StackVariable(DataPointerType(false), name)
+    let slot = ObjectField(FunctionPointerType(false, false), stub, stubClassName(valueType), "closure", None, false,
+        false)
+    let move = MoveOperation(Dict(), slot, mustResult(closure), false)
+
+    # `[future]`: hand the populated stub to the worker pool. Must follow the
+    # closure move — a worker may fire immediately.
+    fun posted(): OperationBundle
+      let discard = StackVariable(DataPointerType(false), "$sv_future_discard")
+      let runner = GlobalFunction(futureRunnerName(valueType), stub, false, None, false, false)
+      let post = RuntimeInvoke("future_post", NewStruct(listOf(NamedValue("cb", runner))), DataPointerType(false))
+      ret bundleFull(listOf(discard), arrayOf<Operation>(move, MoveOperation(Dict(), discard, post, true)), None)
+
+    ret bundleJoin(closure, hasAttribute("future") ? posted() : bundleOp1(move))
+
+  # Generates its field in the object of a class or of an enum's variant.
+  fun generateField(resolver: Resolver): StructMember
+    ret StructMember(name, specGenerateOpt(declaredType, resolver))
+
+  fun globalCodegen(resolver: Resolver): Application
+    let type = specGenerateOpt(declaredType, resolver)
+
+    # A static Lazy$<irmangle> stub whose closure points at the lifted
+    # captureless init function (the lambdas pass guarantees the right-hand side
+    # is a single fun_t value by now).
+    fun lazy(): Global
+      let closure = match(defaultValue)
+        (value: Expression) => mustResult(value.generate(resolver))
+        () => NullPointer() # unreachable: [lazy] requires an initialiser
+      let stub = NewStruct(listOf(NamedValue("flag", NullPointer()), NamedValue("closure", closure),
+          NamedValue("value", ZeroOf(type))))
+      ret Global(name, DataPointerType(false), stub, stubClassName(type))
+
+    # Neither lazy nor static: lower_lazy_lets did not promote it, so the
+    # initialiser is a single pure value.
+    fun plain(): Global
+      ret match(defaultValue)
+        (value: Expression) => Global(name, type, mustResult(value.generateTo(resolver, declaredType)), None)
+        () => Global(name, type, None, None)
+
+    ret fold(isDeferred() ? listOf(lazy()) : staticPlan(resolver, List()) ?? listOf(plain()), emptyApp, appPutGlobal)
+
+  # Returns the global variables that make it a C static, its own last, or None if working out its value takes code: it
+  # then becomes [lazy] (lower_lazy_lets.yafl). ONE routine decides and emits, so the two cannot disagree (Python's own
+  # rule). `chasing` are the lets whose values led here, so that a cycle of them ends.
+  fun staticPlan(resolver: Resolver, chasing: List<String>): List<Global>|None
+    # The let's own global comes after the ones its initialiser needed.
+    fun finished(initialiser: StaticInitialiser): List<Global>|None
+      ret match(initialiser.value)
+        (value: RValue) if isStaticLeaf(value) => append(initialiser.globals,
+            Global(name, specGenerateOpt(declaredType, resolver), value, None))
+        () => None
+
+    if contains(chasing, name)
+      ret None
+    ret match(defaultValue, declaredType)
+      # A declared type still holding an unresolved NAME cannot be emitted.
+      (value: Expression, type: TypeSpec) if !containsNamedSpec(type) => finished(value.staticValue(resolver,
+          prepend(name, chasing), $"{name}$static"))
+      () => None
+
+  fun layout(): Doc
+    ret whereDoc(cat(text("let "), targetLayout()), traitParameters)
+
+  fun targetLayout(): Doc
+    ret cat(attributesDoc(attributes), text(bareOf(name)), genericsDoc(typeParameters), _typeDoc(),
+        initialiserDoc(defaultValue))
+
+  fun _typeDoc(): Doc
+    ret match(declaredType)
+      (array: ArrayFieldSpec) => cat(text(": "), typeDoc(array.element), text($"[{array.lengthField}]"))
+      (type: TypeSpec) => cat(text(": "), typeDoc(type))
+      () => nothing()
+
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    let checked = isDeferred() ? _deferredErrors(owed, resolver, errors) : errors
+
+    ret match(defaultValue)
+      (value: Expression) => value.countUses(owed, scope, resolver, checked)
+      () => Uses(Dict(), checked)
+
+  # `[lazy]` lets defer their value into a closure that memoises it across
+  # forces: a linear value held in the stub would be readable many times, and
+  # a linear binding captured by the closure falls under the "captured by a
+  # nested function or lambda" rule. Both are rejected at the declaration.
+  # `[future]` differs: a linear PAYLOAD makes the binding itself linear, so
+  # its single read is the consumption and the thunk runs exactly once (claim
+  # protocol — on the worker or the reader). Under that guarantee its linear
+  # CAPTURES are consumed exactly once too. Without a linear payload the
+  # guarantee lapses — an unread future is only a warning, and on the
+  # degraded-lazy path its thunk never runs — so its captures fall back to the
+  # lazy rejection.
+  fun _deferredErrors(owed: Dict<String, Owed>, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    let isLinear = carriesLinearity(declaredType, resolver)
+    let held = isLinear && !hasAttribute("future")
+        ? add(errors,
+            Diagnostic(lineRef,
+                $"[lazy] let '{name}' may not hold a linear value — the stub memoises across forces, so multiple reads would yield the same linear instance"))
+        : errors
+    ret match(defaultValue)
+      (value: Expression) if !(hasAttribute("future") && isLinear) => checkCapture(value, owed, lineRef, held)
+      () => held
+
+  # A global linear value can never be discharged.
+  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+    ret carriesLinearity(declaredType, resolver)
+        ? add(errors, Diagnostic(lineRef, "linear value not allowed in a global let"))
+        : errors

@@ -1,0 +1,68 @@
+# The Python compiler's version is in pyast/statement/control.py.
+namespace Bootstrap::Nodes::Statement
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# An action is an expression on a line of its own, such as `print("ready")`. It is there for what it does: its value is
+# thrown away.
+class ActionStatement(lineRef: LineRef, action: Expression): Statement
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "Action"
+
+  fun equals(other: Statement): Bool
+    ret match(other)
+      (performed: ActionStatement) => action.equals(performed.action) && samePlace(lineRef, performed.lineRef)
+      () => false
+
+  fun children(): List<Child>
+    ret expressionChildren(listOf(action))
+
+  fun withChildren(replacements: List<Child>): Statement
+    ret with this(action = expressionOf(replacements))
+
+  fun compile(resolver: Resolver, _returnType: TypeSpec|None): CompiledStatement
+    let compiled = action.compile(resolver, None)
+    ret CompiledStatement(with this(action = compiled.expression), compiled.globals, compiled.hints)
+
+  # No value vanishes silently: a statement-position expression discards its
+  # result. Unit carries nothing and is fine; anything else warns.
+  fun check(resolver: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
+    let errors = action.check(resolver, None)
+    ret match(action.getType(resolver))
+      (actual: TypeSpec) if !isUnitType(actual) => add(errors,
+          Diagnostic(lineRef, "statement value is discarded — bind it to '_' to discard explicitly", true,
+              "discarded-value"))
+      () => errors
+
+  fun generate(resolver: Resolver, _returnType: TypeSpec|None): OperationBundle
+    ret action.generate(resolver)
+
+  fun layout(): Doc
+    ret expressionDoc(action)
+
+  # It may consume a linear binding (`io.close()`). A FRESH linear value produced
+  # and dropped leaks.
+  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+    let counted = action.countUses(owed, scope, resolver, errors)
+    ret isLinearValue(action, scope, resolver)
+        ? with counted(errors = add(counted.errors,
+            Diagnostic(lineRef, "linear value is discarded; bind it and consume it")))
+        : counted

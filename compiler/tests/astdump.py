@@ -92,9 +92,6 @@ def dump(statements) -> str:
             walk_pattern(f.pattern, depth + 1)
 
     def walk_expr(x, depth: int):
-        if x is None:
-            line(depth, "None", None, "")
-            return
         if isinstance(x, e.IntegerExpression):
             line(depth, "Int", x, f"{x.value}:{x.precision}:{x.text!r}")
         elif isinstance(x, e.FloatExpression):
@@ -210,7 +207,8 @@ def dump(statements) -> str:
             line(depth, "Fun", st,
                  f"{st.name}|{_attrs(st.attributes)}|{gens}|{_ty(st.return_type)}|{wheres}")
             walk_stmt(st.parameters, depth + 1)
-            walk_expr(st.body, depth + 1)
+            if st.body is not None:
+                walk_expr(st.body, depth + 1)
         elif isinstance(st, s.DestructureStatement):
             line(depth, "Destructure", st, f"{st.name}|{_attrs(st.attributes)}|{_ty(st.declared_type)}")
             for sub in st.targets:
@@ -219,7 +217,8 @@ def dump(statements) -> str:
             gens = ",".join(g.name for g in st.type_params)
             line(depth, "Let", st,
                  f"{st.name}|{_attrs(st.attributes)}|{gens}|{_ty(st.declared_type)}")
-            walk_expr(st.default_value, depth + 1)
+            if st.default_value is not None:
+                walk_expr(st.default_value, depth + 1)
         elif isinstance(st, s.ClassStatement):
             kind = "Interface" if st.is_interface else "Class"
             gens = ",".join(g.name for g in st.type_params)

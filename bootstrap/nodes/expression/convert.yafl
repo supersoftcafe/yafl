@@ -8,6 +8,7 @@ import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::StaticValue
 import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
@@ -89,6 +90,14 @@ class ConvertExpression(lineRef: LineRef, inner: Expression, target: TypeSpec): 
 
   fun label(): String
     ret typeLabel(target)
+
+  # Returns the value converted, if that takes no instructions either.
+  fun staticValue(resolver: Resolver, chasing: List<String>, name: String): StaticInitialiser
+    let source = inner.staticValue(resolver, chasing, name)
+    ret match(source.value)
+      (value: RValue) => with source(value = staticOf(emitConversion(value, inner.getType(resolver), getType(resolver),
+          resolver)).value)
+      () => notStatic
 
   fun layout(): Doc
     ret expressionDoc(inner)
