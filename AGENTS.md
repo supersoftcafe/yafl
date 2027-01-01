@@ -45,6 +45,21 @@ Revert what you cannot justify, then run the tests that cover the change.
 - **Tests** of behaviour are YAFL `[test]`s ([where they go](#commands)), and never depend on timing.
 - **Text** is British English; comments say why, not what. YAFL layout is [docs/style.md](docs/style.md).
 
+### Commit messages
+
+- **Say simply what changed**, and why if that is not obvious. Leave out the deep details: they belong in the pull
+  request or in the code.
+- **Write correct English**, in whole sentences with their articles and verbs, as you would to a colleague. Do not write
+  in telegraphic fragments.
+- **The title** is one short line. Most commits need only one to three more sentences, after a blank line.
+- **Do not sign off as Claude** or any other tool: no `Co-Authored-By` line, no session link and no "Generated with".
+
+```
+Remove the [final] attribute from all classes
+
+A class cannot be inherited from, so the attribute had no purpose there.
+```
+
 ## Commands
 
 **Build** the runtime, the staged `System` library (`build/stage`) and the port (`build/yaflc`), which the commands
