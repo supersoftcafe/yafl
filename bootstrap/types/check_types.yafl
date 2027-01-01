@@ -1,7 +1,6 @@
-# bootstrap/check_types.yafl — TypeSpec.check per kind, ported from
-# pyast/typespec/specs.py, plus the shared default-value rule and
-# check_caller_type_params (base.py). Every message string is copied VERBATIM:
-# the contract diffs the printed diagnostics byte for byte.
+# What the checks of the types share: the rules for a default value and for the types given to generics
+# (check_caller_type_params in base.py). How each kind is checked is in its class in bootstrap/nodes/type/. Every
+# message is the same as Python's, as the tests compare them.
 namespace Bootstrap::Types::CheckTypes
 
 import System
@@ -9,15 +8,13 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
-import Bootstrap::Frontend::Checks
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
-import Bootstrap::Types::CompileTypes
 
 # One diagnostic. `isWarning` mirrors Error.severity ("warning" reports and
 # continues; anything else fails the build). `category` mirrors
@@ -33,71 +30,13 @@ fun oneErr(lineRef, msg) => add(Set(), Diagnostic(lineRef, msg))
 
 # ── TypeSpec.check ──────────────────────────────────────────────────────────
 
-let _knownBuiltins = listOf("str", "bigint", "bool", "int8", "int16", "int32", "int64", "float32")
-    |> (names) => append(names, "float64")
-    |> (names) => Set(names)
-
-fun checkSpec(sp: TypeSpec, resolver: Resolver): Set<Diagnostic>
-  fun named(spec: NamedSpec): Set<Diagnostic>
-    let found = findType(resolver, spec.name)
-    if sizeAtLeast(found.items, 2)
-      ret oneErr(spec.lineRef, $"Ambiguous reference to '{spec.name}'")
-    ret exactly(found.items, 1) ? noErrs() : oneErr(spec.lineRef, $"Unresolved reference to '{spec.name}'")
-
-  fun cls(spec: ClassSpec): Set<Diagnostic>
-    let params = checkSpecs(spec.typeParameters, resolver, noErrs())
-    let found = findType(resolver, spec.name)
-    if isEmpty(found.items)
-      ret union(oneErr(spec.lineRef, $"Failed to resolve class {spec.name}"), params)
-    if sizeAtLeast(found.items, 2)
-      ret union(oneErr(spec.lineRef, $"Found too many classes named {spec.name}"), params)
-    ret match(soleItem(found))
-      (:Found(statement = declared: ClassStatement)) => union(callerTypeParamErrs(declared, spec.typeParameters,
-          spec.lineRef, resolver), params)
-      (:Found) => union(oneErr(spec.lineRef, $"Not a class {spec.name}"), params)
-      () => params
-
-  # A tuple: all named entries after all positional ones, then each entry.
-  fun tuple(spec: TupleSpec): Set<Diagnostic>
-    # Does an unnamed entry follow a named one? One flag-carrying walk.
-    fun namedBeforePositional(): Bool
-      ret foldWhile(spec.entries, (seen = false, hit = false),
-          (state, entry) => entry.name == "" ? (seen = state.seen, hit = state.seen) : (seen = true, hit = false),
-          (state) => !state.hit).hit
-
-    fun entry(unit: TupleEntrySpec): Set<Diagnostic>
-      let line = match(unit.type)
-        (ty: TypeSpec) => ty.lineRef
-        () => syntheticLine("", 0, 0)
-      ret union(checkSpecOpt(unit.type, resolver),
-          union(checkExprOpt(unit.default, resolver, unit.type),
-              defaultValueErrors(unit.default, resolver, line, "tuple field")))
-
-    if namedBeforePositional()
-      ret oneErr(spec.lineRef, "Named parameters are not allowed before positional parameters")
-    ret fold(spec.entries, noErrs(), (errors, unit) => union(errors, entry(unit)))
-
-  ret match(sp)
-    (builtin: BuiltinSpec) => contains(_knownBuiltins, builtin.typeName) ? noErrs()
-        : oneErr(builtin.lineRef, $"Unresolved reference to '{builtin.typeName}'")
-    (spec: NamedSpec) => named(spec)
-    (spec: ClassSpec) => cls(spec)
-    # Field types are checked at their DECLARATION (the enum statement's own
-    # check); a reference has nothing to recurse into.
-    (:EnumSpec|GenericPlaceholderSpec) => noErrs()
-    (function: CallableSpec) => union(checkSpec(function.parameters, resolver), checkSpecOpt(function.result, resolver))
-    (combination: CombinationSpec) => checkSpecs(combination.types, resolver, noErrs())
-    (spec: TupleSpec) => tuple(spec)
-    (field: ArrayFieldSpec) => checkSpec(field.element, resolver)
-    (stub: LazyStubSpec) => checkSpecOpt(stub.targetType, resolver)
-
 fun checkSpecOpt(sp: TypeSpec|None, resolver: Resolver): Set<Diagnostic>
   ret match(sp)
-    (present: TypeSpec) => checkSpec(present, resolver)
+    (present: TypeSpec) => present.check(resolver)
     () => noErrs()
 
 fun checkSpecs(specs: List<TypeSpec>, resolver: Resolver, acc: Set<Diagnostic>): Set<Diagnostic>
-  ret fold(specs, acc, (errors, sp) => union(errors, checkSpec(sp, resolver)))
+  ret fold(specs, acc, (errors, sp) => union(errors, sp.check(resolver)))
 
 
 # ── the default-value rule ──────────────────────────────────────────────────
@@ -154,11 +93,11 @@ fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, line
       () => ""
 
   fun check(constraint: TypeSpec): Set<Diagnostic>
-    let compiled = compileSpec(constraint, scope)
-    if !isEmpty(compiled.soGlobals)
+    let compiled = constraint.compile(scope)
+    if !isEmpty(compiled.globals)
       ret oneErr(lineRef,
           $"Compile steps incomplete for '{constraintName(constraint)}'. Seeing this message indicates a compiler error.")
-    let wanted = substitute(compiled.soSpec, instantiation)
+    let wanted = substitute(compiled.type, instantiation)
 
     # A provider satisfies a constraint when it merges into it: an instance's
     # own params are the holes, and an interface lifts through its ancestry

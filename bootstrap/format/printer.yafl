@@ -28,12 +28,12 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Format::Comments
 import Bootstrap::Format::Layout
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
 
 
@@ -152,13 +152,13 @@ fun blockDoc(statements: List<Statement>): Doc
 
 fun resultDoc(result: TypeSpec|None): Doc
   ret match(result)
-    (spec: TypeSpec) => cat(text(": "), typeDoc(spec))
+    (spec: TypeSpec) => cat(text(": "), spec.layout())
     () => nothing()
 
 # A wrapped signature puts its `where` on a line of its own.
 fun whereDoc(signature: Doc, wheres: List<TypeSpec>): Doc
   ret isEmpty(wheres) ? group(signature)
-      : group(cat(signature, nest(4, cat(line(), text("where "), typeDoc(unionOf(wheres))))))
+      : group(cat(signature, nest(4, cat(line(), text("where "), unionOf(wheres).layout()))))
 
 fun unionOf(types: List<TypeSpec>): TypeSpec
   ret match(head(types))
@@ -200,7 +200,7 @@ fun parametersDoc(parameters: DestructureStatement, result: TypeSpec|None): Doc
         () => cat(text("()"), after)
 
 fun attributesDoc(attributes: List<Attribute>): Doc
-  ret isEmpty(attributes) ? nothing() : cat(text("["), _joinDocs(map(attributes, _attrDoc), ", "), text("] "))
+  ret isEmpty(attributes) ? nothing() : cat(text("["), joinDocs(map(attributes, _attrDoc), ", "), text("] "))
 
 fun _attrDoc(a: Attribute): Doc
   ret match(a.value)
@@ -211,47 +211,14 @@ fun _attrDoc(a: Attribute): Doc
 fun genericsDoc(generics: List<GenericParameter>): Doc
   ret isEmpty(generics) ? nothing()
       : cat(text("<"),
-          _joinDocs(map(generics, (generic) => cat(attributesDoc(generic.attributes), text(bareOf(generic.name)))),
+          joinDocs(map(generics, (generic) => cat(attributesDoc(generic.attributes), text(bareOf(generic.name)))),
               ", "), text(">"))
 
 
 # ── types ────────────────────────────────────────────────────────────────────
 
-fun typeDoc(spec: TypeSpec): Doc
-  ret match(spec)
-    (b: BuiltinSpec) => text($"__builtin_type__<{b.typeName}>")
-    (n: NamedSpec) => cat(text(n.name), typeArgumentsDoc(n.typeParameters))
-    (c: ClassSpec) => cat(text(bareOf(c.name)), typeArgumentsDoc(c.typeParameters))
-    (g: GenericPlaceholderSpec) => text(bareOf(g.name))
-    (cm: CombinationSpec) => _unionDoc(cm.types)
-    (t2: TupleSpec) => _tupleTypeDoc(t2)
-    (callable: CallableSpec) => cat(typeDoc(callable.parameters), resultDoc(callable.result))
-    (array: ArrayFieldSpec) => typeDoc(array.element)
-    (e: EnumSpec) => text(bareOf(e.rootName))
-    (ls: LazyStubSpec) => text("")
-
 fun typeArgumentsDoc(ps: List<TypeSpec>): Doc
-  ret isEmpty(ps) ? nothing() : cat(text("<"), _joinDocs(map(ps, typeDoc), ", "), text(">"))
-
-# A callable member before the last would take the rest of the union as its
-# result, so it is grouped.
-fun _unionDoc(ts: List<TypeSpec>): Doc
-  ret _joinDocs(zipMap(ts, _indices(ts),
-      (t, i) => i < itemCount(ts) - 1 && _isCallable(t) ? cat(text("("), typeDoc(t), text(")")) : typeDoc(t)), "|")
-
-fun _isCallable(sp: TypeSpec): Bool
-  ret match(sp)
-    (cl: CallableSpec) => true
-    () => false
-
-fun _tupleTypeDoc(t2: TupleSpec): Doc
-  ret listDoc("(", map(t2.entries, _entryTypeDoc), ")")
-
-fun _entryTypeDoc(e: TupleEntrySpec): Doc
-  let ty = match(e.type)
-    (sp: TypeSpec) => cat(text(e.name == "" ? ":" : ": "), typeDoc(sp))
-    () => nothing()
-  ret cat(text(bareOf(e.name)), ty, initialiserDoc(e.default))
+  ret isEmpty(ps) ? nothing() : cat(text("<"), joinDocs(map(ps, (type) => type.layout()), ", "), text(">"))
 
 
 # ── expressions ──────────────────────────────────────────────────────────────
@@ -369,7 +336,7 @@ fun shapeDoc(s: Shape): Doc
     (i: ShIndex) => cat(operandDoc(i.iBase, precedencePostfix, true), text("["), expressionDoc(i.iIndex), text("]"))
     (t: ShTernary) => _ternaryDoc(t, true)
     (i2: ShIs) => cat(operandDoc(i2.isSubject, precedenceCompare, true), text(i2.isNeg ? " !is " : " is "),
-        typeDoc(i2.isType))
+        i2.isType.layout())
     (c: ShChain) => _chainDoc(c.chHead, c.chStages)
     (o: ShOther) => o.oExpr.layout()
 
@@ -378,7 +345,7 @@ fun shapeDoc(s: Shape): Doc
 fun _binaryDoc(b: ShBinary, ownNest: Bool): Doc
   let run = _binaryRun(b)
   let n = itemCount(run.links)
-  let rest = cat(zipMap(run.links, _indices(run.links),
+  let rest = cat(zipMap(run.links, indices(run.links),
       (lk, i) => cat(anchorBreak(lk.lkOperand.start()), line(), text($"{lk.lkOp} "),
           operandDoc(lk.lkOperand, b.bPrec + 1, i < n - 1))))
   ret block(0, group(cat(operandDoc(run.first, b.bPrec, true), ownNest ? nest(4, rest) : rest)))
@@ -444,7 +411,7 @@ fun _ternaryLineDoc(l: _TernaryLine): Doc
 fun builtinTypeText(sp: TypeSpec): String
   ret match(sp)
     (b: BuiltinSpec) => b.typeName
-    () => render(typeDoc(sp), _lineWidth())
+    () => render(sp.layout(), _lineWidth())
 
 # `=> body`. A ternary or an operator run moves to a line of its own, four
 # in, unless keeping it on the arrow's line and wrapping it from there takes
@@ -514,7 +481,7 @@ fun _fieldDoc(f: MatchField): Doc
 # A binding and its type: `x: T`, or `:T` when it binds nothing.
 fun _binderDoc(name: String, ty: TypeSpec|None): Doc
   ret match(ty)
-    (sp: TypeSpec) => name == "" ? cat(text(":"), typeDoc(sp)) : cat(text(name), text(": "), typeDoc(sp))
+    (sp: TypeSpec) => name == "" ? cat(text(":"), sp.layout()) : cat(text(name), text(": "), sp.layout())
     () => text(name == "" ? "_" : name)
 
 fun _valueDoc(l: MatchValue): Doc
@@ -550,11 +517,11 @@ fun _bracketed(open: String, empty: Bool, body: Doc, close: String, after: Doc):
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-fun _joinDocs(ds: List<Doc>, sep: String): Doc
+fun joinDocs(ds: List<Doc>, sep: String): Doc
   ret cat(fold(ds, (parts = List<Doc>(), first = true),
       (acc, d) => (parts = concat(acc.parts, acc.first ? listOf(d) : listOf(text(sep), d)), first = false)).parts)
 
-fun _indices<T>(xs: List<T>): List<Int>
+fun indices<T>(xs: List<T>): List<Int>
   ret fold(xs, List<Int>(), (acc, x) => append(acc, itemCount(acc)))
 
 fun _count<T>(xs: List<T>): Int

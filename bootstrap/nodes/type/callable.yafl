@@ -1,0 +1,95 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# A callable type is that of a function, such as `(:Int): String`. `result` is None while it is not known.
+class CallableSpec(lineRef: LineRef, parameters: TypeSpec, result: TypeSpec|None): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "CallableSpec"
+
+  fun label(): String
+    ret $"F({parameters.label()}->{typeLabel(result)})"
+
+  fun layout(): Doc
+    ret cat(parameters.layout(), resultDoc(result))
+
+  fun description(): String
+    ret $"{parameters.description()}: {typeStr(result)}"
+
+  fun children(): List<Child>
+    ret match(result)
+      (returned: TypeSpec) => typeChildren(listOf(parameters, returned))
+      () => typeChildren(listOf(parameters))
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    let types = typesOf(replacements)
+    ret with this(parameters = forceNth(types, 0), result = head(dropOne(types)))
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (function: CallableSpec) => parameters.equals(function.parameters) && eqSpecOpt(result, function.result)
+      () => false
+
+  fun isConcrete(): Bool
+    ret all(typesOf(children()), (type) => type.isConcrete())
+
+  fun compile(resolver: Resolver): CompiledType
+    let compiled = parameters.compile(resolver)
+    let returned = compileSpecOpt(result, resolver)
+    ret CompiledType(with this(parameters = compiled.type, result = specOf(returned)),
+        concat(compiled.globals, globalsOfSpec(returned)))
+
+  fun check(resolver: Resolver): Set<Diagnostic>
+    ret union(parameters.check(resolver), checkSpecOpt(result, resolver))
+
+  fun generate(_resolver: Resolver): CType
+    ret FunctionPointerType(false, true) # a function value always has code
+
+  # Return types must be EQUIVALENT (assignable both ways): callables do not
+  # auto-widen results (no implicit thunk), and EITHER direction undecided
+  # defers the whole result verdict. Parameters swap direction (contravariance)
+  # and are compared DIRECTLY by the tuple rule, never via the 1-tuple unwrap:
+  # a parameter list's ARITY is significant, so an N-vs-1 mismatch rejects on
+  # the arguments alone even while the lone parameter's type is unresolved.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    fun equivalent(a: TypeSpec|None, b: TypeSpec|None): Bool|None
+      let forward = assignableEq(resolver, a, b)
+      let backward = assignableEq(resolver, b, a)
+      ret forward is None || backward is None ? None : triTrue(forward) && triTrue(backward) || false
+
+    fun verdict(results: Bool|None, arguments: Bool|None): Bool|None
+      ret triFalse(results) || triFalse(arguments) ? false : triTrue(results) && triTrue(arguments) || None
+
+    ret match(right)
+      (:NamedSpec) => None # not resolved yet
+      (supplied: CallableSpec) => verdict(equivalent(result, supplied.result),
+          supplied.parameters.isAssignableFrom(resolver, parameters))
+      () => false
+
+  fun uniqueId(): String|None
+    ret parameters.uniqueId() ?> (id: String) => $"f{id}"
+
+  fun identity(): TypeId
+    ret TiCallable(parameters.identity(), identityOrNone(result))

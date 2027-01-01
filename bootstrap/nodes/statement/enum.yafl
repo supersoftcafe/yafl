@@ -21,6 +21,7 @@ import Bootstrap::Lower::Ast::DeriveEq
 import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -101,12 +102,12 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
   # The enum's canonical spec lives on the declaration. Type arguments
   # (Dict<Int,Str>) are carried into it so the generics pass can later redirect
   # the concrete instantiation. Variants not laid out yet: wait.
-  fun typeNamed(written: NamedSpec, resolver: Resolver): SpecOut
-    let arguments = compileParams(written.typeParameters, resolver)
+  fun typeNamed(written: NamedSpec, resolver: Resolver): CompiledType
+    let arguments = compileTypes(written.typeParameters, resolver)
     ret match(enumSpec)
-      (own: EnumSpec) if isEmpty(written.typeParameters) => SpecOut(own, List())
-      (own: EnumSpec) => SpecOut(with own(typeParameters = arguments.psSpecs), arguments.psGlobals)
-      () => SpecOut(written, List())
+      (own: EnumSpec) if isEmpty(written.typeParameters) => CompiledType(own, List())
+      (own: EnumSpec) => CompiledType(with own(typeParameters = arguments.types), arguments.globals)
+      () => CompiledType(written, List())
 
   fun withAttribute(attribute: Attribute): Statement
     ret with this(attributes = append(attributes, attribute))

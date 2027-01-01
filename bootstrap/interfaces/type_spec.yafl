@@ -1,0 +1,47 @@
+namespace Bootstrap::Interfaces
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Identity
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# A type, as it is written in the code or worked out by the compiler, such as `Int`, `List<String>` or `Int|None`. Each
+# kind is a class in a file of its own in bootstrap/nodes/type/.
+interface TypeSpec: Node
+  # Returns true if `other` is the same type. Where the two were written makes no difference.
+  fun equals(other: TypeSpec): Bool
+
+  # Returns a copy with `replacements` as its children, in the order that `children` lists them.
+  fun withChildren(_replacements: List<Child>): TypeSpec
+    ret this
+
+  # Returns true if every name in it has been found. `List<T>` is concrete, although `T` is a generic.
+  fun isConcrete(): Bool
+
+  # Finds the types that its names stand for, as far as it can. The compiler repeats this until nothing changes.
+  fun compile(_resolver: Resolver): CompiledType
+    ret CompiledType(this, List())
+
+  # Returns the errors in it, such as a name that does not exist.
+  fun check(_resolver: Resolver): Set<Diagnostic>
+    ret noErrs()
+
+  # Returns the type that its values have in C.
+  fun generate(resolver: Resolver): CType
+
+  # Returns true if a value of type `right` can be used where this type is wanted, or None if that is not known yet.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+
+  # Returns the text that names this type in the generated code, or None while part of it is still unknown.
+  fun uniqueId(): String|None
+
+  # Returns what makes it the same type as another, without the field names of a tuple.
+  fun identity(): TypeId
+
+  # Returns its text for an error message, such as `List<Int>`.
+  fun description(): String

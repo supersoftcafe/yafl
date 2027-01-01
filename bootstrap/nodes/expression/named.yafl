@@ -8,7 +8,6 @@ import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
@@ -21,6 +20,7 @@ import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
@@ -144,15 +144,15 @@ class NamedExpression(lineRef: LineRef, name: String, typeParameters: List<TypeS
     # that were written.
     fun finish(found: Found, newName: String, traitScope: TypeSpec|None): ExprOut
       let inferred = uncertain ? typeParameters : useSiteTypeParams(found.statement, typeParameters, expected, resolver)
-      let parameters = compileParams(inferred, resolver)
+      let parameters = compileTypes(inferred, resolver)
       let written = contains(name, "@") ? this.written : name
 
-      let out = with this(name = newName, typeParameters = parameters.psSpecs, resolvedTraitScope = traitScope,
+      let out = with this(name = newName, typeParameters = parameters.types, resolvedTraitScope = traitScope,
           written = written)
 
       let hints = nameHint(found, newName, expected)
 
-      ret ExprOut(converted(out, expected, resolver), parameters.psGlobals,
+      ret ExprOut(converted(out, expected, resolver), parameters.globals,
           uncertain ? mergeHints(hints, unsettled()) : hints)
 
     fun classScope(scope: TypeSpec|None): TypeSpec|None
@@ -380,7 +380,7 @@ class NamedExpression(lineRef: LineRef, name: String, typeParameters: List<TypeS
 fun _traitFiltered(candidates: List<Found>, cache: TypeSpec|None, resolver: Resolver): List<Found>
   fun same(scope: TypeSpec|None, wanted: TypeSpec): Bool
     ret match(scope)
-      (own: TypeSpec) => eqSpec(own, wanted)
+      (own: TypeSpec) => own.equals(wanted)
       () => false
 
   # Every instance placeholder must bind: one left open says the scope never

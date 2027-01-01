@@ -7,7 +7,6 @@ import System::Containers
 import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
-import Bootstrap::Ast::Specs
 import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckStmt
@@ -15,6 +14,7 @@ import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
@@ -46,7 +46,7 @@ class TraitInstanceStatement(lineRef: LineRef, name: String, imports: List<Impor
           && sameAttributes(attributes, other.attributes)
           && ambient == other.ambient
           && sameGenerics(typeParameters, other.typeParameters)
-          && eqSpec(pattern, other.pattern)
+          && pattern.equals(other.pattern)
           && eqSpecs(traitParameters, other.traitParameters)
           && eqStmts(statements, other.statements)
           && samePlace(lineRef, other.lineRef)
@@ -93,12 +93,12 @@ class TraitInstanceStatement(lineRef: LineRef, name: String, imports: List<Impor
   # is a vtable slot).
   fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatement
     let scope = innerScope(outer)
-    let compiled = compileSpec(pattern, scope)
-    let wheres = compileParams(traitParameters, scope)
+    let compiled = pattern.compile(scope)
+    let wheres = compileTypes(traitParameters, scope)
     let members = compileStatements(withOwnerWheres(statements, traitParameters), scope, None)
-    ret CompiledStatement(with this(pattern = compiled.soSpec, traitParameters = wheres.psSpecs,
+    ret CompiledStatement(with this(pattern = compiled.type, traitParameters = wheres.types,
         statements = stripOwnerWheres(members.statements, traitParameters)),
-        concat(compiled.soGlobals, concat(wheres.psGlobals, members.globals)), noHints())
+        concat(compiled.globals, concat(wheres.globals, members.globals)), noHints())
 
   fun check(outer: Resolver, _returnType: TypeSpec|None): Set<Diagnostic>
     let scope = innerScope(outer)
@@ -111,7 +111,7 @@ class TraitInstanceStatement(lineRef: LineRef, name: String, imports: List<Impor
           () => noErrs()
         () => noErrs()
 
-    ret checkSpec(pattern, scope)
+    ret pattern.check(scope)
         |> (errors) => checkSpecs(traitParameters, scope, errors)
         |> (errors) => branchChecks(withOwnerWheres(statements, traitParameters), scope, None, errors)
         |> (errors) => union(errors, patternErrors())
@@ -120,7 +120,7 @@ class TraitInstanceStatement(lineRef: LineRef, name: String, imports: List<Impor
 
   fun layout(): Doc
     let signature = cat(text("instance "), attributesDoc(attributes), genericsDoc(typeParameters),
-        isEmpty(typeParameters) ? nothing() : text(" "), typeDoc(pattern))
+        isEmpty(typeParameters) ? nothing() : text(" "), pattern.layout())
     ret cat(whereDoc(signature, traitParameters), membersDoc(statements))
 
   # Its members are ordinary functions.

@@ -1,0 +1,99 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Format::Comments
+import Bootstrap::Format::Layout
+import Bootstrap::Format::Printer
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+
+# A union type is that of a value that has one of several types, such as `Int|None`.
+class CombinationSpec(lineRef: LineRef, types: List<TypeSpec>): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "CombinationSpec"
+
+  fun label(): String
+    ret $"U({join(map(types, (type) => type.label()), "|")})"
+
+  # A callable member before the last would take the rest of the union as its
+  # result, so it is grouped.
+  fun layout(): Doc
+    fun member(type: TypeSpec, isLast: Bool): Doc
+      ret type is CallableSpec && !isLast ? cat(text("("), type.layout(), text(")")) : type.layout()
+
+    ret joinDocs(zipMap(types, indices(types), (type, index) => member(type, index == itemCount(types) - 1)), "|")
+
+  fun description(): String
+    ret join(map(types, (type) => type.description()), " | ")
+
+  fun children(): List<Child>
+    ret typeChildren(types)
+
+  fun withChildren(replacements: List<Child>): TypeSpec
+    ret with this(types = typesOf(replacements))
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (combination: CombinationSpec) => eqSpecs(types, combination.types)
+      () => false
+
+  fun isConcrete(): Bool
+    ret all(types, (type) => type.isConcrete())
+
+  # A union re-canonicalises after its members compile: a member that resolved
+  # into an enum may now be subsumed by another member (see reprMembers).
+  fun compile(resolver: Resolver): CompiledType
+    let members = compileTypes(types, resolver)
+    ret CompiledType(with this(types = reprMembersOf(members.types)), members.globals)
+
+  fun check(resolver: Resolver): Set<Diagnostic>
+    ret checkSpecs(types, resolver, noErrs())
+
+  fun generate(resolver: Resolver): CType
+    ret reprCtype(classifyRepr(this, resolver))
+
+  # Every member of the right must be assignable to SOME member of the left.
+  fun isAssignableFrom(resolver: Resolver, right: TypeSpec): Bool|None
+    # Fits SOME left member: one true wins, all false loses, otherwise undecided.
+    fun [tail] fitsAny(lefts: List<TypeSpec>, supplied: TypeSpec, allFalse: Bool): Bool|None
+      ret match(head(lefts))
+        (member: TypeSpec) => assignableEq(resolver, member, supplied)
+            |> (result) => triTrue(result) || fitsAny(dropOne(lefts), supplied, allFalse && triFalse(result))
+        () => allFalse ? false : None
+
+    fun [tail] everyFits(rights: List<TypeSpec>, allTrue: Bool): Bool|None
+      ret match(head(rights))
+        (member: TypeSpec) => fitsAny(types, member, true)
+            |> (result) => triFalse(result) ? false : everyFits(dropOne(rights), allTrue && triTrue(result))
+        () => allTrue || None
+
+    ret right is NamedSpec ? None : everyFits(unionMembers(right), true)
+
+  # A union's identity is its SORTED member ids (set semantics: `A|B` and `B|A`
+  # are the same type), so the order they are gathered in is not observable.
+  fun uniqueId(): String|None
+    ret mapAll(reprMembers(this), (member) => member.uniqueId())
+        ?> (ids: List<String>) => $"union({join(sort(ids), ",")})"
+
+  # Union members are stored in the order of their text, so structurally equal
+  # unions are EQUAL VALUES (set semantics by construction), as Python's
+  # sorted(..., key=serialise).
+  fun identity(): TypeId
+    ret TiUnion(sortBy(identitiesOf(types), (a, b) => tiSerialise(a) < tiSerialise(b)))

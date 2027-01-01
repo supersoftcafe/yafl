@@ -22,6 +22,7 @@ import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Hints
@@ -120,9 +121,9 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
   fun importsInScope(): List<ImportStatement>
     ret imports ?? List()
 
-  fun typeNamed(written: NamedSpec, resolver: Resolver): SpecOut
-    let arguments = compileParams(written.typeParameters, resolver)
-    ret SpecOut(ClassSpec(written.lineRef, name, arguments.psSpecs), arguments.psGlobals)
+  fun typeNamed(written: NamedSpec, resolver: Resolver): CompiledType
+    let arguments = compileTypes(written.typeParameters, resolver)
+    ret CompiledType(ClassSpec(written.lineRef, name, arguments.types), arguments.globals)
 
   fun withAttribute(attribute: Attribute): Statement
     ret with this(attributes = append(attributes, attribute))
@@ -345,13 +346,13 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
     # The type parameters' globals are discarded exactly as Python's
     # `parameter.compile(resolver)[0]` discards them.
     fun unlessCircular(written: TypeSpec, parent: ClassStatement): FoundParent
-      let resolved = ClassSpec(written.lineRef, parent.name,
-          map(arguments(written), (parameter) => compileSpec(parameter, resolver).soSpec))
+      let resolved = ClassSpec(written.position(), parent.name,
+          map(arguments(written), (parameter) => parameter.compile(resolver).type))
 
       ret match(_cycleThrough(parent, resolver))
         (cycle: List<String>) => map(cycle, (name) => $"`{bareOfUnique(name)}`")
             |> (names) => join(names, " : ")
-            |> (names) => FoundParent(resolved, Diagnostic(written.lineRef, $"Circular inheritance: {names}"))
+            |> (names) => FoundParent(resolved, Diagnostic(written.position(), $"Circular inheritance: {names}"))
         () => FoundParent(resolved, parent)
 
     fun parentOrError(written: TypeSpec): FoundParent
@@ -502,7 +503,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
 
     let slots = _slotTable(flatMap(inherited, parentSlots), outer)
     let compiledParameters = parameters.compiled(scope)
-    let wheres = compileParams(traitParameters, scope)
+    let wheres = compileTypes(traitParameters, scope)
     # Members compile in the class-BODY scope: the class's fields and methods
     # (MEMBER-scoped) plus `this`, under the generic type params. Each member fn
     # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
@@ -514,9 +515,9 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
     let resolved = with this(implements = map(inherited, (found) => found.spec),
         allParents = fold(inherited, List<TypeSpec>(), closure))
     let members = compileStatements(withOwnerWheres(statements, traitParameters), resolved.innerScope(outer), None)
-    ret CompiledStatement(with resolved(parameters = compiledParameters.destructure, traitParameters = wheres.psSpecs,
+    ret CompiledStatement(with resolved(parameters = compiledParameters.destructure, traitParameters = wheres.types,
         statements = stripOwnerWheres(members.statements, traitParameters), allSlots = slots),
-        concat(compiledParameters.globals, concat(wheres.psGlobals, members.globals)), noHints())
+        concat(compiledParameters.globals, concat(wheres.globals, members.globals)), noHints())
 
 
   # ── check ───────────────────────────────────────────────────────────────────
@@ -715,7 +716,9 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
 
     # The unique ids of the transitive parent closure, sorted.
     let extends = isInterface ? List<String>()
-        : map(allParents ?? List(), uid) |> (ids) => filter(ids, (id) => length(id) > 0) |> (ids) => sort(ids)
+        : sort(flatMap(allParents ?? List(), (parent) => match(parent.uniqueId())
+              (id: String) => listOf(id)
+              () => List()))
 
     # (virtual name, global name) per provided name per slot.
     let slots = isInterface ? List<FunctionSlot>()
@@ -747,7 +750,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
   # field off `this`, calls it with the packed parameters and returns the result.
   fun _dispatchThunk(field: LetStatement, resolver: Resolver): Function
     let types = match(field.declaredType)
-      (callable: CallableSpec) => (parameters = specGenerate(callable.parameters, resolver),
+      (callable: CallableSpec) => (parameters = callable.parameters.generate(resolver),
           result = specGenerateOpt(callable.result, resolver))
       () => (parameters = StructType(List()), result = DataPointerType(false))
     let given = match(types.parameters)
@@ -784,7 +787,7 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
   # `interface` has no params.
   fun layout(): Doc
     let fields = isInterface || isEmpty(parameters.targets) ? nothing() : parametersDoc(parameters, None)
-    let parents = isEmpty(implements) ? nothing() : cat(text(": "), typeDoc(unionOf(implements)))
+    let parents = isEmpty(implements) ? nothing() : cat(text(": "), unionOf(implements).layout())
     let signature = cat(text(isInterface ? "interface " : "class "), attributesDoc(attributes), text(bareOf(name)),
         genericsDoc(typeParameters), fields, parents)
     ret cat(whereDoc(signature, traitParameters), membersDoc(statements))
@@ -810,17 +813,17 @@ fun _declarationOrError(written: TypeSpec, resolver: Resolver): ClassStatement|D
     let found = findType(resolver, name)
 
     if isEmpty(found.items)
-      ret Diagnostic(written.lineRef, $"Could not find class named \"{name}\"")
+      ret Diagnostic(written.position(), $"Could not find class named \"{name}\"")
 
     ret match(soleItem(found))
       (:Found(statement = declaration: ClassStatement)) => declaration
-      (:Found) => Diagnostic(written.lineRef, $"Found non-class named \"{name}\"")
-      () => Diagnostic(written.lineRef, $"Found too many classes named \"{name}\"")
+      (:Found) => Diagnostic(written.position(), $"Found non-class named \"{name}\"")
+      () => Diagnostic(written.position(), $"Found too many classes named \"{name}\"")
 
   ret match(written)
     (spec: NamedSpec) => named(spec.name)
     (spec: ClassSpec) => named(spec.name)
-    () => Diagnostic(written.lineRef, "Class cannot inherit from this type")
+    () => Diagnostic(written.position(), "Class cannot inherit from this type")
 
 fun _arrayLengthName(array: LetStatement): String
   ret match(array.declaredType)

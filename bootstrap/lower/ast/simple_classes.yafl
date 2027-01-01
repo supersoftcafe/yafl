@@ -21,7 +21,6 @@ namespace Bootstrap::Lower::Ast::SimpleClasses
 import System
 import System::Containers
 
-import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
@@ -30,6 +29,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 
@@ -124,7 +124,7 @@ fun _isSimpleDeclaration(statement: Statement, classes: Dict<String, ClassStatem
 
 fun _uniqueOf(spec: TypeSpec|None): String
   ret match(spec)
-    (present: TypeSpec) => uid(present)
+    (present: TypeSpec) => present.uniqueId() ?? ""
     () => ""
 
 fun _methodNames(declaration: ClassStatement): Set<String>
@@ -261,7 +261,7 @@ fun [tail] _settledFieldTypes(classes: Dict<String, ClassStatement>, original: D
       name: String): (specs: Dict<String, TypeSpec>, changed: Bool)
     ret match(get(acc.specs, name))
       (spec: TypeSpec) => rewriteSpec(spec, onSpecs(flattened))
-          |> (rewritten) => eqSpec(rewritten, spec) ? acc : (specs = put(acc.specs, name, rewritten), changed = true)
+          |> (rewritten) => rewritten.equals(spec) ? acc : (specs = put(acc.specs, name, rewritten), changed = true)
       () => acc
 
   let next = fold(sort(keys(specs)), (specs = specs, changed = false), round)
@@ -336,7 +336,7 @@ fun [tail] _withoutCollisions(unions: List<CombinationSpec>, simple: _Simple): _
           unique = _uniqueOf(get(simple.specs, named.name)))
       (named: NamedSpec) if contains(simple.classes, named.name) => (name = named.name,
           unique = _uniqueOf(get(simple.specs, named.name)))
-      () => (name = "", unique = uid(spec))
+      () => (name = "", unique = spec.uniqueId() ?? "")
 
   fun tallied(counts: Dict<String, Int>, unique: String): Dict<String, Int>
     ret unique == "" ? counts : put(counts, unique, (get(counts, unique) ?? 0) + 1)
@@ -419,7 +419,7 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
   fun receiverClass(dot: DotExpression, scope: Resolver): String|None
     ret match(dot.base.getType(scope))
       (base: ClassSpec) if contains(simple.classes, base.name) => base.name
-      (base: TupleSpec) => get(owners, dot.member) ?? (uid(base) == "" ? None : get(byShape, uid(base)))
+      (base: TupleSpec) => get(owners, dot.member) ?? (base.uniqueId() ?> (id: String) => get(byShape, id))
       () => None
 
   fun methodCall(call: CallExpression, dot: DotExpression, scope: Resolver): Expression|None

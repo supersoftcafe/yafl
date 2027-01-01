@@ -15,8 +15,11 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Driver::Cli
 import Bootstrap::Driver::Main
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
+import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -31,31 +34,12 @@ import Bootstrap::Types::CheckTypes
 # assignability check reaches it). A Set would allocate a hash tree per call to
 # hold three names.
 fun placeholderNames(sp: TypeSpec): List<String>
-  ret _placeholdersIn(sp, List())
+  fun within(found: List<String>, each: TypeSpec): List<String>
+    ret match(each)
+      (generic: GenericPlaceholderSpec) => contains(found, generic.name) ? found : prepend(generic.name, found)
+      () => fold(typesOf(each.children()), found, within)
 
-fun _placeholdersIn(sp: TypeSpec, found: List<String>): List<String>
-  fun added(name: String): List<String>
-    ret contains(found, name) ? found : prepend(name, found)
-
-  fun inList(specs: List<TypeSpec>, from: List<String>): List<String>
-    ret fold(specs, from, (acc, each) => _placeholdersIn(each, acc))
-
-  fun inOpt(optional: TypeSpec|None, from: List<String>): List<String>
-    ret match(optional)
-      (present: TypeSpec) => _placeholdersIn(present, from)
-      () => from
-
-  ret match(sp)
-    (generic: GenericPlaceholderSpec) => added(generic.name)
-    (cls: ClassSpec) => inList(cls.typeParameters, found)
-    (enumeration: EnumSpec) => inList(enumeration.typeParameters, found)
-    (named: NamedSpec) => inList(named.typeParameters, found)
-    (combination: CombinationSpec) => inList(combination.types, found)
-    (function: CallableSpec) => inOpt(function.result, _placeholdersIn(function.parameters, found))
-    (tuple: TupleSpec) => fold(tuple.entries, found, (acc, entry) => inOpt(entry.type, acc))
-    (field: ArrayFieldSpec) => _placeholdersIn(field.element, found)
-    (stub: LazyStubSpec) => inOpt(stub.targetType, found)
-    (:BuiltinSpec) => found
+  ret within(List(), sp)
 
 
 # ── substitution ────────────────────────────────────────────────────────────
@@ -67,8 +51,10 @@ fun _placeholdersIn(sp: TypeSpec, found: List<String>): List<String>
 class Binding(bName: String, bSpec: TypeSpec)
 
 fun substitute(sp: TypeSpec, mapping: List<Binding>): TypeSpec
-  fun entry(unit: TupleEntrySpec): TupleEntrySpec
-    ret with unit(type = substOpt(unit.type, mapping))
+  fun child(each: Child): Child
+    ret match(each)
+      (type: TypeChild) => with type(spec = substitute(type.spec, mapping))
+      () => each
 
   # A union whose canonical members collapse to one IS that one type.
   fun union(combination: CombinationSpec): TypeSpec
@@ -81,16 +67,8 @@ fun substitute(sp: TypeSpec, mapping: List<Binding>): TypeSpec
     ret sp
   ret match(sp)
     (generic: GenericPlaceholderSpec) => bindingOf(mapping, generic.name) ?? sp
-    (cls: ClassSpec) => with cls(typeParameters = substList(cls.typeParameters, mapping))
-    (enumeration: EnumSpec) => with enumeration(typeParameters = substList(enumeration.typeParameters, mapping))
-    (named: NamedSpec) => with named(typeParameters = substList(named.typeParameters, mapping))
     (combination: CombinationSpec) => union(with combination(types = substList(combination.types, mapping)))
-    (function: CallableSpec) => with function(parameters = substitute(function.parameters, mapping),
-        result = substOpt(function.result, mapping))
-    (tuple: TupleSpec) => with tuple(entries = map(tuple.entries, entry))
-    (field: ArrayFieldSpec) => with field(element = substitute(field.element, mapping))
-    (stub: LazyStubSpec) => with stub(targetType = substOpt(stub.targetType, mapping))
-    (:BuiltinSpec) => sp
+    () => sp.withChildren(map(sp.children(), child))
 
 fun substList(specs: List<TypeSpec>, mapping: List<Binding>): List<TypeSpec>
   ret map<TypeSpec, TypeSpec>(specs, (each) => substitute(each, mapping))
@@ -207,7 +185,7 @@ fun _isHole(x: TypeSpec|None, binds: List<MBind>, calleeSide: Bool, resolver: Re
 
 fun _lineOf(x: TypeSpec|None): LineRef
   ret match(x)
-    (present: TypeSpec) => present.lineRef
+    (present: TypeSpec) => present.position()
     () => syntheticLine("", 0, 0)
 
 fun _merged(sp: TypeSpec|None, binds: List<MBind>): MergeOut
@@ -215,7 +193,7 @@ fun _merged(sp: TypeSpec|None, binds: List<MBind>): MergeOut
 
 fun _conflict(l: TypeSpec|None, rr: TypeSpec|None, binds: List<MBind>, why: String): MergeOut
   let at = match(rr)
-    (value: TypeSpec) => value.lineRef
+    (value: TypeSpec) => value.position()
     () => _lineOf(l)
   ret MergeOut(None, binds,
       oneErr(at,
@@ -280,7 +258,7 @@ fun _shapes(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
       () => None
 
   fun sameOrConflict(): MergeOut
-    ret eqSpec(l, rr) ? _merged(l, binds) : _conflict(l, rr, binds, "different types")
+    ret l.equals(rr) ? _merged(l, binds) : _conflict(l, rr, binds, "different types")
 
   fun byKind(): MergeOut
     # In scope on both sides: a real type, equal only to itself.
@@ -481,7 +459,7 @@ fun _unions(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
         () => listOf(member)
 
     fun addNew(acc: List<TypeSpec>, member: TypeSpec): List<TypeSpec>
-      ret any(acc, (other) => eqSpec(other, member)) ? acc : append(acc, member)
+      ret any(acc, (other) => other.equals(member)) ? acc : append(acc, member)
 
     ret fold(membersOf(x), List<TypeSpec>(), (acc, member) => fold(written(member), acc, addNew))
 
@@ -532,7 +510,7 @@ fun _unions(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
 
   fun asType(members: List<TypeSpec>): TypeSpec
     ret match(head(members))
-      (only: TypeSpec) => exactly(members, 1) ? only : CombinationSpec(l.lineRef, members)
+      (only: TypeSpec) => exactly(members, 1) ? only : CombinationSpec(l.position(), members)
       () => l
 
   # A value-side named hole takes the receiver members nobody matched.
@@ -661,7 +639,7 @@ fun refine(current: TypeSpec|None, resolver: Resolver, inferred: TypeSpec|None):
 # inference not yet concrete, leaves it unchanged.
 fun _receive(current: TypeSpec|None, inferred: TypeSpec|None, widenLevels: Bool, resolver: Resolver): TypeSpec|None
   ret match(inferred)
-    (fresh: TypeSpec) if isConcrete(fresh) => merge(current, fresh, List<MBind>(), widenLevels, true, resolver)
+    (fresh: TypeSpec) if fresh.isConcrete() => merge(current, fresh, List<MBind>(), widenLevels, true, resolver)
         |> (m) => isEmpty(m.moErrs) ? m.moSpec ?? current : current
     () => current
 
@@ -689,17 +667,14 @@ fun isSettled(sp: TypeSpec|None, resolver: Resolver): Bool
 
   ret match(sp)
     (:None|NamedSpec) => false
-    (:BuiltinSpec) => true
     (placeholder: GenericPlaceholderSpec) => resolvesInScope(placeholder.name, resolver)
     (cls: ClassSpec) => !lacksArguments(cls.name, cls.typeParameters) && allSettled(cls.typeParameters)
     (enumeration: EnumSpec) => contains(enumeration.rootName, "@")
         && !lacksArguments(enumeration.rootName, enumeration.typeParameters)
         && allSettled(enumeration.typeParameters)
-    (combination: CombinationSpec) => allSettled(combination.types)
     (tuple: TupleSpec) => all(tuple.entries, (entry) => isSettled(entry.type, resolver))
     (function: CallableSpec) => isSettled(function.parameters, resolver) && isSettled(function.result, resolver)
-    (field: ArrayFieldSpec) => isSettled(field.element, resolver)
-    (stub: LazyStubSpec) => stub.targetType is None || isSettled(stub.targetType, resolver)
+    (other: TypeSpec) => allSettled(typesOf(other.children()))
 
 # An enum type below its root anywhere in `sp`: `Circle` of `Shape` itself, or
 # inside a stored `List<Circle>`. Such an inferred type is provisional: a
@@ -707,24 +682,15 @@ fun isSettled(sp: TypeSpec|None, resolver: Resolver): Bool
 # return type keeps refining, so the merge widens it exactly as far as the
 # context demands.
 fun containsBelowRoot(sp: TypeSpec): Bool
-  fun inOpt(optional: TypeSpec|None): Bool
-    ret match(optional)
-      (present: TypeSpec) => containsBelowRoot(present)
-      () => false
-
   ret match(sp)
-    (enumeration: EnumSpec) => !isEmpty(enumeration.path) || any(enumeration.typeParameters, containsBelowRoot)
-    (cls: ClassSpec) => any(cls.typeParameters, containsBelowRoot)
-    (tuple: TupleSpec) => any(tuple.entries, (entry) => inOpt(entry.type))
-    (combination: CombinationSpec) => any(combination.types, containsBelowRoot)
-    (function: CallableSpec) => containsBelowRoot(function.parameters) || inOpt(function.result)
-    () => false
+    (enumeration: EnumSpec) if !isEmpty(enumeration.path) => true
+    () => any(typesOf(sp.children()), containsBelowRoot)
 
 # `sp` read where its placeholders are in scope: each one stands as an opaque
 # ground type, named by its (globally unique) placeholder name and equal only
 # to itself, as a template's own `T` is a real type there.
 fun withOpaquePlaceholders(sp: TypeSpec): TypeSpec
-  ret substitute(sp, map(placeholderNames(sp), (name) => Binding(name, BuiltinSpec(sp.lineRef, $"${name}"))))
+  ret substitute(sp, map(placeholderNames(sp), (name) => Binding(name, BuiltinSpec(sp.position(), $"${name}"))))
 
 # assignableEq for a check, where inference is over: a placeholder that resolves
 # here is a real type, which only it fits. One that does not is still a hole,
@@ -733,7 +699,7 @@ fun assignableInScope(resolver: Resolver, left: TypeSpec|None, right: TypeSpec|N
   fun opaque(spec: TypeSpec): TypeSpec
     ret substitute(spec, placeholderNames(spec)
         |> (names) => filter(names, (name) => resolvesInScope(name, resolver))
-        |> (names) => map(names, (name) => Binding(name, BuiltinSpec(spec.lineRef, $"${name}"))))
+        |> (names) => map(names, (name) => Binding(name, BuiltinSpec(spec.position(), $"${name}"))))
 
   ret match(left, right)
     (expected: TypeSpec, supplied: TypeSpec) => assignableEq(resolver, opaque(expected), opaque(supplied))
@@ -743,7 +709,7 @@ fun assignableInScope(resolver: Resolver, left: TypeSpec|None, right: TypeSpec|N
 # template's own `T`, and so `List<T>`) is a real type with an identity; one
 # that does not is still a hole ("").
 fun scopedUid(sp: TypeSpec, resolver: Resolver): String
-  ret isSettled(sp, resolver) ? uid(withOpaquePlaceholders(sp)) : ""
+  ret isSettled(sp, resolver) ? withOpaquePlaceholders(sp).uniqueId() ?? "" : ""
 
 # The scope test for a placeholder NAME: it resolves when the use sits inside
 # its declaring generic (an enclosing function's own `T`).
@@ -754,21 +720,7 @@ fun resolvesInScope(name: String, resolver: Resolver): Bool
 # has not compiled yet. Its names are only meaningful in the declaring scope,
 # so it must never escape into a type-param binding that outlives that scope.
 fun containsNamedSpec(sp: TypeSpec): Bool
-  fun inOpt(optional: TypeSpec|None): Bool
-    ret match(optional)
-      (present: TypeSpec) => containsNamedSpec(present)
-      () => false
-
-  ret match(sp)
-    (:NamedSpec) => true
-    (cls: ClassSpec) => any(cls.typeParameters, containsNamedSpec)
-    (enumeration: EnumSpec) => any(enumeration.typeParameters, containsNamedSpec)
-    (combination: CombinationSpec) => any(combination.types, containsNamedSpec)
-    (function: CallableSpec) => containsNamedSpec(function.parameters) || inOpt(function.result)
-    (tuple: TupleSpec) => any(tuple.entries, (entry) => inOpt(entry.type))
-    (field: ArrayFieldSpec) => containsNamedSpec(field.element)
-    (stub: LazyStubSpec) => inOpt(stub.targetType)
-    (:GenericPlaceholderSpec|BuiltinSpec) => false
+  ret sp is NamedSpec || any(typesOf(sp.children()), containsNamedSpec)
 
 
 # ── callable parameters ──────────────────────────────────────────────────────
@@ -835,7 +787,7 @@ fun _collect(declared: TypeSpec, argument: TypeSpec, names: Dict<String, List<St
 
   # What an argument tuple offers the declared tuple of the same shape.
   fun offer(wanted: TupleSpec, supplied: TupleSpec): Dict<String, List<String>>
-    let key = uid(wanted)
+    let key = wanted.uniqueId() ?? ""
     if key == "" || all(wanted.entries, (entry) => entry.name != "")
       ret names
     let offered = zipMap(wanted.entries, supplied.entries, (one, other) => one.name == "" ? other.name : "")
@@ -863,7 +815,7 @@ fun _paintOpt(declared: TypeSpec|None, names: Dict<String, List<String>>): TypeS
 fun _paint(declared: TypeSpec, names: Dict<String, List<String>>): TypeSpec
   # Named fields follow positional ones, here as everywhere.
   fun named(tuple: TupleSpec): TypeSpec
-    ret match(get(names, uid(tuple)))
+    ret match(get(names, tuple.uniqueId() ?? ""))
       (slot: List<String>) => withNames(tuple, mergedNames(tuple.entries, slot))
       () => tuple
 
@@ -910,10 +862,10 @@ fun _paintEntries(tuple: TupleSpec, names: Dict<String, List<String>>): TupleSpe
 # flatten + dedupe via reprMembers, so `A ⊔ (A|None)` is `A|None`.
 fun join(a: TypeSpec|None, b: TypeSpec|None): TypeSpec|None
   fun both(x: TypeSpec, y: TypeSpec): TypeSpec
-    if eqSpec(x, y)
+    if x.equals(y)
       ret x
     let members = reprMembersOf(listOf(x, y))
-    ret exactly(members, 1) ? head(members) ?? x : CombinationSpec(x.lineRef, members)
+    ret exactly(members, 1) ? head(members) ?? x : CombinationSpec(x.position(), members)
 
   ret match(a, b)
     (x: TypeSpec, y: TypeSpec) => both(x, y)
@@ -955,14 +907,14 @@ fun refineWidening(current: TypeSpec|None, fresh: TypeSpec|None, resolver: Resol
   # reverse.
   fun widened(narrower: TypeSpec): TypeSpec|None
     fun strictlyWider(wider: TypeSpec): Bool
-      ret triTrue(assignableFrom(resolver, wider, narrower)) && !triTrue(assignableFrom(resolver, narrower, wider))
+      ret triTrue(wider.isAssignableFrom(resolver, narrower)) && !triTrue(narrower.isAssignableFrom(resolver, wider))
 
     ret match(fresh)
       (wider: TypeSpec) if isSettled(wider, resolver) && strictlyWider(wider) => wider
       () => narrower
 
   ret match(refined)
-    (settled: TypeSpec) if isConcrete(settled) => widened(settled)
+    (settled: TypeSpec) if settled.isConcrete() => widened(settled)
     () => refined
 
 
@@ -995,12 +947,12 @@ fun [tail] _matchArguments(constraints: List<TypeSpec>, instances: List<TypeSpec
   # The builder passes through untouched when two anchors agree, and the whole
   # match fails otherwise: an anchor adds no binding.
   fun anchored(wanted: TypeSpec, supplied: TypeSpec): List<Binding>|None
-    ret uid(wanted) != "" && uid(wanted) == uid(supplied) ? acc : None
+    ret isSameType(wanted, supplied) ? acc : None
 
   fun matched(wanted: TypeSpec, supplied: TypeSpec): List<Binding>|None
     ret match(wanted)
       (generic: GenericPlaceholderSpec) if contains(targets, generic.name) =>
-          isConcrete(supplied) ? append(acc, Binding(generic.name, supplied)) : None
+          supplied.isConcrete() ? append(acc, Binding(generic.name, supplied)) : None
       () => anchored(wanted, supplied)
 
   ret match(head(constraints), head(instances))

@@ -9,7 +9,6 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Rewrite
-import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
@@ -26,33 +25,8 @@ fun dedupeStrs(names: List<String>): List<String>
 # A source-shaped rendering for diagnostics, never the internal spec name.
 fun typeStr(ts: TypeSpec|None): String
   ret match(ts)
-    (sp: TypeSpec) => _typeStrOf(sp)
+    (sp: TypeSpec) => sp.description()
     () => "unknown"
-
-fun _typeStrOf(sp: TypeSpec): String
-  fun members(specs: List<TypeSpec>): String
-    ret fold(specs, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text} | {_typeStrOf(each)}")
-
-  fun entries(units: List<TupleEntrySpec>): String
-    ret fold(units, "", (text, unit) => text == "" ? typeStr(unit.type) : $"{text}, {typeStr(unit.type)}")
-
-  # Without the root name an enum rendered as the literal "EnumSpec", the
-  # internal class name these strings exist to avoid. A level is named as
-  # itself: `Pay1`, never its root `Payload`; they are different types.
-  fun level(enumeration: EnumSpec): String
-    ret head(takeLastOne(enumeration.path)) ?? enumeration.rootName
-
-  ret match(sp)
-    (builtin: BuiltinSpec) => _builtinStr(builtin.typeName)
-    (named: NamedSpec) => specName(named.name, named.typeParameters)
-    (tuple: TupleSpec) => $"({entries(tuple.entries)})"
-    (combination: CombinationSpec) => members(combination.types)
-    (function: CallableSpec) => $"{typeStr(function.parameters)}: {typeStr(function.result)}"
-    (cls: ClassSpec) => specName(cls.name, cls.typeParameters)
-    (generic: GenericPlaceholderSpec) => bareOfUnique(generic.name)
-    (enumeration: EnumSpec) => specName(level(enumeration), enumeration.typeParameters)
-    (:ArrayFieldSpec) => "ArrayFieldSpec"
-    (:LazyStubSpec) => "LazyStubSpec"
 
 # A declared type's name as the author would write it: no namespace, no
 # unique-name hash, and a monomorphised specialisation shown with its argument
@@ -67,14 +41,15 @@ fun specName(name: String, parameters: List<TypeSpec>): String
 
   fun mangled(parts: List<String>): String
     ret fold(parts, "",
-        (text, part) =>
-            part == "" ? text : text == "" ? _builtinStr(beforeHash(part)) : $"{text}, {_builtinStr(beforeHash(part))}")
+        (text, part) => part == "" ? text
+            : text == "" ? shownBuiltin(beforeHash(part))
+            : $"{text}, {shownBuiltin(beforeHash(part))}")
 
   let arguments = isEmpty(parameters) ? (generic < 0 ? "" : mangled(split(slice(bare, generic + 9, length(bare)), "_")))
-      : fold(parameters, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text}, {_typeStrOf(each)}")
+      : fold(parameters, "", (text, each) => text == "" ? each.description() : $"{text}, {each.description()}")
   ret arguments == "" ? written : $"{written}<{arguments}>"
 
-fun _builtinStr(name: String): String
+fun shownBuiltin(name: String): String
   ret match(name)
     (*"bigint") => "Int"
     (*"int8") => "Int8"

@@ -1,0 +1,71 @@
+# The Python compiler's version is in pyast/typespec/specs.py.
+namespace Bootstrap::Nodes::Type
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Identity
+import Bootstrap::Ast::Nodes
+import Bootstrap::Format::Layout
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
+
+# A builtin type is one that C has too, or that the runtime gives, such as `__builtin_type__<int32>`.
+class BuiltinSpec(lineRef: LineRef, typeName: String): TypeSpec
+  fun position(): LineRef
+    ret lineRef
+
+  fun kind(): String
+    ret "BuiltinSpec"
+
+  fun label(): String
+    ret $"B({typeName})"
+
+  fun layout(): Doc
+    ret text($"__builtin_type__<{typeName}>")
+
+  fun description(): String
+    ret shownBuiltin(typeName)
+
+  fun equals(other: TypeSpec): Bool
+    ret match(other)
+      (builtin: BuiltinSpec) => typeName == builtin.typeName
+      () => false
+
+  fun isConcrete(): Bool
+    ret true
+
+  fun check(_resolver: Resolver): Set<Diagnostic>
+    ret contains(_knownBuiltins, typeName) ? noErrs() : oneErr(lineRef, $"Unresolved reference to '{typeName}'")
+
+  fun generate(_resolver: Resolver): CType
+    ret match(typeName)
+      (*"str") => StringType(true) # "" is a tagged word, never NULL
+      (*"int8") => IntType(8)
+      (*"int16") => IntType(16)
+      (*"int32") => IntType(32)
+      (*"int64") => IntType(64)
+      (*"bigint") => DataPointerType(true) # 0 is a tagged word, never NULL
+      (*"bool") => IntType(8)
+      (*"float32") => FloatType(32)
+      (*"float64") => FloatType(64)
+      () => VoidType() # unreachable: check() rejects an unknown builtin name earlier
+
+  fun isAssignableFrom(_resolver: Resolver, right: TypeSpec): Bool|None
+    ret match(right)
+      (:NamedSpec) => None # not resolved yet
+      (supplied: BuiltinSpec) => typeName == supplied.typeName
+      () => false
+
+  fun uniqueId(): String|None
+    ret typeName
+
+  fun identity(): TypeId
+    ret TiBuiltin(typeName)
+
+let _knownBuiltins = listOf("str", "bigint", "bool", "int8", "int16", "int32", "int64", "float32")
+    |> (names) => append(names, "float64")
+    |> (names) => Set(names)

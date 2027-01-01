@@ -9,10 +9,10 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::SourceFiles
-import Bootstrap::Ast::Specs
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 
@@ -31,8 +31,8 @@ fun lowerTraitInstances(files: List<SourceFile>): (files: List<SourceFile>, chan
     let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", declared.imports, List(),
         declared.typeParameters, declared.traitParameters, parameterList(List(), line), listOf(declared.pattern),
         declared.statements, false, inventedAt(line), None, None)
-    let ownArgs = fold(declared.typeParameters, List<TypeSpec>(),
-        (acc, parameter) => append(acc, NamedSpec(line, bareOfUnique(parameter.name), List())))
+    let ownArgs = map<GenericParameter, TypeSpec>(declared.typeParameters,
+        (parameter) => NamedSpec(line, bareOfUnique(parameter.name), List()))
     let value = CallExpression(line, NamedExpression(line, witnessName, ownArgs), TupleExpression(line, List()), None)
     let attributes = declared.ambient ? listOf(Attribute("trait", None), Attribute("ambient", None))
         : listOf(Attribute("trait", None))

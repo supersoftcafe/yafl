@@ -27,15 +27,14 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
-import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types::Algebra
 
 # The files with every lambda a function. Each file starts its own set of taken
 # names: a name is prefixed by the path of the function the lambda sits in, and
@@ -243,7 +242,7 @@ fun _pathsInChildren(node: Node, path: List<String>, acc: Dict<LineRef, List<Str
     (one: ExpressionChild) => _pathsInExpression(one.expression, path, paths)
     (one: StatementChild) => _pathsInStatement(one.statement, path, paths)
     (one: ScopeChild) => _pathsInStatements(one.statements, path, paths)
-    (one: TypeChild) => _pathsInSpec(one.spec, path, paths)
+    (one: TypeChild) => _pathsInChildren(one.spec, path, paths)
     (one: EntryChild) => _pathsInExpression(one.entry.value, path, paths)
     (one: ArmChild) => _pathsInArm(one.arm, path, paths))
 
@@ -269,24 +268,8 @@ fun _pathsInPattern(pattern: MatchPattern, path: List<String>,
       (paths, field) => _pathsInPattern(field.pattern, path, _pathsInExpressionOption(field.read, path, paths)))
 
 # Specs reach expressions through a tuple entry's default.
-fun _pathsInSpec(spec: TypeSpec, path: List<String>, acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
-  ret match(spec)
-    (declared: EnumSpec) => _pathsInSpecs(declared.typeParameters, path, acc)
-    (declared: ClassSpec) => _pathsInSpecs(declared.typeParameters, path, acc)
-    (combination: CombinationSpec) => _pathsInSpecs(combination.types, path, acc)
-    (tuple: TupleSpec) => fold(tuple.entries, acc,
-        (paths, entry) => _pathsInExpressionOption(entry.default, path, _pathsInSpecOption(entry.type, path, paths)))
-    (callable: CallableSpec) => _pathsInSpecOption(callable.result, path, _pathsInSpec(callable.parameters, path, acc))
-    (array: ArrayFieldSpec) => _pathsInSpec(array.element, path, acc)
-    (stub: LazyStubSpec) => _pathsInSpecOption(stub.targetType, path, acc)
-    () => acc
-
 fun _pathsInSpecOption(spec: TypeSpec|None, path: List<String>,
     acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(spec)
-    (present: TypeSpec) => _pathsInSpec(present, path, acc)
+    (present: TypeSpec) => _pathsInChildren(present, path, acc)
     () => acc
-
-fun _pathsInSpecs(specs: List<TypeSpec>, path: List<String>,
-    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
-  ret fold(specs, acc, (paths, spec) => _pathsInSpec(spec, path, paths))
