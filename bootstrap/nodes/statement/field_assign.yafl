@@ -52,11 +52,11 @@ class FieldAssignStatement(lineRef: LineRef, target: Expression, value: Expressi
   # The value is received by the FIELD's type, so a narrower value converts into a
   # wider slot (a Node into a `Node|None`, a bare None into the union's empty
   # case).
-  fun compile(resolver: Resolver, _returnType: TypeSpec|None): StmtOut
+  fun compile(resolver: Resolver, _returnType: TypeSpec|None): CompiledStatements
     # An element target keeps its call shape (subject and index compiled, never
     # the call itself) until the subject's class is known to have that array
     # field; then it is the element's ArrayReadExpression (control.py __compile_target).
-    fun element(target: _ElementTarget): StmtOut
+    fun element(target: _ElementTarget): CompiledStatements
       let base = target.dot.base.compile(resolver, None)
       let index = target.index.compile(resolver, BuiltinSpec(lineRef, "int32"))
 
@@ -78,14 +78,14 @@ class FieldAssignStatement(lineRef: LineRef, target: Expression, value: Expressi
             base.expression, index.expression)
         () => call()
       let value = this.value.compile(resolver, compiled.getType(resolver))
-      ret StmtOut(with this(target = compiled, value = value.expression),
+      ret CompiledStatements(listOf<Statement>(with this(target = compiled, value = value.expression)),
           concat(base.globals, index.globals) |> (globals) => concat(globals, value.globals),
           mergeHints(base.hints, index.hints) |> (hints) => mergeHints(hints, value.hints))
 
-    fun field(): StmtOut
+    fun field(): CompiledStatements
       let target = this.target.compile(resolver, None)
       let value = this.value.compile(resolver, target.expression.getType(resolver))
-      ret StmtOut(with this(target = target.expression, value = value.expression),
+      ret CompiledStatements(listOf<Statement>(with this(target = target.expression, value = value.expression)),
           concat(target.globals, value.globals), mergeHints(target.hints, value.hints))
 
     ret match(_elementTarget(target))

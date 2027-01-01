@@ -130,7 +130,7 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
   # then EITHER refine a declared type (holes only) OR widen an inferred one. The generic and trait scope of a TOP-LEVEL
   # let is supplied by the caller (scopeResolver, Python's _initialiser_resolver); a block-scoped let adds none, exactly
   # as LetStatement.compile adds none.
-  fun compile(resolver: Resolver, _returnType: TypeSpec|None): StmtOut
+  fun compile(resolver: Resolver, _returnType: TypeSpec|None): CompiledStatements
     let written = compileSpecOpt(declaredType, resolver)
     let value = compileExprOpt(defaultValue, resolver, specOf(written))
     let wheres = compileParams(traitParameters, resolver)
@@ -140,8 +140,9 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
     let settled = !isUnsettled(hintsOf(value))
     let finalType = settled ? inferType(specOf(written), typeOfExpr(value, resolver), hasDeclaredType(), resolver)
         : specOf(written)
-    ret StmtOut(with this(declaredType = finalType, defaultValue = exprOf(value), traitParameters = wheres.psSpecs,
-        typeInferred = settled && !hasDeclaredType() || typeInferred),
+    let typed = with this(declaredType = finalType, defaultValue = exprOf(value), traitParameters = wheres.psSpecs,
+        typeInferred = settled && !hasDeclaredType() || typeInferred)
+    ret CompiledStatements(listOf<Statement>(typed),
         globalsOfSpec(written)
             |> (globals) => concat(globalsOf(value), globals)
             |> (globals) => concat(globals, wheres.psGlobals), hintsOf(value))

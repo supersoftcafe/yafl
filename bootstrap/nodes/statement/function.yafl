@@ -183,7 +183,7 @@ class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStat
   # __body_resolver runs); the BODY additionally sees the trait and operator scope
   # (for a TOP-LEVEL function only; an inner one inherits its owner's lexically)
   # and its parameters as locals.
-  fun compile(outer: Resolver, _returnType: TypeSpec|None): StmtOut
+  fun compile(outer: Resolver, _returnType: TypeSpec|None): CompiledStatements
     let scope = genScope(typeParameters, traitParameters, outer)
     let result = compileSpecOpt(returnType, scope)
     let declaredResult = specOf(result)
@@ -212,8 +212,9 @@ class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStat
       (compiled: ExprOut) if settled => inferType(declaredResult, compiled.expression.getType(bodyScope), declared,
           scope)
       () => declaredResult
-    ret StmtOut(with this(parameters = typedParameters, body = exprOf(body), returnType = finalResult,
-        traitParameters = wheres.psSpecs, returnInferred = declared || !settled ? returnInferred : hasBody),
+    let typed = with this(parameters = typedParameters, body = exprOf(body), returnType = finalResult,
+        traitParameters = wheres.psSpecs, returnInferred = declared || !settled ? returnInferred : hasBody)
+    ret CompiledStatements(listOf<Statement>(typed),
         globalsOfSpec(result)
             |> (globals) => concat(globalsOf(body), globals)
             |> (globals) => concat(globals, compiledParameters.globals)

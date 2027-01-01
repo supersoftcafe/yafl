@@ -61,18 +61,19 @@ class IfStatement(lineRef: LineRef, condition: Expression, trueBlock: List<State
   # them. Each branch marks its functions inner, as a block does, and folds its
   # OWN else-if chain before compiling (the second fold site; a block's statement
   # list is the first).
-  fun compile(resolver: Resolver, returnType: TypeSpec|None): StmtOut
+  fun compile(resolver: Resolver, returnType: TypeSpec|None): CompiledStatements
     let lets = compileScoped(this.lets, resolver, returnType)
     let scope = localScope(lets.statements, resolver)
 
-    fun branch(statements: List<Statement>): StmtsOut
+    fun branch(statements: List<Statement>): CompiledStatements
       ret compileScoped(collapseElseIf(innerFunctionsMarked(statements)), scope, returnType)
 
     let condition = this.condition.compile(scope, BuiltinSpec(lineRef, "bool"))
     let whenTrue = branch(trueBlock)
     let whenFalse = branch(falseBlock)
-    ret StmtOut(with this(lets = lets.statements, condition = condition.expression, trueBlock = whenTrue.statements,
-        falseBlock = whenFalse.statements),
+    let typed = with this(lets = lets.statements, condition = condition.expression, trueBlock = whenTrue.statements,
+        falseBlock = whenFalse.statements)
+    ret CompiledStatements(listOf<Statement>(typed),
         concat(lets.globals, condition.globals)
             |> (globals) => concat(globals, whenTrue.globals)
             |> (globals) => concat(globals, whenFalse.globals),

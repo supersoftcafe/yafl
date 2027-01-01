@@ -38,10 +38,9 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CompileTypes
 
-# What compiling a statement gives: the statement, any global statements that its code needs, and what it shows of the
-# types of the names it uses.
-class StmtOut(statement: Statement, extraStatements: List<Statement>, hints: Dict<String, List<Hint>>)
-class StmtsOut(statements: List<Statement>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
+# What compiling one statement or several gives: the statements, any global statements that their code needs, and what
+# they show of the types of the names they use.
+class CompiledStatements(statements: List<Statement>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 
 # ── the inference core ──────────────────────────────────────────────────────
@@ -156,13 +155,13 @@ fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<Els
 
 # ── lists and optional results ──────────────────────────────────────────────
 
-fun compileStmts(statements: List<Statement>, resolver: Resolver, returnType: TypeSpec|None): StmtsOut
-  ret fold(statements, StmtsOut(List(), List(), noHints()),
-      (before, statement) => _withStatement(before, statement.compile(resolver, returnType)))
+fun compileStmts(statements: List<Statement>, resolver: Resolver, returnType: TypeSpec|None): CompiledStatements
+  ret fold(statements, CompiledStatements(List(), List(), noHints()),
+      (before, statement) => _joined(before, statement.compile(resolver, returnType)))
 
-fun _withStatement(before: StmtsOut, one: StmtOut): StmtsOut
-  ret StmtsOut(append(before.statements, one.statement), concat(before.globals, one.extraStatements),
-      mergeHints(before.hints, one.hints))
+fun _joined(before: CompiledStatements, after: CompiledStatements): CompiledStatements
+  ret CompiledStatements(concat(before.statements, after.statements), concat(before.globals, after.globals),
+      mergeHints(before.hints, after.hints))
 
 # control.py::inner_functions_marked. A scope inside a function, its functions
 # marked INNER: each establishes no trait scope of its own (it carries no
@@ -184,14 +183,14 @@ fun innerFunctionsMarked(statements: List<Statement>): List<Statement>
 # down a chain of dependent lets would cost a whole pass over the program. A
 # forward reference (a nested function calling a later one, a `[lazy]` let)
 # still reads the previous pass's version.
-fun compileScoped(statements: List<Statement>, outer: Resolver, retType: TypeSpec|None): StmtsOut
-  fun [tail] next(rest: List<Statement>, acc: StmtsOut): StmtsOut
+fun compileScoped(statements: List<Statement>, outer: Resolver, retType: TypeSpec|None): CompiledStatements
+  fun [tail] next(rest: List<Statement>, acc: CompiledStatements): CompiledStatements
     ret match(head(rest))
       (statement: Statement) => statement.compile(blockScope(concat(acc.statements, rest), outer), retType)
-          |> (one) => next(dropOne(rest), _withStatement(acc, one))
+          |> (one) => next(dropOne(rest), _joined(acc, one))
       () => acc
 
-  ret next(statements, StmtsOut(List(), List(), noHints()))
+  ret next(statements, CompiledStatements(List(), List(), noHints()))
 
 fun compileExprOpt(x: Expression|None, resolver: Resolver, expected: TypeSpec|None): ExprOut|None
   ret match(x)
