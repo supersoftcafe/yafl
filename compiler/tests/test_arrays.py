@@ -1,10 +1,10 @@
-"""Array-as-final-class-attribute — step 1: parsing and representation.
+"""Array as a field of a class — step 1: parsing and representation.
 
-An array is a trailing variable-length field of a `[final]` class, declared
+An array is a trailing variable-length field of a class, declared
 `name: ElemType[lengthField]`, where `lengthField` names the Int32 field giving
 the element count. This stage only covers parsing the syntax into an
 `ArrayFieldSpec`, recording it on the class, and validating the structural rules
-(`[final]`, a valid Int32 length field, at most one array field). Construction,
+(a valid Int32 length field, at most one array field). Construction,
 the generated accessor, and codegen come in later stages.
 
 Runtime behaviour is checked by compiler/yafl_tests/arrays.yafl.
@@ -42,7 +42,7 @@ class TestArrayParsing(TestCase):
 
     def test_array_field_need_not_come_last(self):
         # The field may appear in any position; codegen moves it to the end.
-        src = "class [final] CustomArray(array: Int32[length], length: Int32, label: String)\n"
+        src = "class CustomArray(array: Int32[length], length: Int32, label: String)\n"
         cls = parser.parse_statement(tokenize(src, "f")).value
         self.assertIsInstance(cls, s.ClassStatement)
         array_fields = [f for f in cls.parameters.flatten()
@@ -51,10 +51,9 @@ class TestArrayParsing(TestCase):
         self.assertEqual("length", array_fields[0].declared_type.length_field)
 
     def test_array_class_records_the_field(self):
-        src = "class [final] CustomArray(length: Int32, label: String, array: Int32[length])\n"
+        src = "class CustomArray(length: Int32, label: String, array: Int32[length])\n"
         cls = parser.parse_statement(tokenize(src, "f")).value
         self.assertIsInstance(cls, s.ClassStatement)
-        self.assertIn("final", cls.attributes)
         array_fields = [f for f in cls.parameters.flatten()
                         if isinstance(f.declared_type, t.ArrayFieldSpec)]
         self.assertEqual(1, len(array_fields))
@@ -67,38 +66,31 @@ class TestArrayClassValidation(TestCase):
     def _rejected(self, src: str, diagnostic: str) -> None:
         self.assertEqual(diagnostic + "\n", compile_errors(src, "t.yafl"))
 
-    def test_non_final_array_class_is_rejected(self):
-        self._rejected("""import System
-class CustomArray(length: System::Int32, array: System::Int32[length])
-fun main(): System::Int
-  ret 0
-""", "t.yafl[2:7] - a class with an array field must be [final]")
-
     def test_missing_length_field_is_rejected(self):
         self._rejected("""import System
-class [final] CustomArray(label: System::String, array: System::Int32[length])
+class CustomArray(label: System::String, array: System::Int32[length])
 fun main(): System::Int
   ret 0
-""", "t.yafl[2:50] - array length field 'length' is not a field of this class")
+""", "t.yafl[2:42] - array length field 'length' is not a field of this class")
 
     def test_non_int32_length_field_is_rejected(self):
         self._rejected("""import System
-class [final] CustomArray(length: System::Int, array: System::Int32[length])
+class CustomArray(length: System::Int, array: System::Int32[length])
 fun main(): System::Int
   ret 0
-""", "t.yafl[2:48] - array length field 'length' must be of type Int32")
+""", "t.yafl[2:40] - array length field 'length' must be of type Int32")
 
     def test_two_array_fields_is_a_compiler_error_not_a_parse_error(self):
         # Two array fields parse cleanly (each field is independently an array);
         # the "at most one" rule is a compile-time check, so the parser must
         # accept it and the compiler must then reject it with a meaningful error.
         src = """import System
-class [final] CustomArray(len1: System::Int32, a: System::Int32[len1], len2: System::Int32, b: System::Int32[len2])
+class CustomArray(len1: System::Int32, a: System::Int32[len1], len2: System::Int32, b: System::Int32[len2])
 fun main(): System::Int
   ret 0
 """
         parsed = parser.parse_statement(tokenize(
-            "class [final] CustomArray(len1: Int32, a: Int32[len1], len2: Int32, b: Int32[len2])\n", "f"))
+            "class CustomArray(len1: Int32, a: Int32[len1], len2: Int32, b: Int32[len2])\n", "f"))
         self.assertEqual([], parsed.errors, "two array fields must parse without a parser error")
         self.assertIsInstance(parsed.value, s.ClassStatement)
         self._rejected(src, "t.yafl[2:7] - a class may have at most one array field")
@@ -111,7 +103,7 @@ class TestArrayClassNeverFlattened(TestCase):
 
     def test_two_field_array_class_survives_lowering(self):
         cls = parser.parse_statement(
-            tokenize("class [final] CustomArray(length: Int32, array: Int32[length])\n", "f")).value
+            tokenize("class CustomArray(length: Int32, array: Int32[length])\n", "f")).value
         out = program_statements(simple_classes.lower_simple_classes([SourceFile("f", [cls])]))
         self.assertTrue(any(isinstance(x, s.ClassStatement) for x in out),
                         "array class must not be flattened to a struct")
@@ -132,7 +124,7 @@ class TestArrayAccess(TestCase):
 
     def test_out_of_bounds_aborts(self):
         rc, out = compile_and_run_stdlib_capture("""import System
-class [final] IntArray(length: System::Int32, array: System::Int32[length])
+class IntArray(length: System::Int32, array: System::Int32[length])
 fun main(): System::Int
   let a = IntArray(5i32, (i: System::Int32) => i)
   ret System::Int(a.array(10i32))

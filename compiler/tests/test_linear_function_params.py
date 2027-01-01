@@ -15,7 +15,7 @@ from tests.testutil import compile_errors
 _HDR = "namespace Main\nimport System\n"
 
 _TOKEN = """\
-class [linear,final] Tok(v: System::Int)
+class [linear] Tok(v: System::Int)
 
 fun spend([terminal] t: Tok): System::Int
   ret t.v

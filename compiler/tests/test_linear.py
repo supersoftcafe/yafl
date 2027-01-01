@@ -1,6 +1,6 @@
 """Linear-type checking — every linear value used exactly once.
 
-Uses a test-only `[linear,final]` class `H` so these tests are independent
+Uses a test-only `[linear]` class `H` so these tests are independent
 of whether the IO library is marked linear.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from tests.testutil import compile_c_result
 _PRELUDE = """namespace Main
 import System
 
-class [linear,final] H(id: System::Int)
+class [linear] H(id: System::Int)
 
 fun mk(): H
   ret H(1)
@@ -150,7 +150,7 @@ fun main(): System::Int
 
     def test_nested_binding_consumed(self):
         code, errs = _compile("""
-class [linear,final] Pair(h: H, n: System::Int)
+class [linear] Pair(h: H, n: System::Int)
 fun main(): System::Int
   ret match(Pair(mk(), 3))
     (_: Pair(h, n)) => sink(h) + n
@@ -299,7 +299,7 @@ fun main(): System::Int
     def test_nested_binding_leaks_linear(self):
         # A binding inside a type's fields owes its value a use, as any other.
         self._reject("""
-class [linear,final] Pair(h: H, n: System::Int)
+class [linear] Pair(h: H, n: System::Int)
 fun main(): System::Int
   ret match(Pair(mk(), 3))
     (_: Pair(h, n)) => n
@@ -308,7 +308,7 @@ fun main(): System::Int
     def test_whole_and_part_both_bound(self):
         # A linear value is bound once: the whole, or its parts.
         self._reject("""
-class [linear,final] Pair(h: H, n: System::Int)
+class [linear] Pair(h: H, n: System::Int)
 fun main(): System::Int
   ret match(Pair(mk(), 3))
     (p: Pair(h, _)) => sink(h)
@@ -330,12 +330,13 @@ fun main(): System::Int
   ret 0
 """, "must be declared [linear]")
 
-    def test_linear_requires_final(self):
+    def test_linear_interface_rejected(self):
         self._reject("""
-class [linear] NotFinal(id: System::Int)
+interface [linear] Handle
+  fun size(): System::Int
 fun main(): System::Int
   ret 0
-""", "final")
+""", "an interface cannot be [linear]")
 
     def test_global_linear_let(self):
         self._reject("""

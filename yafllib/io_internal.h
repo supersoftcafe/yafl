@@ -58,7 +58,7 @@ typedef enum {
     IO_OP_SPAWN,        // posix_spawnp(job->spawn) if not yet launched; one chunk of out/err; reap at EOF
 } io_op_t;
 
-// FileInfo struct exposed to YAFL via the [foreign,final] _FileInfo class
+// FileInfo struct exposed to YAFL via the [foreign] _FileInfo class
 // and the fs_fi_* accessors.  Allocated on a worker before STAT dispatch
 // so the IO thread can write into the int32 fields without touching the
 // GC.  is_mutable=1 keeps the pointer stable across the IO thread call.
@@ -135,7 +135,7 @@ VTABLE_DECLARE_STRUCT(spawn_vtable, 0);
 HIDDEN extern struct spawn_vtable SPAWN_VTABLE;
 
 
-// Result of a finished subprocess, exposed to YAFL via the [foreign,final]
+// Result of a finished subprocess, exposed to YAFL via the [foreign]
 // _SpawnResult class.  Built entirely on a worker in the finisher, so unlike
 // the IO-thread-written structs it needs no is_mutable pinning.
 typedef struct {

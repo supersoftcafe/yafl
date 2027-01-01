@@ -251,7 +251,7 @@ _TAB_SRC = """\
 import System
 
 class Box(v: System::Int)
-class [final] Boxes(length: System::Int32, items: Box[length])
+class Boxes(length: System::Int32, items: Box[length])
 
 fun [impure] boxes(n: System::Int32): Boxes
   ret Boxes(n, (i: System::Int32) => Box(System::Int(i)))

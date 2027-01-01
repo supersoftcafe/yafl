@@ -30,7 +30,7 @@ import System
 # An array class of its own — the mechanism under test, which
 # System::Containers::Array is built on rather than is: tabulated by its
 # constructor, read through its array field's accessor.
-class [final] Vec(length: Int32, items: Float[length])
+class Vec(length: Int32, items: Float[length])
 
 # The proof needs the counter's entry value (0), which only the caller has:
 # inlined, the loop sits beside it.

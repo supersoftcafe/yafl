@@ -62,7 +62,7 @@ class TestLetInExpressions(TestCase):
 
     def test_a_guards_linear_let_used_by_the_body_is_reported(self):
         # The guard may fail, so the arm's body cannot be the one to consume it.
-        errors = _errors("class [linear,final] Res(x: Int)\n  fun [terminal] fin(): None\n    ret None\n"
+        errors = _errors("class [linear] Res(x: Int)\n  fun [terminal] fin(): None\n    ret None\n"
                          "fun sink(r: Res): Int\n  let _ = r.fin()\n  ret 4\n"
                          "fun main(): Int\n  ret match(3)\n    (n) if let r = Res(n); n > 1 => sink(r)\n"
                          "    (n) => n\n")

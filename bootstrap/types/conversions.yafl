@@ -20,7 +20,6 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Specs
-import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 
@@ -147,31 +146,17 @@ fun levelsOf(source: TypeSpec, target: TypeSpec): Bool
 # nominally distinct variants collapsed to one structural spec, which the
 # union-collision pruning must prevent, so it is not silently tolerated. The
 # LAST variant that fits wins.
-fun matchingTupleVariant(resolver: Resolver, source: TypeSpec, target: TypeSpec): TypeSpec|None
-  # A [final] class member of a union is REPRESENTED structurally, so a tuple
-  # value (the class's own inlined construction, whose type has become the
-  # field tuple) must box AS that class member.
-  fun structural(member: TypeSpec): TypeSpec|None
+fun matchingTupleVariant(resolver: Resolver, source: TypeSpec, target: TypeSpec): TupleSpec|None
+  fun fitting(found: TupleSpec|None, member: TypeSpec): TupleSpec|None
     ret match(member)
-      (cls: ClassSpec) => match(soleItem(findType(resolver, cls.name)))
-        (:Found(statement = declared: ClassStatement)) =>
-            hasAttr(declared.attributes, "final") ? declared.parameters.tupleType() : None
-        () => None
-      () => None
+      (tuple: TupleSpec) if triTrue(assignableFrom(resolver, tuple, source)) => tuple
+      () => found
 
-  fun fits(member: TypeSpec): Bool
-    # A tuple variant matches structurally.
-    if isTuple(member)
-      ret triTrue(assignableFrom(resolver, member, source))
-    ret match(structural(member))
-      (tuple: TypeSpec) => triTrue(assignableFrom(resolver, tuple, source))
-      () => false
-
-  let none: TypeSpec|None = None
-  ret fold(reprMembersOf(unionMembers(target)), none, (found, member) => fits(member) ? member : found)
+  let none: TupleSpec|None = None
+  ret fold(reprMembersOf(unionMembers(target)), none, fitting)
 
 fun hasMatchingVariant(resolver: Resolver, source: TypeSpec, target: TypeSpec): Bool
-  ret matchingTupleVariant(resolver, source, target) is TypeSpec
+  ret matchingTupleVariant(resolver, source, target) is TupleSpec
 
 
 # ── shape helpers ───────────────────────────────────────────────────────────

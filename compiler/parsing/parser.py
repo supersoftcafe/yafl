@@ -1285,8 +1285,8 @@ __parse_target_type_expr = p.Parser(parse_target_type_expr)
 # variable-length array — `[lengthField]` names the Int32 length field. Parsed
 # here (not in the type grammar) so `[` is only special in a field declaration,
 # which keeps the type grammar simple and the errors local. The field may appear
-# in any position; ClassStatement.check enforces exactly one (plus [final] and a
-# valid length field), and codegen moves it to the end of the object.
+# in any position; ClassStatement.check enforces exactly one (plus a valid length
+# field), and codegen moves it to the end of the object.
 __parse_maybe_array_marker = p.maybe(p.discard_sym("[") & p.ident() & p.discard_sym("]"))
 __parse_destructure_parts = p.discard_sym('(') & p.delimited_list(__parse_target_type_expr, ',') & p.discard_sym(')')
 __parse_maybe_destructure_parts = p.maybe(__parse_destructure_parts).map(__to_flat_list)

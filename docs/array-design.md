@@ -7,7 +7,7 @@ empty or full, and an empty array holds no buffer, so making one allocates
 nothing:
 
 ```yafl
-class [final, pinnable] _ArrayBuf<T>(_used: Int32, [capacity] _cap: Int32, _items: T[_used])
+class [pinnable] _ArrayBuf<T>(_used: Int32, [capacity] _cap: Int32, _items: T[_used])
 enum Array<T>(_length: Int32)
   enum _EmptyArray()
   enum _FullArray(_buffer: _ArrayBuf<T>)
