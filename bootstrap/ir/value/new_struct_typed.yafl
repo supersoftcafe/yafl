@@ -1,0 +1,32 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+
+# A struct of a given type, made of the values of its fields.
+class NewStructTyped(structType: CType, values: List<NamedValue>): RValue
+  fun getType(): CType
+    ret structType
+
+  fun children(): List<RValue>
+    ret map(values, (named) => named.value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(values = zipMap(values, replacements, (named, replacement) => with named(value = replacement)))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: NewStructTyped) => eqCgType(structType, other.structType) && sameNamedValues(values, other.values)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret structLiteral(structType, values, cache)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withNamedValues(withType(withText(encoding, "NT;"), structType), nodes, values)

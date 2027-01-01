@@ -1,0 +1,33 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+
+# The value of a type with every bit zero.
+class ZeroOf(valueType: CType): RValue
+  fun getType(): CType
+    ret valueType
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: ZeroOf) => eqCgType(valueType, other.valueType)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    fun literal(content: String): (text: String, cache: TypeCache)
+      ret declare(valueType, cache) |> (declared) => (text = $"(({declared.text}){content})", cache = declared.cache)
+
+    ret match(valueType)
+      (:DataPointerType) => (text = "((object_t*)0)", cache = cache)
+      (:IntType) => (text = "0", cache = cache)
+      (:FunctionPointerType) => (text = "((fun_t){0})", cache = cache)
+      (:StructType) if isEmpty(structFieldsOrEmpty(valueType)) => literal("{}")
+      () => literal("{0}")
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withType(withText(encoding, "ZO;"), valueType)

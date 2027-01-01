@@ -1,0 +1,35 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# A small integer read back out of the larger union slot it was merged
+# into (computeUnionSlots truncates on read), typed as the integer itself.
+class NarrowInteger(value: RValue, valueType: CType): RValue
+  fun getType(): CType
+    ret valueType
+
+  fun children(): List<RValue>
+    ret listOf(value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(value = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: NarrowInteger) => value.equals(other.value) && eqCgType(valueType, other.valueType)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret declare(valueType, cache)
+        |> (declared) => (declared, value.toC(declared.cache))
+        |> (declared, inner) => (text = $"(({declared.text})({inner.text}))", cache = inner.cache)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withType(value.encode(withText(encoding, "NI;"), nodes), valueType)

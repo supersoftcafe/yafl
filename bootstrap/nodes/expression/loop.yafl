@@ -14,6 +14,8 @@ import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
@@ -63,7 +65,7 @@ class LoopExpression(lineRef: LineRef, body: Expression, parameters: List<Expres
         () => BuiltinSpec(noLine, "bool") # unreachable: a loop parameter's type is always resolved by generate time
 
     let references = map(parameters, (parameter) => mustResult(parameter.generate(resolver)))
-    let representations = map(references, Bootstrap::Ir::Param::getType)
+    let representations = map(references, (reference) => reference.getType())
 
     let tag = match(head(parameters))
       (first: Expression) => _parameterName(first)
@@ -78,7 +80,7 @@ class LoopExpression(lineRef: LineRef, body: Expression, parameters: List<Expres
     let renames = fold(variables, Dict<String, String>(), (renames, rename) => put(renames, rename.old, rename.new))
     let entry = $"loopentry${tag}"
 
-    let loopVariables: List<RValue> = map3(parameters, representations, variables,
+    let loopVariables = map3<Expression, CType, _LoopRename, RValue>(parameters, representations, variables,
         (parameter, representation, rename) => StackVariable(representation, rename.new))
 
     # Parameter `i` of the head: its value on entry, then from each back-edge.

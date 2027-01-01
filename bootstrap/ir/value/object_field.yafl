@@ -1,0 +1,73 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# A field of an object, or with an `index` one element of its array field.
+#
+# fresh: the object was allocated since the last safe point, so a store
+# needs no barrier (provenance, not identity: equality ignores it).
+# fill: a NULL -> value store into a slot written once across safe points:
+# GC_FILL_STORE_IN.
+class ObjectField(type: CType, pointer: RValue, objectName: String, field: String, index: RValue|None, fresh: Bool,
+    fill: Bool): LValue
+  fun getType(): CType
+    ret type
+
+  fun children(): List<RValue>
+    ret prepend(pointer, listOfSome(index))
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(pointer = forceNth(replacements, 0), index = head(dropOne(replacements)))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: ObjectField) => eqCgType(type, other.type)
+          && pointer.equals(other.pointer)
+          && objectName == other.objectName
+          && field == other.field
+          && sameValue(index, other.index)
+      () => false
+
+  # Returns its place in C and, for a store, that of the object it is in.
+  fun _place(cache: TypeCache): (text: String, object: String, cache: TypeCache)
+    let object = pointer.toC(cache)
+    let base = $"(({mangleName(objectName)}_t*){object.text})->{mangleName(field)}"
+    ret match(index)
+      (present: RValue) => present.toC(object.cache)
+          |> (at) => (text = $"{base}.a[{at.text}]", object = object.text, cache = at.cache)
+      () => (text = base, object = object.text, cache = object.cache)
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret _place(cache) |> (found) => (text = found.text, cache = found.cache)
+
+  # A field holding pointers is stored through the GC's macro (yafl.h, "Pointer
+  # stores") unless the object is fresh.
+  fun toCStore(cache: TypeCache, value: String): (text: String, cache: TypeCache)
+    let found = _place(cache)
+    if !hasPointers(type) || fresh
+      ret (text = $"    {found.text} = {value};\n", cache = found.cache)
+    let declared = declare(type, found.cache)
+    let macro = fill ? "GC_FILL_STORE_IN" : "GC_STORE_IN"
+    ret (text = $"    {macro}({found.object}, {found.text}, {toPointerMask(type, declared.text)}, {value});\n",
+        cache = declared.cache)
+
+  fun ownReferences(): References
+    ret References(Set(), add(Set<String>(), objectName), Set())
+
+  # `fresh` is a refinement (compare=False in Python), not part of the shape.
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withType(withText(encoding, "OF;"), type)
+        |> (encoded) => pointer.encode(encoded, nodes)
+        |> (encoded) => withName(encoded, nodes, ObjectNode(), objectName)
+        |> (encoded) => withLiteral(encoded, field)
+        |> (encoded) => withValueOrNone(encoded, nodes, index)

@@ -1,0 +1,60 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# One element read out of the array field of an object. If it is `checked`, an index outside the array ends the
+# program.
+class ArrayElement(elementType: CType, pointer: RValue, objectName: String, field: String, lengthField: String,
+    index: RValue, checked: Bool): RValue
+  fun getType(): CType
+    ret elementType
+
+  fun children(): List<RValue>
+    ret listOf(pointer, index)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(pointer = forceNth(replacements, 0), index = forceNth(replacements, 1))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: ArrayElement) => eqCgType(elementType, other.elementType)
+          && pointer.equals(other.pointer)
+          && objectName == other.objectName
+          && field == other.field
+          && lengthField == other.lengthField
+          && index.equals(other.index)
+          && checked == other.checked
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    let object = pointer.toC(cache)
+    let place = $"(({mangleName(objectName)}_t*){object.text})"
+    let at = index.toC(object.cache)
+    let base = $"{place}->{mangleName(field)}.a"
+    let size = $"{place}->{mangleName(lengthField)}"
+    let declared = declare(elementType, at.cache)
+    let elementPointer = $"{declared.text}*"
+    ret checked
+        ? (text = $"(({elementPointer})array_bounds_check({at.text}, {size}, {base}))[{at.text}]", cache = declared.cache)
+        : (text = $"(({elementPointer}){base})[{at.text}]", cache = declared.cache)
+
+  fun ownReferences(): References
+    ret References(Set(), add(Set<String>(), objectName), Set())
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withType(withText(encoding, "AE;"), elementType)
+        |> (encoded) => pointer.encode(encoded, nodes)
+        |> (encoded) => withName(encoded, nodes, ObjectNode(), objectName)
+        |> (encoded) => withLiteral(encoded, field)
+        |> (encoded) => withLiteral(encoded, lengthField)
+        |> (encoded) => index.encode(encoded, nodes)
+        |> (encoded) => withBoolean(encoded, checked)

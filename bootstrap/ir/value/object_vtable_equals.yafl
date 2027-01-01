@@ -1,0 +1,63 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# Whether an object is of a class: one of the program, or one of the runtime (`externSymbol`).
+#
+# `among`, for a class test: every class it must tell apart (the union's
+# class members), or None when that set is open. A constraint on
+# representation dedup only: no part of equality, ignored by emission.
+class ObjectVtableEquals(value: RValue, className: String|None, externSymbol: String|None,
+    among: List<String>|None): RValue
+  fun getType(): CType
+    ret IntType(8)
+
+  fun children(): List<RValue>
+    ret listOf(value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(value = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: ObjectVtableEquals) => value.equals(other.value)
+          && sameText(className, other.className)
+          && sameText(externSymbol, other.externSymbol)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    let target = match(className)
+      (name: String) => $"obj_{mangleName(name)}"
+      () => $"(vtable_t*)&{externSymbol ?? "NULL"}"
+    ret around(value, "object_is_instance(", $", {target})", cache)
+
+  # Keeps the vtable of the class alive.
+  fun ownReferences(): References
+    ret match(className)
+      (name: String) => References(Set(), add(Set<String>(), name), Set())
+      () => noReferences
+
+  # An instance test observes identity only among the classes that can reach
+  # it: over a union of classes (`among`) its class must stay apart from the
+  # union's other class members, and is otherwise free to merge. A test whose
+  # set is open pins its class — the test would answer true for any
+  # merged-in type.
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    let pinned = match(className, among)
+      (name: String, others: List<String>) => keptApart(encoding, prepend(name, others))
+      (name: String, :None) => withPin(encoding, name)
+      () => encoding
+    ret value.encode(withText(pinned, "OV;"), nodes)
+        |> (encoded) => withNameOrNone(encoded, nodes, ObjectNode(), className)
+        |> (encoded) => withLiteralOrNone(encoded, externSymbol)

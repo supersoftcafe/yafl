@@ -1,0 +1,37 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+
+# The values of an array that is written into static data.
+#
+# A static array-literal initialiser.
+class InitArray(memberType: CType, values: List<RValue>): RValue
+  fun getType(): CType
+    ret ArrayType(memberType, fold(values, 0, (count, value) => count + 1))
+
+  fun children(): List<RValue>
+    ret values
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(values = replacements)
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: InitArray) => eqCgType(memberType, other.memberType)
+          && eqBy(values, other.values, (mine, its) => mine.equals(its))
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret joined(values, ", ", cache) |> (inner) => (text = $"\{{inner.text}}", cache = inner.cache)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withText(encoding, "IA;")
+        |> (encoded) => withType(encoded, memberType)
+        |> (encoded) => withValues(encoded, nodes, values)

@@ -1,0 +1,38 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# Union slotting of closures (the enum-encoding principle: a closure IS a
+# struct). FunctionField projects one word out of a closure value: "f", the
+# code pointer as a non-GC intptr word, or "o", the environment as a GC
+# pointer. MakeFunction reassembles the closure from the two slot reads.
+class FunctionField(function: RValue, part: String): RValue
+  fun getType(): CType
+    ret match(part, function.getType())
+      (*"f", closure: FunctionPointerType) => IntPointerType(closure.nonNull)
+      (*"f", :CType) => IntPointerType(false)
+      () => DataPointerType(false)
+
+  fun children(): List<RValue>
+    ret listOf(function)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(function = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: FunctionField) => function.equals(other.function) && part == other.part
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret function.functionWord(part, cache)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withLiteral(function.encode(withText(encoding, "FF;"), nodes), part)

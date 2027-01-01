@@ -1,0 +1,67 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Equality
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# A function of the program or of the runtime, with the object that it is called on if there is one.
+class GlobalFunction(name: String, object: RValue|None, external: Bool, cSymbol: String|None, impure: Bool,
+    sync: Bool): RValue
+  fun getType(): CType
+    ret FunctionPointerType(sync, false)
+
+  fun children(): List<RValue>
+    ret listOfSome(object)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(object = head(replacements))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: GlobalFunction) => name == other.name
+          && sameValue(object, other.object)
+          && external == other.external
+          && sameText(cSymbol, other.cSymbol)
+          && impure == other.impure
+          && sync == other.sync
+      () => false
+
+  # Returns its code word: its C symbol, or its mangled name.
+  fun _codeWord(): String
+    ret cSymbol ?? mangleName(name)
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret match(object)
+      (present: RValue) => around(present, $"((fun_t)\{.f={_codeWord()},.o=", "})", cache)
+      () => (text = $"((fun_t)\{.f={_codeWord()},.o=NULL})", cache = cache)
+
+  # Its words are constants, which a static initialiser takes (a closure written
+  # into static data).
+  fun functionWord(part: String, cache: TypeCache): (text: String, cache: TypeCache)
+    if part == "f"
+      ret (text = $"((intptr_t){_codeWord()})", cache = cache)
+    ret match(object)
+      (present: RValue) => present.toC(cache)
+      () => (text = "NULL", cache = cache)
+
+  fun ownReferences(): References
+    ret external ? noReferences : References(Set(), Set(), add(Set<String>(), name))
+
+  # An external function's name is a C symbol, not a reference (as in trim).
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret (external ? withLiteral(withText(encoding, "GF;"), name)
+        : withName(withText(encoding, "GF;"), nodes, FunctionNode(), name))
+        |> (encoded) => withValueOrNone(encoded, nodes, object)
+        |> (encoded) => withBoolean(encoded, external)
+        |> (encoded) => withLiteralOrNone(encoded, cSymbol)
+        |> (encoded) => withBoolean(encoded, impure)
+        |> (encoded) => withBoolean(encoded, sync)

@@ -29,11 +29,13 @@ namespace Bootstrap::Lower::Ir::DeferAwaits
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Resolve::Bundle
@@ -73,8 +75,8 @@ fun _defer(function: Function): Function
   # Every marked name is now unwritten and unread: each root became its
   # pending source and its awaited names, each virtual its projections.
   let kept = filter(structFieldsOrEmpty(function.stackVariables), (field) => !contains(context.marked, field.name))
-  let pendings = map(marking.roots, (root) => StructMember(stackVarName(root.pending), getType(root.pending)))
-  let fresh = map(emitted.fresh, (variable) => StructMember(stackVarName(variable), getType(variable)))
+  let pendings = map(marking.roots, (root) => StructMember(stackVarName(root.pending), root.pending.getType()))
+  let fresh = map(emitted.fresh, (variable) => StructMember(stackVarName(variable), variable.getType()))
   ret with function(operations = filled, stackVariables = StructType(concat(concat(kept, pendings), fresh)))
 
 
@@ -168,7 +170,7 @@ fun _whole(marked: Dict<String, _Mark>, value: RValue, of: RValue): Bool
   ret match(value)
     (local: StackVariable) => match(get(marked, local.name))
       (mark: _Mark) =>
-          isEmpty(mark.path) && eqCgType(local.type, getType(mark.root)) && eqCgType(local.type, getType(of))
+          isEmpty(mark.path) && eqCgType(local.type, mark.root.getType()) && eqCgType(local.type, of.getType())
       () => false
     () => false
 
@@ -277,8 +279,8 @@ fun _edge(join: String, context: _Context, acc: _Emitted): _Emitted
     ret match(_pendingTarget(phi, context))
       (root: _Root) if _whole(context.marked, value, phi.target) => with acc(edges = put(acc.edges, key,
           _pendingOf(context, value)))
-      (root: _Root) => realised(acc, value, key, getType(root.pending), true)
-      () => realised(acc, value, key, getType(value), false)
+      (root: _Root) => realised(acc, value, key, root.pending.getType(), true)
+      () => realised(acc, value, key, value.getType(), false)
 
   fun edgeSource(acc: _Emitted, op: Operation, index: Int): _Emitted
     ret match(op)
@@ -307,7 +309,7 @@ fun _emitPlain(op: Operation, context: _Context, acc: _Emitted, label: String): 
   # a use: its AwaitOperation is returned.
   let returned = match(op)
     (:ReturnOperation(value = value)) =>
-        _whole(context.marked, value, value) && eqCgType(getType(value), context.result)
+        _whole(context.marked, value, value) && eqCgType(value.getType(), context.result)
     () => false
   let realised = _realise(opGetLiveVars(op).reads, returned, context, acc)
   let renamed = isEmpty(realised.renames) ? op : opRenameVars(op, realised.renames)
@@ -329,7 +331,7 @@ fun _realise(parameters: List<RValue>, returned: Bool, context: _Context, acc: _
   fun projected(state: _Realised, mark: _Mark, awaited: _Awaited): _Realised
     if stackVarName(mark.variable) == stackVarName(mark.root)
       ret state
-    let fresh = StackVariable(getType(mark.variable), $"{stackVarName(mark.variable)}$aw{awaited.number}")
+    let fresh = StackVariable(mark.variable.getType(), $"{stackVarName(mark.variable)}$aw{awaited.number}")
     ret _Realised(with state.emitted(ops = push(state.emitted.ops,
         MoveOperation(Dict(), fresh, _project(awaited.variable, mark.path), false)),
         fresh = append(state.emitted.fresh, fresh)),
@@ -337,7 +339,7 @@ fun _realise(parameters: List<RValue>, returned: Bool, context: _Context, acc: _
 
   fun awaitedRoot(realised: _Realised, mark: _Mark, rootName: String): _Awaited
     let number = realised.emitted.next
-    ret _Awaited(StackVariable(getType(mark.root), $"{rootName}$aw{number}"), number)
+    ret _Awaited(StackVariable(mark.root.getType(), $"{rootName}$aw{number}"), number)
 
   fun pendingOf(rootName: String, mark: _Mark): RValue
     ret match(get(context.rootIndex, rootName))

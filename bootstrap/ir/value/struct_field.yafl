@@ -1,0 +1,34 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# A field read out of a struct.
+class StructField(structValue: RValue, field: String): RValue
+  fun getType(): CType
+    ret structFieldType(structValue.getType(), field)
+
+  fun children(): List<RValue>
+    ret listOf(structValue)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(structValue = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: StructField) => structValue.equals(other.structValue) && field == other.field
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret around(structValue, "(", $".{mangleName(field)})", cache)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withLiteral(structValue.encode(withText(encoding, "SF;"), nodes), field)

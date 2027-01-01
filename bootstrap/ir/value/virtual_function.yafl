@@ -1,0 +1,39 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::StdlibCandidates
+
+# A function that is looked up in the vtable of an object.
+class VirtualFunction(name: String, object: RValue, fastLookup: Bool, sync: Bool): RValue
+  fun getType(): CType
+    ret FunctionPointerType(sync, false)
+
+  fun children(): List<RValue>
+    ret listOf(object)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(object = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: VirtualFunction) => name == other.name
+          && object.equals(other.object)
+          && fastLookup == other.fastLookup
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret around(object, "(vtable_lookup(", $", __FUNCTION_ID__{mangleName(name)}))", cache)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withLiteral(withText(encoding, "VF;"), name)
+        |> (encoded) => object.encode(encoded, nodes)
+        |> (encoded) => withBoolean(encoded, fastLookup)
+        |> (encoded) => withBoolean(encoded, sync)

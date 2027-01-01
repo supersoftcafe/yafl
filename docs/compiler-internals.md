@@ -74,6 +74,8 @@ Paths are under `compiler/`. The port in `bootstrap/` has the same stages under 
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
 - `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).
 - `param.py` — Parameter/variable IR (`StackVariable`, `GlobalFunction`, `NewStruct`, etc.).
+  In the port, `interfaces/rvalue.yafl` declares what the compiler asks of a value, and `ir/value/` holds a class for
+  each kind.
 - `perfecthash.py` — Used for vtable dispatch.
 
 **`compiler.py`** — Orchestrates the full pipeline. `compile_project()` is the entry point `main.py` uses. `__converge()` re-runs `stmt.compile()` on each statement until the AST converges; `__iterate_and_compile()` then runs the checks and the AST lowering passes, and `__create_c_code()` the codegen and IR passes.

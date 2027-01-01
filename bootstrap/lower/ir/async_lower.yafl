@@ -15,12 +15,14 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Lower::Ir::UninitCheck
 import Bootstrap::Resolve::Bundle
@@ -558,20 +560,20 @@ fun _storeVar(variable: RValue, state: RValue, stateName: String, layout: _Frame
         index = acc.index + 1)
 
   ret match(get(layout.decomposed, stackVarName(variable)))
-    (base: Int) => match(_ptrLeaves(getType(variable)))
+    (base: Int) => match(_ptrLeaves(variable.getType()))
       (leaves: (paths: List<List<String>>, count: Int)) => fold(leaves.paths, (ops = Array<Operation>(), index = base),
           leafStored).ops
       () => Array<Operation>() # unreachable: decomposed locals are all-pointer structs
     () => arrayOf<Operation>(MoveOperation(Dict(),
-        _stateField(stackVarName(variable), getType(variable), state, stateName, layout), variable, false))
+        _stateField(stackVarName(variable), variable.getType(), state, stateName, layout), variable, false))
 
 # state → local; a decomposed struct is rebuilt from its array elements.
 fun _loadVar(variable: RValue, state: RValue, stateName: String, layout: _FrameLayout): Array<Operation>
   ret match(get(layout.decomposed, stackVarName(variable)))
     (base: Int) => arrayOf<Operation>(MoveOperation(Dict(), variable,
-        _rebuilt(getType(variable), state, stateName, base).value, false))
+        _rebuilt(variable.getType(), state, stateName, base).value, false))
     () => arrayOf<Operation>(MoveOperation(Dict(), variable,
-        _stateField(stackVarName(variable), getType(variable), state, stateName, layout), false))
+        _stateField(stackVarName(variable), variable.getType(), state, stateName, layout), false))
 
 # The fields of a struct being rebuilt, and the array index of the next leaf.
 class _Rebuilding(values: List<NamedValue>, next: Int)
@@ -615,7 +617,7 @@ fun _expandSyncCall(call: CallOperation, wrapName: String): _Expansion
     ret _Expansion(ops, listOf(StructMember(wrapName, wrapped)))
 
   fun kept(register: RValue): _Expansion
-    let resultType = getType(register)
+    let resultType = register.getType()
     ret eqCgType(wrapReturnType(resultType), resultType)
         ? _Expansion(arrayOf<Operation>(call, AssertNotTaskOperation(Dict(), isTaskParam(register, resultType))),
             List())
@@ -659,7 +661,7 @@ fun _expandSyncCalls(function: Function): Function
 
 # The task an AwaitOperation's pending value holds, untagged, or NULL.
 fun _awaitTask(awaited: AwaitOperation): RValue
-  ret pendingTaskOf(awaited.source, getType(awaited.source))
+  ret pendingTaskOf(awaited.source, awaited.source.getType())
 
 fun _taskRunning(awaited: AwaitOperation): RValue
   ret RuntimeInvoke("TASK_RUNNING", NewStruct(listOf(NamedValue("task", _awaitTask(awaited)))), IntType(32))
@@ -667,7 +669,7 @@ fun _taskRunning(awaited: AwaitOperation): RValue
 # An AwaitOperation that did not park: the value from the completed task when there
 # was one, else as the call returned it.
 fun _awaitValue(awaited: AwaitOperation, label: String): Array<Operation>
-  let resultType = getType(awaited.register)
+  let resultType = awaited.register.getType()
   ret arrayOf<Operation>(JumpIfOperation(Dict(), $"{label}$done", _awaitTask(awaited), false),
       MoveOperation(Dict(), awaited.register, unwrapValue(awaited.source, resultType), false),
       JumpOperation(Dict(), $"{label}$end"))
@@ -815,7 +817,7 @@ fun _createHotPathFunc(function: Function, stateName: String, subtype: String|No
   let parameters = Set(map(structFieldsOrEmpty(function.parameters), (field) => field.name))
   let prologue = fold(_allStateVars(blocks), Array<Operation>(),
       (ops: Array<Operation>, variable: RValue) => contains(parameters, stackVarName(variable)) ? ops
-          : push<Operation>(ops, MoveOperation(Dict(), variable, _zeroVal(getType(variable)), false)))
+          : push<Operation>(ops, MoveOperation(Dict(), variable, _zeroVal(variable.getType()), false)))
 
   # The IS_TASK guard after site `index`; call ids are 1-based, because a
   # zero-filled state means uninitialised and must never reach the dispatch.
@@ -842,7 +844,7 @@ fun _createHotPathFunc(function: Function, stateName: String, subtype: String|No
   # Python tests `wrapped is not result_type`: the wrap returns its input for
   # pass-through shapes, so structural inequality is the faithful port.
   fun valuedSite(acc: _HotPath, block: _BasicBlock, call: CallOperation, register: RValue, index: Int): _HotPath
-    let resultType = getType(register)
+    let resultType = register.getType()
     let wrapped = wrapReturnType(resultType)
     if eqCgType(wrapped, resultType)
       ret with acc(ops = push<Operation>(_hotBlockOps(acc.ops, block, true, result), ifTask(register, wrapped, index)))
@@ -1091,13 +1093,13 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
       index: Int): _Machine
     let receiver = StackVariable(checkType, $"$sm_wrap${index}")
     let unwrap: Operation|None = match(register)
-      (target: RValue) => MoveOperation(Dict(), target, unwrapValue(receiver, getType(target)), false)
+      (target: RValue) => MoveOperation(Dict(), target, unwrapValue(receiver, target.getType()), false)
       () => None
     ret checkedSite(with acc(wrapFields = append(acc.wrapFields, StructMember(receiver.name, checkType))),
         with call(register = receiver), receiver, checkType, unwrap, saves, index)
 
   fun valuedSite(acc: _Machine, call: CallOperation, register: RValue, saves: Array<Operation>, index: Int): _Machine
-    let resultType = getType(register)
+    let resultType = register.getType()
     let wrapped = wrapReturnType(resultType)
     ret eqCgType(wrapped, resultType) ? checkedSite(acc, call, register, wrapped, None, saves, index)
         : receivedSite(acc, call, wrapped, register, saves, index)
@@ -1366,7 +1368,7 @@ fun _zeroInitUnwrittenSaves(function: Function): Function
     ret function
   let inits = fold(sortedStackVars(offenders), Array<Operation>(),
       (ops: Array<Operation>, variable: RValue) => push<Operation>(ops,
-          MoveOperation(Dict(), variable, _zeroVal(getType(variable)), false)))
+          MoveOperation(Dict(), variable, _zeroVal(variable.getType()), false)))
   ret with function(operations = pushAll<Operation>(inits, function.operations))
 
 # saved_vars is this pass's liveness, a live-out on EVERY op, not a save. Once

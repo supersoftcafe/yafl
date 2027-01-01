@@ -25,8 +25,10 @@ import System
 import System::Containers
 
 import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::StdlibCandidates
 
 enum Operation(opSavedVars: Dict<String, RValue>)
@@ -150,15 +152,15 @@ fun opToC(op: Operation, cache: TypeCache): (text: String, cache: TypeCache)
     ret length(aborted.reason) == 0 ? "" : $"  // {aborted.reason}"
   # `text` wrapped around the C of one value.
   fun around(param: RValue, before: String, after: String): (text: String, cache: TypeCache)
-    let paramC = toC(param, cache)
+    let paramC = param.toC(cache)
     ret (text = before + paramC.text + after, cache = paramC.cache)
 
   fun ifTask(taskTest: IfTaskOperation): (text: String, cache: TypeCache)
-    let condition = toC(taskTest.condition, cache)
-    let destination = toC(taskTest.taskLhs, condition.cache)
-    let source = toC(taskTest.taskSource, destination.cache)
-    let callId = toC(taskTest.callIdLhs, source.cache)
-    let destinationType = declare(getType(taskTest.taskLhs), callId.cache)
+    let condition = taskTest.condition.toC(cache)
+    let destination = taskTest.taskLhs.toC(condition.cache)
+    let source = taskTest.taskSource.toC(destination.cache)
+    let callId = taskTest.callIdLhs.toC(source.cache)
+    let destinationType = declare(taskTest.taskLhs.getType(), callId.cache)
     ret (text = $"    if (UNLIKELY({condition.text})) \{\n"
         + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
         + $"        {callId.text} = ((int32_t){taskTest.callId});\n"
@@ -176,14 +178,14 @@ fun opToC(op: Operation, cache: TypeCache): (text: String, cache: TypeCache)
   fun newObject(created: NewObjectOperation): (text: String, cache: TypeCache)
     let pinned = created.pinned ? "true" : "false"
     ret match(created.size)
-      (size: RValue) => toC(size, cache)
+      (size: RValue) => size.toC(cache)
           |> (sizeC) => toCStore(created.register, sizeC.cache,
               $"array_create(obj_{mangleName(created.name)}, {sizeC.text}, {pinned})")
       () => toCStore(created.register, cache, $"object_new(obj_{mangleName(created.name)}, {pinned})")
 
   ret match(op)
     (target: LabelOperation) => (text = $"{mangleName(target.name)}:\n", cache = cache)
-    (move: MoveOperation) => toC(move.source, cache) |> (source) => toCStore(move.target, source.cache, source.text)
+    (move: MoveOperation) => move.source.toC(cache) |> (source) => toCStore(move.target, source.cache, source.text)
     (jump: JumpOperation) => (text = $"    goto {mangleName(jump.name)};\n", cache = cache)
     (jumpIf: JumpIfOperation) => around(jumpIf.condition, jumpIf.invert ? "    if (!(" : "    if (",
         $"{jumpIf.invert ? ")" : ""}) goto {mangleName(jumpIf.label)};\n")
@@ -215,7 +217,7 @@ fun _callToC(call: CallOperation, cache: TypeCache): (text: String, cache: TypeC
     ret fold(params, (text = "", cache = start), (acc, paramType) => prefixed(acc, declare(paramType, acc.cache)))
 
   fun valuesOf(params: List<RValue>, start: TypeCache): (text: String, cache: TypeCache)
-    ret fold(params, (text = "", cache = start), (acc, param) => prefixed(acc, toC(param, acc.cache)))
+    ret fold(params, (text = "", cache = start), (acc, param) => prefixed(acc, param.toC(acc.cache)))
 
   # The C call through `function` (its code word) with `object`, stored into
   # the register or, without one, returned or run for its effect.
@@ -231,11 +233,11 @@ fun _callToC(call: CallOperation, cache: TypeCache): (text: String, cache: TypeC
   fun emitted(argumentsC: _Arguments, start: TypeCache): (text: String, cache: TypeCache)
     ret match(call.function)
       (global: GlobalFunction) if length(argumentsC.unpack) == 0 => match(global.object)
-        (object: RValue) => toC(object, start)
+        (object: RValue) => object.toC(start)
             |> (objectC) => called(global.cSymbol ?? mangleName(global.name), objectC.text, argumentsC, "    ",
                 objectC.cache)
         () => called(global.cSymbol ?? mangleName(global.name), "NULL", argumentsC, "    ", start)
-      (function: RValue) => toC(function, start)
+      (function: RValue) => function.toC(start)
           |> (functionC) => called("fun.f", "fun.o", argumentsC, "        ", functionC.cache)
           |> (assign) =>
               (text = $"    \{\n        fun_t fun = {functionC.text};\n{argumentsC.unpack}{assign.text}    }\n",
@@ -248,18 +250,18 @@ fun _callToC(call: CallOperation, cache: TypeCache): (text: String, cache: TypeC
     let valuesText = join(map(fields, (field) => $", prm.{field.name}"), "")
     if isEmpty(fields)
       ret emitted(_Arguments(returnType, typesC.text, valuesText, ""), typesC.cache)
-    let declared = declare(getType(arguments), typesC.cache)
-    let argumentsC = toC(arguments, declared.cache)
+    let declared = declare(arguments.getType(), typesC.cache)
+    let argumentsC = arguments.toC(declared.cache)
     ret emitted(_Arguments(returnType, typesC.text, valuesText, $"        {declared.text} prm = {argumentsC.text};\n"),
         argumentsC.cache)
 
   let returnType = match(call.register)
-    (register: RValue) => declare(getType(register), cache)
+    (register: RValue) => declare(register.getType(), cache)
     () => match(call.resultType)
       (resultType: CType) => declare(resultType, cache)
       () => (text = "void", cache = cache)
-  ret match(call.parameters, structFields(getType(call.parameters)))
-    (arguments: NewStruct, :List<StructMember>) => typesOf(map(arguments.values, (named) => getType(named.value)),
+  ret match(call.parameters, structFields(call.parameters.getType()))
+    (arguments: NewStruct, :List<StructMember>) => typesOf(map(arguments.values, (named) => named.value.getType()),
         returnType.cache)
         |> (typesC) => valuesOf(map(arguments.values, (named) => named.value), typesC.cache)
         |> (valuesC) => emitted(_Arguments(returnType.text, typesC.text, valuesC.text, ""), valuesC.cache)
@@ -382,7 +384,7 @@ fun targets(op: Operation): List<RValue>
 # Every function the called value can hold provably never suspends
 # (FunctionPointerType's sync, set by sync_inference).
 fun isSync(call: CallOperation): Bool
-  ret match(getType(call.function))
+  ret match(call.function.getType())
     (function: FunctionPointerType) => function.sync
     () => false
 

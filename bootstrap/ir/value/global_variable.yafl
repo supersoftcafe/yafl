@@ -1,0 +1,30 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+
+# A global variable.
+class GlobalVariable(type: CType, name: String): LValue
+  fun getType(): CType
+    ret type
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: GlobalVariable) => eqCgType(type, other.type) && name == other.name
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret (text = mangleName(name), cache = cache)
+
+  fun ownReferences(): References
+    ret References(add(Set<String>(), name), Set(), Set())
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret withName(withType(withText(encoding, "GV;"), type), nodes, GlobalNode(), name)

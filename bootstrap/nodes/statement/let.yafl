@@ -19,6 +19,7 @@ import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ast::LazyThunks
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
@@ -160,7 +161,7 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
 
   fun unpackedFrom(from: RValue, resolver: Resolver): OperationBundle
     let variable = StackVariable(specGenerateOpt(declaredType, resolver), name)
-    ret bundleFull(listOf(variable), arrayOf<Operation>(MoveOperation(Dict(), variable, from, false)), None)
+    ret bundleFull(listOf<RValue>(variable), arrayOf<Operation>(MoveOperation(Dict(), variable, from, false)), None)
 
   # Generates the stub of a [lazy] or [future] let. It is made at the start of the block, so that another lazy let there
   # that refers to this one finds an object to hold on to.
@@ -172,7 +173,7 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
     let operations = arrayOf<Operation>(NewObjectOperation(Dict(), className, stub, None, false),
         MoveOperation(Dict(), flag, NullPointer(), false),
         MoveOperation(Dict(), closure, ZeroOf(FunctionPointerType(false, false)), false))
-    ret bundleFull(listOf(stub), operations, None)
+    ret bundleFull(listOf<RValue>(stub), operations, None)
 
   # Generates what fills that stub, at the place of the let itself. The lambdas pass has already turned the value into a
   # function without arguments.
@@ -190,7 +191,8 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
       let discard = StackVariable(DataPointerType(false), "$sv_future_discard")
       let runner = GlobalFunction(futureRunnerName(valueType), stub, false, None, false, false)
       let post = RuntimeInvoke("future_post", NewStruct(listOf(NamedValue("cb", runner))), DataPointerType(false))
-      ret bundleFull(listOf(discard), arrayOf<Operation>(move, MoveOperation(Dict(), discard, post, true)), None)
+      ret bundleFull(listOf<RValue>(discard),
+          arrayOf<Operation>(move, MoveOperation(Dict(), discard, post, true)), None)
 
     ret bundleJoin(closure, hasAttribute("future") ? posted() : bundleOp1(move))
 

@@ -1,0 +1,48 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+
+# `(w0 == 0 && w1 != 0 ...)`: a flat enum's variant test where the enum has
+# no $tag and its NULL slots say which variant a value holds
+# (computeEnumSlots).
+class NullPattern(tests: List<NullPatternTest>): RValue
+  fun getType(): CType
+    ret IntType(32)
+
+  fun children(): List<RValue>
+    ret map(tests, (test) => test.word)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(tests = zipMap(tests, replacements, (test, replacement) => with test(word = replacement)))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: NullPattern) => eqBy(tests, other.tests,
+          (mine, its) => mine.isNull == its.isNull && mine.word.equals(its.word))
+      () => false
+
+  # No outer parentheses around the whole pattern, as for IntegerEqualsConstant:
+  # the consumer is a JumpIf.
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    # A String slot is tested by its first word, `head`. A word can itself be a
+    # comparison (IntegerEqualsConstant), so each word is parenthesised here:
+    # GCC rejects `a == 0 == 0` under -Wparentheses.
+    fun step(acc: (text: String, cache: TypeCache), test: NullPatternTest): (text: String, cache: TypeCache)
+      let word = test.word.toC(acc.cache)
+      let tested = test.word.getType() is StringType ? $"({word.text}).head" : $"({word.text})"
+      ret (text = acc.text + (acc.text == "" ? "" : " && ") + tested + (test.isNull ? " == 0" : " != 0"),
+          cache = word.cache)
+
+    ret fold(tests, (text = "", cache = cache), step)
+
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
+    ret fold(tests, withText(encoding, "NU;["),
+        (encoded, test) => withBoolean(test.word.encode(encoded, nodes), test.isNull))
+        |> (encoded) => withText(encoded, "]")

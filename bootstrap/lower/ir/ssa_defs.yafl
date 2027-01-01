@@ -10,10 +10,12 @@ namespace Bootstrap::Lower::Ir::SsaDefs
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::StdlibCandidates
 
 # A value simple enough to duplicate into each read site: pure, no evaluation
@@ -119,12 +121,12 @@ fun staticNull(word: RValue, defs: SsaDefs, depth: Int): Bool|None
     if depth <= 0
       ret None
     ret match(resolveValue(word, defs, depth))
-      (resolved: RValue) => eqRParam(resolved, word) ? None : staticNull(resolved, defs, depth - 1)
+      (resolved: RValue) => resolved.equals(word) ? None : staticNull(resolved, defs, depth - 1)
       () => None
 
   ret match(word)
     (:NullPointer|ZeroOf) => true
-    () if neverNull(getType(word)) => false
+    () if neverNull(word.getType()) => false
     () => chased()
 
 

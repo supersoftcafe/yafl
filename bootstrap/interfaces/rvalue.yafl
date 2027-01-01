@@ -1,0 +1,45 @@
+namespace Bootstrap::Interfaces
+
+import System
+import System::Containers
+
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::RepresentationDedup
+
+# A value in the generated instructions, such as a variable, a constant or a field read. Each kind is a class in a file
+# of its own in bootstrap/ir/value/.
+interface RValue
+  # Returns the type that it has in C.
+  fun getType(): CType
+
+  # Returns the values directly inside it. For a field read, that is the object it reads from.
+  fun children(): List<RValue>
+    ret List()
+
+  # Returns a copy with `replacements` as its children, in the order that `children` lists them.
+  fun withChildren(_replacements: List<RValue>): RValue
+    ret this
+
+  # Returns true if `its` is the same value, so that it need not be worked out twice.
+  fun equals(its: RValue): Bool
+
+  # Returns its text in C. `cache` has the structs declared so far, and comes back with any that it adds.
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+
+  # Returns the C of one of the two words of a function value: "f", its code, or "o", its environment.
+  fun functionWord(part: String, cache: TypeCache): (text: String, cache: TypeCache)
+    ret part == "f" ? around(this, "((intptr_t)(", ").f)", cache) : around(this, "((", ").o)", cache)
+
+  # Returns the fields of a struct as the arguments of a call in C, such as `x.width, x.height`.
+  fun argumentsToC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret toC(cache) |> (struct) => (text = join(map(structFieldsOrEmpty(getType()),
+        (field) => $"{struct.text}.{field.name}"), ", "), cache = struct.cache)
+
+  # Returns the globals, objects and functions that it names itself, leaving out those of its children.
+  fun ownReferences(): References
+    ret noReferences
+
+  # Adds its text to `encoding`, which is how the compiler finds functions and objects that are the same but for names.
+  fun encode(encoding: Encoding, nodes: EncodingNodes): Encoding
