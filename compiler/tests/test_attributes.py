@@ -58,6 +58,22 @@ fun main(): Int
   ret made(1) is None ? 0 : 1
 """))
 
+    def test_a_class_cannot_inherit_from_a_class(self):
+        """Only an interface can be inherited from. The error is at the name of the class that tries."""
+        self.assertIn("[7:7] - Must only inherit from pure interfaces", compile_errors("""namespace Main
+import System
+class Shape(width: Int)
+  fun area(): Int
+    ret width * width
+
+class Square(side: Int): Shape
+  fun half(): Int
+    ret side / 2
+
+fun main(): Int
+  ret Square(4).half()
+"""))
+
 
 class TestForeign(TestCase):
 
