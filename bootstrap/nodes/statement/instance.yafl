@@ -12,7 +12,6 @@ import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Hints
@@ -122,13 +121,3 @@ class TraitInstanceStatement(lineRef: LineRef, name: String, imports: List<Impor
     let signature = cat(text("instance "), attributesDoc(attributes), genericsDoc(typeParameters),
         isEmpty(typeParameters) ? nothing() : text(" "), pattern.layout())
     ret cat(whereDoc(signature, traitParameters), membersDoc(statements))
-
-  # Its members are ordinary functions.
-  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    ret fold(statements, errors, (sofar, member) => match(member)
-      (function: FunctionStatement) => function.linearityErrors(resolver, sofar)
-      () => sofar)
-
-  # A nested type declaration is checked as its own scope.
-  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    ret Uses(Dict(), linearityErrors(resolver, errors))

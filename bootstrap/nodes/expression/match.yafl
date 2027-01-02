@@ -21,7 +21,6 @@ import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Bundle
@@ -280,19 +279,6 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
 
   fun partThatAlwaysRuns(): Expression|None
     ret subject
-
-  # The subject, then each arm as an alternative path: the arms' counts must
-  # agree.
-  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    fun arm(acc: (merged: Uses, first: Bool), one: MatchArm): (merged: Uses, first: Bool)
-      let counted = countArm(one, owed, scope, resolver, acc.merged.errors)
-
-      ret (merged = acc.first ? counted : mergedUses(acc.merged.counts, counted.counts, lineRef, counted.errors),
-          first = false)
-
-    let before = subject.countUses(owed, scope, resolver, errors)
-    let merged = fold(arms, (merged = Uses(Dict(), before.errors), first = true), arm).merged
-    ret with merged(counts = addedCounts(before.counts, merged.counts))
 
   # Returns a copy with its patterns' names changed to those that `renames` gives for them.
   fun renamedBinders(renames: Dict<String, String>): MatchExpression

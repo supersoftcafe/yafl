@@ -42,7 +42,7 @@ import Bootstrap::Types::CheckTypes
 # a task of its own against `resolver`, the whole program's.
 fun checkLinearity(files: List<SourceFile>, resolver: Resolver): Set<Diagnostic>
   fun errorsIn(statements: List<Statement>): Set<Diagnostic>
-    ret fold(statements, noErrs(), (errors, statement) => statement.linearityErrors(resolver, errors))
+    ret fold(statements, noErrs(), (errors, statement) => _declarationErrors(statement, resolver, errors))
         |> (errors) => _checkInstantiations(statements, resolver, errors)
 
   ret scanEachFileToSet(files, errorsIn)
@@ -62,12 +62,12 @@ fun terminates(statements: List<Statement>): Bool
 # What a binding in scope owes: the obligations of its linear type, or — a
 # `[linear]` function parameter — one use, the call, its function type
 # carrying no linearity of its own (Python's _LINEAR_FN).
-enum Owed
-  enum OwedValue(spec: TypeSpec)
-  enum OwedCall()
+enum _Owed
+  enum _OwedValue(spec: TypeSpec)
+  enum _OwedCall()
 
 # Counts of uses per obligation, and the errors found so far.
-class Uses(counts: Dict<String, Int>, errors: Set<Diagnostic>)
+class _Uses(counts: Dict<String, Int>, errors: Set<Diagnostic>)
 
 
 # ══ linearity of types ══════════════════════════════════════════════════════
@@ -156,18 +156,18 @@ fun _linearBindings(pattern: MatchPattern, resolver: Resolver,
 # Rejects linear types in positions the flow analysis cannot trace: as a
 # container's generic argument. A linear type INSIDE a union is allowed — the
 # union is one obligation, discharged by `match`.
-fun checkTypePosition(spec: TypeSpec|None, line: LineRef, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+fun _checkTypePosition(spec: TypeSpec|None, line: LineRef, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
   fun member(acc: Set<Diagnostic>, one: TypeSpec): Set<Diagnostic>
-    ret checkTypePosition(one, line, resolver, acc)
+    ret _checkTypePosition(one, line, resolver, acc)
 
   fun argument(acc: Set<Diagnostic>, one: TypeSpec): Set<Diagnostic>
     let reported = carriesLinearity(one, resolver)
         ? add(acc, Diagnostic(line, "linear type not allowed as a generic type argument"))
         : acc
-    ret checkTypePosition(one, line, resolver, reported)
+    ret _checkTypePosition(one, line, resolver, reported)
 
   fun entry(acc: Set<Diagnostic>, one: TupleEntrySpec): Set<Diagnostic>
-    ret checkTypePosition(one.type, line, resolver, acc)
+    ret _checkTypePosition(one.type, line, resolver, acc)
 
   ret match(spec)
     (combination: CombinationSpec) => fold(combination.types, errors, member)
@@ -176,73 +176,215 @@ fun checkTypePosition(spec: TypeSpec|None, line: LineRef, resolver: Resolver, er
     # linear argument.
     (declared: ClassSpec) if !_isLinearClass(declared, resolver) => fold(declared.typeParameters, errors, argument)
     (tuple: TupleSpec) => fold(tuple.entries, errors, entry)
-    (callable: CallableSpec) => checkTypePosition(callable.result, line, resolver,
-        checkTypePosition(callable.parameters, line, resolver, errors))
+    (callable: CallableSpec) => _checkTypePosition(callable.result, line, resolver,
+        _checkTypePosition(callable.parameters, line, resolver, errors))
     () => errors
+
+
+# ══ declarations ════════════════════════════════════════════════════════════
+
+# How a declaration uses linear values: a function that leaves one unused, or a
+# class that holds one without being [linear] itself.
+fun _declarationErrors(statement: Statement, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
+  fun ofClass(declaration: ClassStatement): Set<Diagnostic>
+    let isLinear = declaration.hasAttribute("linear")
+    let receiver: TypeSpec|None = isLinear ? declaration.thisType() : None
+
+    fun field(sofar: Set<Diagnostic>, variable: LetStatement): Set<Diagnostic>
+      ret _checkTypePosition(variable.declaredType, variable.lineRef, resolver,
+          !isLinear && carriesLinearity(variable.declaredType, resolver)
+              ? add(sofar, Diagnostic(declaration.lineRef, "a class with a linear field must be declared [linear]"))
+              : sofar)
+
+    ret fold(declaration.statements, fold(declaration.fields(), errors, field), (sofar, member) => match(member)
+      (method: FunctionStatement) => _functionErrors(method, receiver, resolver, sofar)
+      () => sofar)
+
+  # v1 does not trace a linear value stored in an enum variant: it is rejected
+  # at the declaration, so it cannot be leaked or aliased through the enum.
+  fun ofEnum(declaration: EnumStatement): Set<Diagnostic>
+    fun field(sofar: Set<Diagnostic>, one: EnumFieldSpec): Set<Diagnostic>
+      let reported = carriesLinearity(one.type, resolver)
+          ? add(sofar, Diagnostic(declaration.lineRef, "a linear value may not be stored in an enum"))
+          : sofar
+      ret _checkTypePosition(one.type, declaration.lineRef, resolver, reported)
+
+    ret fold(declaration.dataFields(), errors, field)
+
+  ret match(statement)
+    (declaration: ClassStatement) => ofClass(declaration)
+    (declaration: EnumStatement) => ofEnum(declaration)
+    (function: FunctionStatement) => _functionErrors(function, None, resolver, errors)
+    # Its members are ordinary functions.
+    (declaration: TraitInstanceStatement) => fold(declaration.statements, errors, (sofar, member) => match(member)
+      (function: FunctionStatement) => _functionErrors(function, None, resolver, sofar)
+      () => sofar)
+    # A global linear value can never be discharged.
+    (binding: LetStatement) if carriesLinearity(binding.declaredType, resolver) => add(errors,
+        Diagnostic(binding.lineRef, "linear value not allowed in a global let"))
+    () => errors
+
+# A function's own errors. One of a class that is linear, as `receiver` says,
+# has to use `this` exactly once as well.
+fun _functionErrors(function: FunctionStatement, receiver: TypeSpec|None, resolver: Resolver,
+    errors: Set<Diagnostic>): Set<Diagnostic>
+  let bindings = function.parameters.flattened()
+
+  # A linear parameter must be consumed exactly once — unless opted out with
+  # `[terminal]`: on the method it opts out the implicit `this` (IO.close()),
+  # on a parameter that parameter. There is no implicit drop.
+  fun owed(env: Dict<String, _Owed>, variable: LetStatement): Dict<String, _Owed>
+    ret match(variable.declaredType)
+      (declared: TypeSpec) if carriesLinearity(declared, resolver) && !variable.hasAttribute("terminal") => put(env,
+          variable.name, _OwedValue(declared))
+      # A `[linear]` function parameter: a promise to call it exactly once —
+      # which lets a caller's lambda capture linear values.
+      () => variable.hasAttribute("linear") ? put(env, variable.name, _OwedCall()) : env
+
+  let checked = _checkTypePosition(function.returnType, function.lineRef, resolver,
+      fold(bindings, errors,
+          (sofar, variable) => _checkTypePosition(variable.declaredType, variable.lineRef, resolver, sofar)))
+  # [foreign] functions: the C side is unchecked, so no linear type crosses.
+  if function.hasAttribute("foreign")
+    ret any(bindings, (variable) => carriesLinearity(variable.declaredType, resolver))
+        || carriesLinearity(function.returnType, resolver)
+            ? add(checked, Diagnostic(function.lineRef, "[foreign] functions may not name a linear type"))
+            : checked
+  let own = match(receiver)
+    (receiverType: TypeSpec) if !function.hasAttribute("terminal") => put(Dict<String, _Owed>(), "this",
+        _OwedValue(receiverType))
+    () => Dict<String, _Owed>()
+  ret match(function.body)
+    (present: Expression) => _analyzeScope(present, fold(bindings, own, owed), function.lineRef,
+        localScope(listOf<Statement>(function.parameters),
+            genScope(function.typeParameters, function.traitParameters, resolver)), resolver, checked)
+    () => checked
 
 
 # ══ scopes ══════════════════════════════════════════════════════════════════
 
 # A function/lambda body: every linear binding discharged once.
-fun analyzeScope(body: Expression, env: Dict<String, Owed>, line: LineRef, scope: Resolver, resolver: Resolver,
+fun _analyzeScope(body: Expression, env: Dict<String, _Owed>, line: LineRef, scope: Resolver, resolver: Resolver,
     errors: Set<Diagnostic>): Set<Diagnostic>
-  let counted = body.countUses(env, scope, resolver, errors)
+  let counted = _usesInExpression(body, env, scope, resolver, errors)
   ret fold(sort(keys(env)), counted.errors,
       (acc, name) => _discharge(name, _envLeaves(env, name, resolver), counted.counts, line, true, acc))
 
 # The obligations a binding in scope owes.
-fun _envLeaves(env: Dict<String, Owed>, name: String, resolver: Resolver): Set<String>
+fun _envLeaves(env: Dict<String, _Owed>, name: String, resolver: Resolver): Set<String>
   ret match(get(env, name))
-    (owed: OwedValue) => _leaves(owed.spec, resolver, Set())
-    (:OwedCall) => _whole
+    (owed: _OwedValue) => _leaves(owed.spec, resolver, Set())
+    (:_OwedCall) => _whole
     () => Set()
 
 
 # ══ the count flow analysis ═════════════════════════════════════════════════
 
-# `first`'s counts plus those of `expression`, counted after it.
-fun usesAfter(first: Uses, expression: Expression, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver): Uses
-  let next = expression.countUses(env, scope, resolver, first.errors)
-  ret with next(counts = addedCounts(first.counts, next.counts))
+# How many times `expression` uses each of the linear values in `env`: what its
+# children use, one after the other, unless its kind says otherwise.
+fun _usesInExpression(expression: Expression, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
+    errors: Set<Diagnostic>): _Uses
+  # A method call `receiver.method(arguments)` passes the receiver as `this`:
+  # counting the method-access dot would read it as a borrow, so the receiver
+  # itself is counted. Calling a [linear] function parameter is its one use.
+  fun inCall(call: CallExpression): _Uses
+    ret match(call.function)
+      (dot: DotExpression) => _usesAfter(_usesInExpression(dot.base, env, scope, resolver, errors), call.parameter, env,
+          scope, resolver)
+      (named: NamedExpression) if _isLinearFunction(env, named.name) =>
+          _usesAfter(_Uses(_countPath(named, env, resolver), errors), call.parameter, env, scope, resolver)
+      () => _countArguments(call.function, call.parameter, env, scope, resolver,
+          _usesInExpression(call.function, env, scope, resolver, errors))
 
-fun isLinearFunction(env: Dict<String, Owed>, name: String): Bool
-  ret get(env, name) is OwedCall
+  # The condition, then the two results as alternative paths.
+  fun inTernary(ternary: TernaryExpression): _Uses
+    let first = _usesInExpression(ternary.condition, env, scope, resolver, errors)
+    let whenTrue = _usesInExpression(ternary.trueResult, env, scope, resolver, first.errors)
+    let whenFalse = _usesInExpression(ternary.falseResult, env, scope, resolver, whenTrue.errors)
+    let merged = _mergedUses(whenTrue.counts, whenFalse.counts, ternary.lineRef, whenFalse.errors)
+    ret with merged(counts = _addedCounts(first.counts, merged.counts))
+
+  # The subject, then each arm as an alternative path: the arms' counts must
+  # agree.
+  fun inMatch(matched: MatchExpression): _Uses
+    fun arm(acc: (merged: _Uses, first: Bool), one: MatchArm): (merged: _Uses, first: Bool)
+      let counted = _countArm(one, env, scope, resolver, acc.merged.errors)
+      ret (merged = acc.first ? counted
+          : _mergedUses(acc.merged.counts, counted.counts, matched.lineRef, counted.errors), first = false)
+
+    let before = _usesInExpression(matched.subject, env, scope, resolver, errors)
+    let merged = fold(matched.arms, (merged = _Uses(Dict(), before.errors), first = true), arm).merged
+    ret with merged(counts = _addedCounts(before.counts, merged.counts))
+
+  # Anything but calling a [linear] function could run it zero or many times.
+  fun inName(named: NamedExpression): _Uses
+    let checked = _isLinearFunction(env, named.name)
+        ? add(errors, Diagnostic(named.lineRef, $"[linear] function '{bareOfUnique(named.name)}' may only be called"))
+        : errors
+    ret _Uses(_countPath(named, env, resolver), checked)
+
+  ret match(expression)
+    (block: BlockExpression) => _countStatementList(block.statements, block.value, env, block.innerScope(scope),
+        resolver, errors)
+    (call: CallExpression) => inCall(call)
+    (ternary: TernaryExpression) => inTernary(ternary)
+    (matched: MatchExpression) => inMatch(matched)
+    (named: NamedExpression) => inName(named)
+    (dot: DotExpression) => _Uses(_countPath(dot, env, resolver), errors)
+    (tuple: TupleExpression) => fold(tuple.expressions, _Uses(Dict(), errors),
+        (counted, entry) => _usesAfter(counted, entry.value, env, scope, resolver))
+    # A lambda adds nothing to the count around it: it may run zero or many
+    # times, so it may not capture a linear binding from there, and its own
+    # linear parameters are its own scope's obligations.
+    (lambda: LambdaExpression) => _Uses(Dict(), _checkLambda(lambda, Dict(), scope, resolver,
+        _checkCapture(lambda.expression, env, lambda.lineRef, errors)))
+    () => fold(expressionsOf(expression.children()), _Uses(Dict(), errors),
+        (counted, child) => _usesAfter(counted, child, env, scope, resolver))
+
+# `first`'s counts plus those of `expression`, counted after it.
+fun _usesAfter(first: _Uses, expression: Expression, env: Dict<String, _Owed>, scope: Resolver,
+    resolver: Resolver): _Uses
+  let next = _usesInExpression(expression, env, scope, resolver, first.errors)
+  ret with next(counts = _addedCounts(first.counts, next.counts))
+
+fun _isLinearFunction(env: Dict<String, _Owed>, name: String): Bool
+  ret get(env, name) is _OwedCall
 
 # A call's arguments. A lambda written directly as the argument of a
 # `[linear]` function parameter runs exactly once, so it may capture linear
 # values: creating it moves them, and its body must consume each exactly
 # once.
-fun countArguments(function: Expression, arguments: Expression, env: Dict<String, Owed>, scope: Resolver,
-    resolver: Resolver, before: Uses): Uses
+fun _countArguments(function: Expression, arguments: Expression, env: Dict<String, _Owed>, scope: Resolver,
+    resolver: Resolver, before: _Uses): _Uses
   let linearAt = _linearParameterPositions(function, resolver)
 
-  fun argument(acc: (counted: Uses, index: Int), one: TupleEntryExpression): (counted: Uses, index: Int)
+  fun argument(acc: (counted: _Uses, index: Int), one: TupleEntryExpression): (counted: _Uses, index: Int)
     let counted = match(one.value)
       (closure: LambdaExpression) if contains(linearAt, acc.index) => _linearLambda(closure, env, scope, resolver,
           acc.counted)
-      () => usesAfter(acc.counted, one.value, env, scope, resolver)
+      () => _usesAfter(acc.counted, one.value, env, scope, resolver)
     ret (counted = counted, index = acc.index + 1)
 
   ret match(arguments)
     (tuple: TupleExpression) if !isEmpty(linearAt) => fold(tuple.expressions, (counted = before, index = 0),
         argument).counted
-    () => usesAfter(before, arguments, env, scope, resolver)
+    () => _usesAfter(before, arguments, env, scope, resolver)
 
 # The lambda moves what it captures, and its body owes each capture one use.
-fun _linearLambda(closure: LambdaExpression, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
-    before: Uses): Uses
+fun _linearLambda(closure: LambdaExpression, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
+    before: _Uses): _Uses
   let captured = _captured(closure.expression, env)
 
   fun moved(counts: Dict<String, Int>, name: String): Dict<String, Int>
     ret fold(_envLeaves(env, name, resolver), counts, (acc, leaf) => _bump(acc, _key(name, leaf)))
 
-  fun carried(acc: Dict<String, Owed>, name: String): Dict<String, Owed>
+  fun carried(acc: Dict<String, _Owed>, name: String): Dict<String, _Owed>
     ret match(get(env, name))
-      (owed: Owed) => put(acc, name, owed)
+      (owed: _Owed) => put(acc, name, owed)
       () => acc
 
-  ret Uses(fold(captured, before.counts, moved),
-      checkLambda(closure, fold(captured, Dict<String, Owed>(), carried), scope, resolver, before.errors))
+  ret _Uses(fold(captured, before.counts, moved),
+      _checkLambda(closure, fold(captured, Dict<String, _Owed>(), carried), scope, resolver, before.errors))
 
 fun _linearParameterPositions(function: Expression, resolver: Resolver): Set<Int>
   ret match(declarationNamed(function, resolver))
@@ -255,15 +397,16 @@ fun _linearParameterPositions(function: Expression, resolver: Resolver): Set<Int
 # An arm's body sees every name its pattern binds; each bound at a linear
 # type owes that type's obligations, discharged within the arm and then
 # dropped, so they do not leak into the merge.
-fun countArm(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
+fun _countArm(arm: MatchArm, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
+    errors: Set<Diagnostic>): _Uses
   let bound = _linearBindings(arm.pattern, resolver, errors)
 
-  fun discharged(acc: Uses, binding: _Bound): Uses
+  fun discharged(acc: _Uses, binding: _Bound): _Uses
     let leaves = _leaves(binding.spec, resolver, Set())
-    ret Uses(_without(acc.counts, binding.name, leaves),
+    ret _Uses(_without(acc.counts, binding.name, leaves),
         _discharge(binding.name, leaves, acc.counts, arm.lineRef, false, acc.errors))
 
-  let armEnv = fold(bound.bindings, env, (acc, binding) => put(acc, binding.name, OwedValue(binding.spec)))
+  let armEnv = fold(bound.bindings, env, (acc, binding) => put(acc, binding.name, _OwedValue(binding.spec)))
   ret fold(bound.bindings, _countGuardedBody(arm, armEnv, armBodyScope(arm, scope), resolver, bound.errors),
       discharged)
 
@@ -271,23 +414,23 @@ fun countArm(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: 
 # passes and the body runs, or it fails and the next arm is tried. So each
 # linear binding they make is consumed once on both, by the lets or the
 # guard, never by the body; and is discharged here.
-fun _countGuardedBody(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
-    errors: Set<Diagnostic>): Uses
+fun _countGuardedBody(arm: MatchArm, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
+    errors: Set<Diagnostic>): _Uses
   if isEmpty(arm.lets)
-    ret arm.body.countUses(env, scope, resolver, errors)
+    ret _usesInExpression(arm.body, env, scope, resolver, errors)
   let lets = _countSuffix(arm.lets, env, scope, resolver, None, List(), errors)
-  let letsEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, OwedValue(local.spec)))
+  let letsEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, _OwedValue(local.spec)))
   let guard = match(arm.guard)
-    (present: Expression) => present.countUses(letsEnv, scope, resolver, lets.counted.errors)
-    () => Uses(Dict(), lets.counted.errors)
-  let head = addedCounts(lets.counted.counts, guard.counts)
-  let body = arm.body.countUses(letsEnv, scope, resolver, guard.errors)
+    (present: Expression) => _usesInExpression(present, letsEnv, scope, resolver, lets.counted.errors)
+    () => _Uses(Dict(), lets.counted.errors)
+  let head = _addedCounts(lets.counted.counts, guard.counts)
+  let body = _usesInExpression(arm.body, letsEnv, scope, resolver, guard.errors)
   let owned = Set(map(lets.locals, (local) => local.name))
-  let own = mergedUses(_owned(addedCounts(head, body.counts), owned), _owned(head, owned), arm.lineRef, body.errors)
+  let own = _mergedUses(_owned(_addedCounts(head, body.counts), owned), _owned(head, owned), arm.lineRef, body.errors)
   let ownChecked = fold(lets.locals, own.errors,
       (checked, local) => _discharge(local.name, _leaves(local.spec, resolver, Set()), own.counts, local.line, false,
           checked))
-  ret Uses(_notOwned(body.counts, owned), ownChecked)
+  ret _Uses(_notOwned(body.counts, owned), ownChecked)
 
 
 # ══ blocks and statement lists ══════════════════════════════════════════════
@@ -296,17 +439,17 @@ fun _countGuardedBody(arm: MatchArm, env: Dict<String, Owed>, scope: Resolver, r
 class _Local(name: String, spec: TypeSpec, line: LineRef)
 # A statement list's counts, and the linear bindings it declared before any
 # split.
-class _Suffix(counted: Uses, locals: List<_Local>)
+class _Suffix(counted: _Uses, locals: List<_Local>)
 
 # Counts a list of statements forming a scope: a block (with a trailing
 # value) or an `if` branch (without). The lets declared here are local to the
 # scope, discharged before returning, and dropped so they do not leak into
 # the enclosing merge.
-fun countStatementList(statements: List<Statement>, trailing: Expression|None, env: Dict<String, Owed>, scope: Resolver,
-    resolver: Resolver, errors: Set<Diagnostic>): Uses
-  fun discharged(acc: Uses, local: _Local): Uses
+fun _countStatementList(statements: List<Statement>, trailing: Expression|None, env: Dict<String, _Owed>,
+    scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): _Uses
+  fun discharged(acc: _Uses, local: _Local): _Uses
     let leaves = _leaves(local.spec, resolver, Set())
-    ret Uses(_without(acc.counts, local.name, leaves),
+    ret _Uses(_without(acc.counts, local.name, leaves),
         _discharge(local.name, leaves, acc.counts, local.line, false, acc.errors))
 
   let suffix = _countSuffix(statements, env, scope, resolver, trailing, List(), errors)
@@ -318,32 +461,101 @@ fun countStatementList(statements: List<Statement>, trailing: Expression|None, e
 # the falling-through branch, so they are folded into that branch and
 # merged — never charged to a path that already returned. `locals` collects
 # the lets declared directly in this scope, before any such split.
-fun _countSuffix(statements: List<Statement>, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
+fun _countSuffix(statements: List<Statement>, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
     trailing: Expression|None, locals: List<_Local>, errors: Set<Diagnostic>): _Suffix
   let rest = dropOne(statements)
 
-  # `counted`, then the rest of the list.
-  fun after(counted: Uses, restEnv: Dict<String, Owed>, restLocals: List<_Local>): _Suffix
-    let next = _countSuffix(rest, restEnv, scope, resolver, trailing, restLocals, counted.errors)
-    ret with next(counted = with next.counted(counts = addedCounts(counted.counts, next.counted.counts)))
+  # `[lazy]` lets defer their value into a closure that memoises it across
+  # forces: a linear value held in the stub would be readable many times, and
+  # a linear binding captured by the closure falls under the "captured by a
+  # nested function or lambda" rule. Both are rejected at the declaration.
+  # `[future]` differs: a linear PAYLOAD makes the binding itself linear, so
+  # its single read is the consumption and the thunk runs exactly once (claim
+  # protocol — on the worker or the reader). Under that guarantee its linear
+  # CAPTURES are consumed exactly once too. Without a linear payload the
+  # guarantee lapses — an unread future is only a warning, and on the
+  # degraded-lazy path its thunk never runs — so its captures fall back to the
+  # lazy rejection.
+  fun deferredErrors(binding: LetStatement): Set<Diagnostic>
+    let isLinear = carriesLinearity(binding.declaredType, resolver)
+    let isFuture = binding.hasAttribute("future")
+    let held = isLinear && !isFuture
+        ? add(errors,
+            Diagnostic(binding.lineRef,
+                $"[lazy] let '{binding.name}' may not hold a linear value — the stub memoises across forces, so multiple reads would yield the same linear instance"))
+        : errors
+    ret match(binding.defaultValue)
+      (value: Expression) if !(isFuture && isLinear) => _checkCapture(value, env, binding.lineRef, held)
+      () => held
 
-  fun bound(acc: (env: Dict<String, Owed>, locals: List<_Local>),
-      variable: LetStatement): (env: Dict<String, Owed>, locals: List<_Local>)
+  # Counts what the statement itself uses. A declaration nested there is checked as
+  # a scope of its own.
+  fun usesIn(statement: Statement): _Uses
+    fun inValue(value: Expression|None, before: Set<Diagnostic>): _Uses
+      ret match(value)
+        (present: Expression) => _usesInExpression(present, env, scope, resolver, before)
+        () => _Uses(Dict(), before)
+
+    # It may consume a linear binding (`io.close()`). A FRESH linear value produced
+    # and dropped leaks.
+    fun inAction(performed: ActionStatement): _Uses
+      let counted = _usesInExpression(performed.action, env, scope, resolver, errors)
+      ret _isLinearValue(performed.action, scope, resolver)
+          ? with counted(errors = add(counted.errors,
+              Diagnostic(performed.lineRef, "linear value is discarded; bind it and consume it")))
+          : counted
+
+    # The subject and the stored value are each evaluated once; storing a
+    # linear value into a field moves it, exactly as passing it on. An element
+    # target (an ArrayReadExpression) counts whole: its subject and its index.
+    fun inFieldAssign(store: FieldAssignStatement): _Uses
+      let subject = match(store.target)
+        (dot: DotExpression) => dot.base
+        () => store.target
+      ret _usesAfter(_usesInExpression(subject, env, scope, resolver, errors), store.value, env, scope, resolver)
+
+    # It may not capture an enclosing linear binding. Returning a linear type is
+    # fine — each invocation mints one obligation that the caller threads (the
+    # stdlib's `?>` continuations).
+    fun inFunction(function: FunctionStatement): _Uses
+      let checked = match(function.body)
+        (present: Expression) => _checkCapture(present, env, function.lineRef, errors)
+        () => errors
+      ret _Uses(Dict(), _functionErrors(function, None, resolver, checked))
+
+    ret match(statement)
+      (binding: LetStatement) => inValue(binding.defaultValue,
+          binding.isDeferred() ? deferredErrors(binding) : errors)
+      (destructure: DestructureStatement) => inValue(destructure.defaultValue, errors)
+      (performed: ActionStatement) => inAction(performed)
+      (store: FieldAssignStatement) => inFieldAssign(store)
+      (function: FunctionStatement) => inFunction(function)
+      (:ClassStatement|EnumStatement|TraitInstanceStatement) => _Uses(Dict(),
+          _declarationErrors(statement, resolver, errors))
+      () => _Uses(Dict(), errors)
+
+  # `counted`, then the rest of the list.
+  fun after(counted: _Uses, restEnv: Dict<String, _Owed>, restLocals: List<_Local>): _Suffix
+    let next = _countSuffix(rest, restEnv, scope, resolver, trailing, restLocals, counted.errors)
+    ret with next(counted = with next.counted(counts = _addedCounts(counted.counts, next.counted.counts)))
+
+  fun bound(acc: (env: Dict<String, _Owed>, locals: List<_Local>),
+      variable: LetStatement): (env: Dict<String, _Owed>, locals: List<_Local>)
     ret match(variable.declaredType)
       (declared: TypeSpec) if carriesLinearity(declared, resolver) => (env = put(acc.env, variable.name,
-          OwedValue(declared)), locals = append(acc.locals, _Local(variable.name, declared, variable.lineRef)))
+          _OwedValue(declared)), locals = append(acc.locals, _Local(variable.name, declared, variable.lineRef)))
       () => acc
 
   ret match(head(statements))
     (branch: IfStatement) => _Suffix(_countIf(branch, rest, env, scope, resolver, trailing, errors), locals)
     # Terminates this path; anything after it is unreachable.
-    (returned: ReturnStatement) => _Suffix(returned.countUses(env, scope, resolver, errors), locals)
+    (returned: ReturnStatement) => _Suffix(_usesInExpression(returned.value, env, scope, resolver, errors), locals)
     (binding: BindingStatement) => fold(binding.flattened(), (env = env, locals = locals), bound)
-        |> (grown) => after(binding.countUses(env, scope, resolver, errors), grown.env, grown.locals)
-    (statement: Statement) => after(statement.countUses(env, scope, resolver, errors), env, locals)
+        |> (grown) => after(usesIn(binding), grown.env, grown.locals)
+    (statement: Statement) => after(usesIn(statement), env, locals)
     () => match(trailing)
-      (value: Expression) => _Suffix(value.countUses(env, scope, resolver, errors), locals)
-      () => _Suffix(Uses(Dict(), errors), locals)
+      (value: Expression) => _Suffix(_usesInExpression(value, env, scope, resolver, errors), locals)
+      () => _Suffix(_Uses(Dict(), errors), locals)
 
 # The condition runs unconditionally; the branches are alternative paths.
 # The statements after the `if` continue only the branches that fall through
@@ -352,32 +564,32 @@ fun _countSuffix(statements: List<Statement>, env: Dict<String, Owed>, scope: Re
 # keeping the merge over outer obligations alone. The `if`'s leading lets run
 # with its condition; they are seen by the branches and nothing after, so they
 # are discharged here, over each path through a branch.
-fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
-    trailing: Expression|None, errors: Set<Diagnostic>): Uses
+fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
+    trailing: Expression|None, errors: Set<Diagnostic>): _Uses
   let headScope = branch.innerScope(scope)
   let lets = _countSuffix(branch.lets, env, headScope, resolver, None, List(), errors)
-  let headEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, OwedValue(local.spec)))
-  let condition = branch.condition.countUses(headEnv, headScope, resolver, lets.counted.errors)
-  let head = addedCounts(lets.counted.counts, condition.counts)
-  let whenTrue = countStatementList(branch.trueBlock, None, headEnv, blockScope(branch.trueBlock, headScope), resolver,
+  let headEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, _OwedValue(local.spec)))
+  let condition = _usesInExpression(branch.condition, headEnv, headScope, resolver, lets.counted.errors)
+  let head = _addedCounts(lets.counted.counts, condition.counts)
+  let whenTrue = _countStatementList(branch.trueBlock, None, headEnv, blockScope(branch.trueBlock, headScope), resolver,
       condition.errors)
-  let whenFalse = countStatementList(branch.falseBlock, None, headEnv, blockScope(branch.falseBlock, headScope),
+  let whenFalse = _countStatementList(branch.falseBlock, None, headEnv, blockScope(branch.falseBlock, headScope),
       resolver, whenTrue.errors)
   let owned = Set(map(lets.locals, (local) => local.name))
 
-  let own = mergedUses(_owned(addedCounts(head, whenTrue.counts), owned),
-      _owned(addedCounts(head, whenFalse.counts), owned), branch.lineRef, whenFalse.errors)
+  let own = _mergedUses(_owned(_addedCounts(head, whenTrue.counts), owned),
+      _owned(_addedCounts(head, whenFalse.counts), owned), branch.lineRef, whenFalse.errors)
 
   let ownChecked = fold(lets.locals, own.errors,
       (errors, local) => _discharge(local.name, _leaves(local.spec, resolver, Set()), own.counts, local.line, false,
           errors))
-  let continuation = countStatementList(rest, trailing, env, scope, resolver, ownChecked)
+  let continuation = _countStatementList(rest, trailing, env, scope, resolver, ownChecked)
   let trueCounts = _notOwned(whenTrue.counts, owned)
   let falseCounts = _notOwned(whenFalse.counts, owned)
-  let truePath = terminates(branch.trueBlock) ? trueCounts : addedCounts(trueCounts, continuation.counts)
-  let falsePath = terminates(branch.falseBlock) ? falseCounts : addedCounts(falseCounts, continuation.counts)
-  let merged = mergedUses(truePath, falsePath, branch.lineRef, continuation.errors)
-  ret with merged(counts = addedCounts(_notOwned(head, owned), merged.counts))
+  let truePath = terminates(branch.trueBlock) ? trueCounts : _addedCounts(trueCounts, continuation.counts)
+  let falsePath = terminates(branch.falseBlock) ? falseCounts : _addedCounts(falseCounts, continuation.counts)
+  let merged = _mergedUses(truePath, falsePath, branch.lineRef, continuation.errors)
+  ret with merged(counts = _addedCounts(_notOwned(head, owned), merged.counts))
 
 # The counts of the obligations of the bindings in `owned`: a scope's own.
 fun _owned(counts: Dict<String, Int>, owned: Set<String>): Dict<String, Int>
@@ -391,7 +603,7 @@ fun _notOwned(counts: Dict<String, Int>, owned: Set<String>): Dict<String, Int>
 
 # A path expression moves every leaf that has its path as a prefix; a path
 # that runs past a leaf (into a non-linear field) moves nothing.
-fun countPath(expression: Expression, env: Dict<String, Owed>, resolver: Resolver): Dict<String, Int>
+fun _countPath(expression: Expression, env: Dict<String, _Owed>, resolver: Resolver): Dict<String, Int>
   fun moved(root: String, path: String): Dict<String, Int>
     ret fold(_envLeaves(env, root, resolver), Dict<String, Int>(),
         (acc, leaf) => _isPrefix(path, leaf) ? _bump(acc, _key(root, leaf)) : acc)
@@ -416,7 +628,7 @@ fun _bump(counts: Dict<String, Int>, key: String): Dict<String, Int>
   ret put(counts, key, (get(counts, key) ?? 0) + 1)
 
 # Python's Counter addition: the counts summed per obligation.
-fun addedCounts(a: Dict<String, Int>, b: Dict<String, Int>): Dict<String, Int>
+fun _addedCounts(a: Dict<String, Int>, b: Dict<String, Int>): Dict<String, Int>
   ret fold(keys(b), a, (acc, key) => put(acc, key, (get(acc, key) ?? 0) + (get(b, key) ?? 0)))
 
 # The counts less a binding's obligations.
@@ -425,14 +637,14 @@ fun _without(counts: Dict<String, Int>, name: String, leaves: Set<String>): Dict
 
 # Alternative paths: their counts must agree per obligation. The result is
 # the first unless it is empty (Python's `c1 if c1 else c2`).
-fun mergedUses(first: Dict<String, Int>, second: Dict<String, Int>, line: LineRef, errors: Set<Diagnostic>): Uses
+fun _mergedUses(first: Dict<String, Int>, second: Dict<String, Int>, line: LineRef, errors: Set<Diagnostic>): _Uses
   fun inconsistent(acc: Set<Diagnostic>, key: String): Set<Diagnostic>
     ret (get(first, key) ?? 0) == (get(second, key) ?? 0) ? acc
         : add(acc,
             Diagnostic(line, $"linear value '{bareOfUnique(_nameOf(key))}' is used inconsistently across branches"))
 
   let reported = fold(sort(union(keys(first), keys(second))), errors, inconsistent)
-  ret Uses(isEmpty(first) ? second : first, reported)
+  ret _Uses(isEmpty(first) ? second : first, reported)
 
 # One binding's obligations: each must be consumed exactly once.
 # `isParameter` adds a `[terminal]` hint (only a parameter can be marked).
@@ -452,8 +664,8 @@ fun _discharge(name: String, leaves: Set<String>, counts: Dict<String, Int>, lin
 
 # A lambda or nested function must not reference an enclosing linear
 # binding — it may run zero or many times, which would break linearity. A
-# lambda passed to a `[linear]` parameter is the exception (countArguments).
-fun checkCapture(body: Expression, env: Dict<String, Owed>, line: LineRef, errors: Set<Diagnostic>): Set<Diagnostic>
+# lambda passed to a `[linear]` parameter is the exception (_countArguments).
+fun _checkCapture(body: Expression, env: Dict<String, _Owed>, line: LineRef, errors: Set<Diagnostic>): Set<Diagnostic>
   ret fold(_captured(body, env), errors,
       (acc, name) => add(acc,
           Diagnostic(line, $"linear value '{bareOfUnique(name)}' captured by a nested function or lambda")))
@@ -462,27 +674,27 @@ fun checkCapture(body: Expression, env: Dict<String, Owed>, line: LineRef, error
 # only because every binding is given a path-unique name before this pass
 # runs, so an inner parameter can never collide with an outer linear
 # binding's name.
-fun _captured(body: Expression, env: Dict<String, Owed>): List<String>
+fun _captured(body: Expression, env: Dict<String, _Owed>): List<String>
   ret sort(fold(referencedNames(body, List()), Set<String>(),
       (acc, name) => contains(env, name) ? add(acc, name) : acc))
 
 # A lambda's body: its linear parameters, and whatever it was allowed to
 # capture, each used once.
-fun checkLambda(closure: LambdaExpression, captured: Dict<String, Owed>, scope: Resolver, resolver: Resolver,
+fun _checkLambda(closure: LambdaExpression, captured: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
     errors: Set<Diagnostic>): Set<Diagnostic>
-  fun owed(env: Dict<String, Owed>, variable: LetStatement): Dict<String, Owed>
+  fun owed(env: Dict<String, _Owed>, variable: LetStatement): Dict<String, _Owed>
     ret match(variable.declaredType)
       (declared: TypeSpec) if carriesLinearity(declared, resolver) && !variable.hasAttribute("terminal") => put(env,
-          variable.name, OwedValue(declared))
+          variable.name, _OwedValue(declared))
       () => env
 
-  ret analyzeScope(closure.expression, fold(closure.parameters.flattened(), captured, owed), closure.lineRef,
+  ret _analyzeScope(closure.expression, fold(closure.parameters.flattened(), captured, owed), closure.lineRef,
       closure.innerScope(scope), resolver, errors)
 
 # True if `expression`'s result type carries linearity: a fresh linear value
 # dropped by a bare statement. An expression whose type cannot be resolved
 # is not (a documented v1 gap rather than a false positive).
-fun isLinearValue(expression: Expression, scope: Resolver, resolver: Resolver): Bool
+fun _isLinearValue(expression: Expression, scope: Resolver, resolver: Resolver): Bool
   ret carriesLinearity(expression.getType(scope), resolver)
 
 # A root binding's name and a field path under it.

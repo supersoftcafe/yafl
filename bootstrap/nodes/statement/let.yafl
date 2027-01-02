@@ -21,7 +21,6 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ast::LazyThunks
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
@@ -251,38 +250,3 @@ class LetStatement(lineRef: LineRef, name: String, imports: List<ImportStatement
       (array: ArrayFieldSpec) => cat(text(": "), array.element.layout(), text($"[{array.lengthField}]"))
       (type: TypeSpec) => cat(text(": "), type.layout())
       () => nothing()
-
-  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    let checked = isDeferred() ? _deferredErrors(owed, resolver, errors) : errors
-
-    ret match(defaultValue)
-      (value: Expression) => value.countUses(owed, scope, resolver, checked)
-      () => Uses(Dict(), checked)
-
-  # `[lazy]` lets defer their value into a closure that memoises it across
-  # forces: a linear value held in the stub would be readable many times, and
-  # a linear binding captured by the closure falls under the "captured by a
-  # nested function or lambda" rule. Both are rejected at the declaration.
-  # `[future]` differs: a linear PAYLOAD makes the binding itself linear, so
-  # its single read is the consumption and the thunk runs exactly once (claim
-  # protocol — on the worker or the reader). Under that guarantee its linear
-  # CAPTURES are consumed exactly once too. Without a linear payload the
-  # guarantee lapses — an unread future is only a warning, and on the
-  # degraded-lazy path its thunk never runs — so its captures fall back to the
-  # lazy rejection.
-  fun _deferredErrors(owed: Dict<String, Owed>, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    let isLinear = carriesLinearity(declaredType, resolver)
-    let held = isLinear && !hasAttribute("future")
-        ? add(errors,
-            Diagnostic(lineRef,
-                $"[lazy] let '{name}' may not hold a linear value — the stub memoises across forces, so multiple reads would yield the same linear instance"))
-        : errors
-    ret match(defaultValue)
-      (value: Expression) if !(hasAttribute("future") && isLinear) => checkCapture(value, owed, lineRef, held)
-      () => held
-
-  # A global linear value can never be discharged.
-  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    ret carriesLinearity(declaredType, resolver)
-        ? add(errors, Diagnostic(lineRef, "linear value not allowed in a global let"))
-        : errors

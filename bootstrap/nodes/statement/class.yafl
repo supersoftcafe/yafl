@@ -20,7 +20,6 @@ import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
@@ -664,24 +663,6 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
     ret hasAttribute("pinnable") || hasAttribute("mutable") ? noErrs()
         : oneErr(place,
             $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(name)}' is neither")
-
-  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    let isLinear = hasAttribute("linear")
-    let receiver: TypeSpec|None = isLinear ? thisType() : None
-
-    fun field(sofar: Set<Diagnostic>, variable: LetStatement): Set<Diagnostic>
-      ret checkTypePosition(variable.declaredType, variable.lineRef, resolver,
-          !isLinear && carriesLinearity(variable.declaredType, resolver)
-              ? add(sofar, Diagnostic(lineRef, "a class with a linear field must be declared [linear]"))
-              : sofar)
-
-    ret fold(statements, fold(fields(), errors, field), (sofar, member) => match(member)
-      (method: FunctionStatement) => method.linearityErrorsOn(receiver, resolver, sofar)
-      () => sofar)
-
-  # A nested type declaration is checked as its own scope.
-  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    ret Uses(Dict(), linearityErrors(resolver, errors))
 
 
   # ── generate ────────────────────────────────────────────────────────────────
