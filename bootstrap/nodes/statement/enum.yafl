@@ -110,13 +110,11 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
   fun withAttribute(attribute: Attribute): Statement
     ret with this(attributes = append(attributes, attribute))
 
-  # Its variants are in the namespace as well.
-  fun placedIn(prefix: String, imports: List<ImportStatement>|None): Statement
-    ret with this(name = prefix + name, imports = imports,
-        variants = map(variants, (variant) => variant.placedIn(prefix, None)))
+  fun withName(name: String): Statement
+    ret with this(name = name)
 
-  fun renamed(names: Dict<String, String>): Statement|None
-    ret get(names, name) ?> (kept: String) => with this(name = kept)
+  fun withImports(imports: List<ImportStatement>): Statement
+    ret with this(imports = imports)
 
 
   # ── its tree of variants ────────────────────────────────────────────────────
@@ -219,7 +217,7 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
   # builds exactly one variant, so the constructor returns the LEAF type (USER
   # RULING 2026-08-24); the representation is the root's either way. It carries
   # the file's ImportGroup, like any top-level fun.
-  fun withConstructors(): List<Statement>
+  fun constructors(): List<Statement>
     fun constructor(leaf: EnumStatement, fields: List<BindingStatement>): Statement
       let lineRef = leaf.lineRef
       let generics = map<GenericParameter, TypeSpec>(typeParameters,
@@ -236,7 +234,7 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
         ret node.hasParameterList ? listOf(constructor(node, fields)) : List()
       ret flatMap(node.subEnums(), (variant) => below(variant, fields))
 
-    ret prepend<Statement>(this, below(this, List()))
+    ret below(this, List())
 
 
   # ── compile ─────────────────────────────────────────────────────────────────

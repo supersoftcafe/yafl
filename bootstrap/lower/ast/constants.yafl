@@ -14,6 +14,7 @@ namespace Bootstrap::Lower::Ast::Constants
 import System
 import System::Containers
 
+import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Interfaces
@@ -24,18 +25,30 @@ import Bootstrap::Resolve::Resolver
 # The files with every const let's literal inlined at its uses, and the const
 # lets dropped.
 fun inlineConstants(files: List<SourceFile>): List<SourceFile>
-  fun collected(constants: Dict<String, LiteralValue>, statement: Statement): Dict<String, LiteralValue>
+  fun isLiteral(value: Expression): Bool
+    ret value is IntegerExpression|FloatExpression|StringExpression|BoolExpression
+
+  # The literal as written at a use, so that an error there points at the use and not at the const.
+  fun literalAt(literal: Expression, line: LineRef): Expression
+    ret match(literal)
+      (integer: IntegerExpression) => with integer(lineRef = line)
+      (float: FloatExpression) => with float(lineRef = line)
+      (string: StringExpression) => with string(lineRef = line)
+      (bool: BoolExpression) => with bool(lineRef = line)
+      () => literal
+
+  fun collected(constants: Dict<String, Expression>, statement: Statement): Dict<String, Expression>
     ret match(statement)
-      (binding: LetStatement(defaultValue = value: LiteralValue)) if hasAttr(binding.attributes, "const") =>
-          put(constants, binding.name, value)
+      (binding: LetStatement(defaultValue = value: Expression)) if isLiteral(value)
+          && hasAttr(binding.attributes, "const") => put(constants, binding.name, value)
       () => constants
 
   # Every const let's name in the program, and its literal value.
-  let constants = fold(programStatements(files), Dict<String, LiteralValue>(), collected)
+  let constants = fold(programStatements(files), Dict<String, Expression>(), collected)
 
   fun replaced(expression: Expression): Expression|None
     ret match(expression)
-      (name: NamedExpression) => get(constants, name.name) ?> (value: LiteralValue) => value.literalAt(name.lineRef)
+      (name: NamedExpression) => get(constants, name.name) ?> (literal: Expression) => literalAt(literal, name.lineRef)
       () => None
 
   # Const declarations are DROPPED: they live entirely as inlined uses.
