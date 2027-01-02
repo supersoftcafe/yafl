@@ -19,6 +19,7 @@ import Bootstrap::Frontend::MatchCoverage
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
@@ -223,7 +224,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
         let phi = PhiOperation(Dict(), value,
             map(emission.armResults, (result) => PhiSource(result.arLabel, result.arValue)))
 
-        ret bundleJoin(emission.bundle, bundleFull(listOf(value), arrayOf<Operation>(label, phi), value))
+        ret bundleJoin(emission.bundle, bundleFull(listOf<RValue>(value), arrayOf<Operation>(label, phi), value))
 
       ret match(result)
         (value: RValue) => joined(value)
@@ -562,7 +563,7 @@ fun _emStep(st: ArmEmission, s: MatchStep, label: String, nextLabel: String): Ar
     let joined = _emOp1(_emOp1(entered, JumpOperation(Dict(), nextLabel)), LabelOperation(Dict(), joinLabel))
     ret match(bs.bsTarget)
       (target: RValue) => _emAdd(joined,
-          OperationBundle(listOf(target),
+          OperationBundle(listOf<RValue>(target),
               arrayOf<Operation>(PhiOperation(Dict(), target, entrySources(bs.bsEntries, label))), None, List(),
               List()))
       () => joined
@@ -644,7 +645,8 @@ fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver:
   fun bindSubject(boundType: TypeSpec|None, bound: RValue): BoundBundle|None
     ret match(boundType)
       (bt: TypeSpec) if bindsName(p.name) => patVar(bt)
-          |> (v) => BoundBundle(OperationBundle(listOf(v), arrayOf<Operation>(MoveOperation(Dict(), v, bound, false)),
+          |> (v) => BoundBundle(OperationBundle(listOf<RValue>(v),
+              arrayOf<Operation>(MoveOperation(Dict(), v, bound, false)),
               None, List(), List()), bindingScopeAt(p, bt, resolver))
       () => None
 

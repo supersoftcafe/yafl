@@ -1,0 +1,31 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# The address of a variable or of a field.
+#
+# `value` is a StackVariable, GlobalVariable or ObjectField (Python: LValue).
+class PointerTo(value: RValue): RValue
+  fun getType(): CType
+    ret DataPointerType(false)
+
+  fun children(): List<RValue>
+    ret listOf(value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(value = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: PointerTo) => value.equals(other.value)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret around(value, "(object_t*)&", "", cache)

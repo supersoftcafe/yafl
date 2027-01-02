@@ -1,0 +1,63 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# The task that a function is waiting for, in place of the value of its result. The lowest bits of the pointer say that
+# it is a task.
+class TagTask(task: RValue, targetType: CType): RValue
+  fun getType(): CType
+    ret targetType
+
+  fun children(): List<RValue>
+    ret listOf(task)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(task = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: TagTask) => task.equals(other.task) && eqCgType(targetType, other.targetType)
+      () => false
+
+  # The value that says "this is a task" for a value of the target type.
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    # The first pointer field holds the tagged task, every other field zero.
+    fun structTagged(fields: List<StructMember>, taskText: String,
+        afterTask: TypeCache): (text: String, cache: TypeCache)
+      fun step(acc: (text: String, cache: TypeCache, first: Bool), field: StructMember,
+          tagged: String): (text: String, cache: TypeCache, first: Bool)
+        let value = field.name == tagged
+            ? (text = $"(object_t*)((uintptr_t){taskText} | PTR_TAG_TASK)", cache = acc.cache)
+            : ZeroOf(field.type).toC(acc.cache)
+        let piece = $".{mangleName(field.name)} = {value.text}"
+        ret (text = acc.first ? piece : $"{acc.text}, {piece}", cache = value.cache, first = false)
+
+      ret match(firstPointerField(StructType(fields)))
+        (tagged: String) => declare(StructType(fields), afterTask)
+            |> (declared) => fold(fields, (text = "", cache = declared.cache, first = true),
+                (acc, field) => step(acc, field, tagged))
+            |> (result) => (text = $"(({declared.text})\{{result.text}})", cache = result.cache)
+        # Unreachable: Python raises ValueError.
+        () => (text = "", cache = afterTask)
+
+    let inner = task.toC(cache)
+    ret match(targetType)
+      (:DataPointerType) => (text = $"((object_t*)((uintptr_t){inner.text} | PTR_TAG_TASK))", cache = inner.cache)
+      (:FunctionPointerType) => (text = $"((fun_t)\{.f=NULL,.o=(void*)((uintptr_t){inner.text} | PTR_TAG_TASK)})",
+          cache = inner.cache)
+      (:StringType) => (text = $"str_word((object_t*)((uintptr_t){inner.text} | PTR_TAG_TASK))", cache = inner.cache)
+      (wrapper: TaskWrapperType) => ZeroOf(wrapper.inner).toC(inner.cache)
+          |> (zero) => declare(wrapper, zero.cache)
+          |> (declared) => (text = $"(({declared.text})\{.value={zero.text},.task={inner.text}})",
+              cache = declared.cache)
+      (structType: StructType) => structTagged(structType.fields, inner.text, inner.cache)
+      (immediate: ImmediateStructType) => structTagged(immediate.fields, inner.text, inner.cache)
+      # Unreachable: Python raises ValueError.
+      () => (text = "", cache = inner.cache)

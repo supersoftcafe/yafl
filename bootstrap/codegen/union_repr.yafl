@@ -31,6 +31,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Type
@@ -537,7 +538,7 @@ fun _rootOf(e: EnumSpec, resolver: Resolver): EnumStatement|None
 fun _guardsOrNever(guards: List<RValue>|None): List<RValue>
   ret match(guards)
     (g: List<RValue>) => g
-    () => listOf(IntegerEqualsConstant(IntegerConstant(0, 32), 1)) # unreachable: the pattern is an enum
+    () => listOf<RValue>(IntegerEqualsConstant(IntegerConstant(0, 32), 1)) # unreachable: the pattern is an enum
 
 fun _guardOrNever(guard: RValue|None): RValue
   ret match(guard)
@@ -600,7 +601,8 @@ fun _complexLeafGuards(gc: ComplexEnumRepresentation, sv: RValue, pattern: TypeS
 
   fun guards(root: String, leaves: List<String>): List<RValue>
     ret _sortedById(leaves, (leaf) => idOf(root, leaf))
-        |> (sorted) => map(sorted, (leaf) => IntegerEqualsConstant(VtableDiscriminator(sv), idOf(root, leaf)))
+        |> (sorted) => map<String, RValue>(sorted,
+            (leaf) => IntegerEqualsConstant(VtableDiscriminator(sv), idOf(root, leaf)))
 
   ret match(asEnumVariant(gc.type), asEnumVariant(pattern))
     (subject: EnumSpec, at: EnumSpec) => guards(subject.rootName, at.validLeafNames)
@@ -675,7 +677,7 @@ fun _combinationEntries(gt: TaggedRepresentation, sv: RValue, pattern: TypeSpec,
 
   fun stages(sel: Selection, wanted: TypeSpec): List<List<RValue>>
     let tag = IntegerEqualsConstant(StructField(sv, "$tag"), discriminatorOf(discs, sel.selHolder))
-    let tagStage: List<RValue> = listOf(tag)
+    let tagStage = listOf<RValue>(tag)
     ret sel.selNeedsVariantTest
         ? listOf(tagStage, _taggedVariantGuards(sel.selHolder, slotsOf(sel), slotFields, sv, wanted, resolver))
         : listOf(tagStage)
@@ -751,7 +753,7 @@ fun _taggedWidenFrom(gt: TaggedRepresentation, srcRep: UnionRepresentation, valu
     (:ComplexEnumRepresentation) => WidenOut(List(), List()) # unreachable: a complex enum is not a union to widen
   let result = StackVariable(gt.container, "wide_result")
   let joined = arrayOf<Operation>(LabelOperation(Dict(), endLabel), PhiOperation(Dict(), result, widened.woSources))
-  ret bundleJoin(bundleJoinAll(widened.woBundles), bundleFull(listOf(result), joined, result))
+  ret bundleJoin(bundleJoinAll(widened.woBundles), bundleFull(listOf<RValue>(result), joined, result))
 
 # Widen a pointer union to this tagged union: test each source member in turn
 # with the source's own guards and slot its value into the target; each
@@ -939,7 +941,7 @@ fun _taggedConstructEnumValue(gt: TaggedRepresentation, leafName: String, fieldA
       let fields = _constructFields(leafFields, objName, object2, fieldArgs, resolver,
           arrayOf<Operation>(NewObjectOperation(Dict(), objName, object2, None, pinned)),
           (x, t) => x.generateTo(resolver, t))
-      let allocation = bundleFull(listOf(object2), fields.ops, object2)
+      let allocation = bundleFull(listOf<RValue>(object2), fields.ops, object2)
       fun carried(slot: SlotEntry): OperationBundle
         let filled = _setNamedValueAt(blank, _fieldNameAt(slotFields, slot.slotIndex), object2)
         ret bundleJoin(allocation, bundleValue(unionStruct(container, filled)))
@@ -1229,7 +1231,7 @@ fun _pointerWidenFromTagged(gp: PointerRepresentation, source: TaggedRepresentat
   let result = StackVariable(reprCtype(gp), "widen_result")
   let join2 = arrayOf<Operation>(LabelOperation(Dict(), "widen_end"), PhiOperation(Dict(), result, walked.sources))
   ret pushAll<Operation>(walked.jumps, walked.bodies)
-      |> (ops) => bundleFull(listOf(result), pushAll<Operation>(ops, join2), result)
+      |> (ops) => bundleFull(listOf<RValue>(result), pushAll<Operation>(ops, join2), result)
 
 
 # ── complex enum ────────────────────────────────────────────────────────────
@@ -1269,7 +1271,7 @@ fun _complexConstructEnumValue(gc: ComplexEnumRepresentation, leafName: String, 
     let result = StackVariable(DataPointerType(false), "result")
     let fields = _constructFields(leafFields, objName, result, fieldArgs, resolver,
         arrayOf<Operation>(NewObjectOperation(Dict(), objName, result, None, pinned)), (x, t) => x.generate(resolver))
-    ret bundleJoin(bundleJoinAll(fields.bundles), bundleFull(listOf(result), fields.ops, result))
+    ret bundleJoin(bundleJoinAll(fields.bundles), bundleFull(listOf<RValue>(result), fields.ops, result))
 
   fun ofEnum(e: EnumSpec): OperationBundle
     ret match(_rootOf(e, resolver))

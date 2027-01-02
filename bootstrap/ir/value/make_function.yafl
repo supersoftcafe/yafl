@@ -1,0 +1,30 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# A function value put together from its two words, which a union may keep in different slots.
+class MakeFunction(code: RValue, environment: RValue): RValue
+  fun getType(): CType
+    ret FunctionPointerType(false, false)
+
+  fun children(): List<RValue>
+    ret listOf(code, environment)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(code = forceNth(replacements, 0), environment = forceNth(replacements, 1))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: MakeFunction) => code.equals(other.code) && environment.equals(other.environment)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret code.toC(cache)
+        |> (first) => (first, environment.toC(first.cache))
+        |> (first, second) => (text = $"((fun_t)\{.f=(void*)({first.text}),.o={second.text}})", cache = second.cache)

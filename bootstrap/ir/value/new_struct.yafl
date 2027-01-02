@@ -1,0 +1,32 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+
+# A struct made of the values of its fields, whose type follows from theirs.
+class NewStruct(values: List<NamedValue>): RValue
+  fun getType(): CType
+    ret StructType(map(values, (named) => StructMember(named.name, named.value.getType())))
+
+  fun children(): List<RValue>
+    ret map(values, (named) => named.value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(values = zipMap(values, replacements, (named, replacement) => with named(value = replacement)))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: NewStruct) => sameNamedValues(values, other.values)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret structLiteral(getType(), values, cache)
+
+  # Its values are the arguments, without making the struct first.
+  fun argumentsToC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret joined(map(values, (named) => named.value), ", ", cache)

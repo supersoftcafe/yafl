@@ -12,9 +12,11 @@ import System
 import System::Containers
 
 import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::StdlibCandidates
 
 # Python's (virtual name, global name) pair in an Object's functions.
@@ -339,7 +341,7 @@ fun toCImplement(global: Global, cache: TypeCache): (text: String, cache: TypeCa
     let typeName = _endsInArray(values) ? dataName : mangleName(objectName)
     let body = fold(values,
         (text = $"    (object_t*)((char*)obj_{mangleName(objectName)} + VTABLE_TAG_BIT)\n", cache = cache),
-        (acc, named) => toC(named.value, acc.cache)
+        (acc, named) => named.value.toC(acc.cache)
             |> (value) => (text = $"{acc.text}  , {value.text}\n", cache = value.cache))
     ret (text = $"{typeName}_t {dataName} = \{\n{body.text}};\nobject_t* {toCName(global)} = (object_t*)&{dataName};\n",
         cache = body.cache)
@@ -349,7 +351,7 @@ fun toCImplement(global: Global, cache: TypeCache): (text: String, cache: TypeCa
     # Unreachable: Python raises ValueError, "init must be NewStruct".
     (:RValue, :String) => (text = "", cache = cache)
     (init: RValue, :None) => _prototype(global, cache, "")
-        |> (prototype) => toC(init, prototype.cache)
+        |> (prototype) => init.toC(prototype.cache)
         |> (initC) => (text = $"{prototype.text} = {initC.text};", cache = initC.cache)
     # No initialiser: the data unit still defines it (the header only
     # declares it).
@@ -374,7 +376,7 @@ fun _prototype(global: Global, cache: TypeCache, storage: String): (text: String
           |> (member) =>
               (text = $"{acc.text}    struct \{ {member.text} a[{elementCount(array)}]; } {mangleName(named.name)};\n",
                   cache = member.cache)
-      (value: RValue) => declare(getType(value), acc.cache)
+      (value: RValue) => declare(value.getType(), acc.cache)
           |> (declared) => (text = $"{acc.text}    {declared.text} {mangleName(named.name)};\n", cache = declared.cache)
 
   fun arrayInstance(values: List<NamedValue>): (text: String, cache: TypeCache)

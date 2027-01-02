@@ -1,0 +1,33 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# Whether an integer is the one given.
+class IntegerEqualsConstant(value: RValue, constant: Int): RValue
+  fun getType(): CType
+    ret IntType(32)
+
+  fun children(): List<RValue>
+    ret listOf(value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(value = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: IntegerEqualsConstant) => value.equals(other.value) && constant == other.constant
+      () => false
+
+  # The value can itself be a comparison — a member tested by elimination wraps
+  # a unit member's own `word == 0` guard — so parenthesise it: GCC rejects
+  # `a == 0 == 0` under -Wparentheses.
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret value.toC(cache)
+        |> (inner) => (text = (value is IntegerEqualsConstant ? $"({inner.text})" : inner.text) + $" == {constant}",
+            cache = inner.cache)

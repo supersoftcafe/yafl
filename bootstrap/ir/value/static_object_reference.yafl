@@ -1,0 +1,27 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+
+# An object that is written into static data.
+class StaticObjectReference(name: String): RValue
+  fun getType(): CType
+    ret DataPointerType(false)
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: StaticObjectReference) => name == other.name
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret (text = $"((object_t*)&{mangleName(name)}_data)", cache = cache)
+
+  # Keeps the static instance alive.
+  fun ownReferences(): References
+    ret References(add(Set<String>(), name), Set(), Set())

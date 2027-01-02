@@ -13,14 +13,14 @@ namespace Bootstrap::Lower::Ir::Sroa
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
-import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Resolve::Bundle
-import Bootstrap::StdlibCandidates
 
 fun splitProjectedAggregates(app: Application): Application
   # Bounded: nested aggregates peel one level per round.
@@ -81,7 +81,7 @@ fun _findSplittable(function: Function, done: Set<String>): Dict<String, _Split>
   fun considerSite(splittable: Dict<String, _Split>, name: String, site: _Site): Dict<String, _Split>
     # Only plain non-empty structs — never the async TaskWrapper ABI, which
     # async lowering owns and reshapes.
-    let fields = structFieldsOrEmpty(getType(site.variable))
+    let fields = structFieldsOrEmpty(site.variable.getType())
     let projected = get(reads.projections, name) ?? Dict<String, Int>()
     let projections = fold(keys(projected), 0, (total, field) => total + countOf(projected, field))
     let count = countOf(reads.locals, name)
@@ -91,7 +91,7 @@ fun _findSplittable(function: Function, done: Set<String>): Dict<String, _Split>
     ret put(splittable, name,
         _Split(site.variable, site.index,
             fold(keys(projected), Dict<String, RValue>(),
-                (locals, field) => put(locals, field,
+                (locals, field) => put<String, RValue>(locals, field,
                     StackVariable(get(fieldTypes, field) ?? VoidType(), $"{name}${field}")))))
 
   fun consider(splittable: Dict<String, _Split>, name: String): Dict<String, _Split>
@@ -146,7 +146,7 @@ fun _apply(function: Function, splittable: Dict<String, _Split>): Function
   let newFields = fold(sort(keys(splittable)), List<StructMember>(), (fields, name) => match(get(splittable, name))
     (split: _Split) => concat(fields,
         map(fieldsOf(split),
-            (field) => localOf(split, field) |> (local) => StructMember(stackVarName(local), getType(local))))
+            (field) => localOf(split, field) |> (local) => StructMember(stackVarName(local), local.getType())))
     () => fields)
   ret with function(operations = ops,
       stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), newFields)))

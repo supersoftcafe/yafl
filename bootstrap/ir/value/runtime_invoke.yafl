@@ -1,0 +1,31 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# A call of a function of the C runtime.
+class RuntimeInvoke(function: String, parameters: RValue, resultType: CType): RValue
+  fun getType(): CType
+    ret resultType
+
+  fun children(): List<RValue>
+    ret listOf(parameters)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(parameters = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: RuntimeInvoke) => function == other.function
+          && parameters.equals(other.parameters)
+          && eqCgType(resultType, other.resultType)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret parameters.argumentsToC(cache)
+        |> (arguments) => (text = $"{function}({arguments.text})", cache = arguments.cache)

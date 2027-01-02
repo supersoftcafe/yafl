@@ -29,6 +29,15 @@ class RValue:
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return ""
 
+    def function_word(self, part: str, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+        """The C of one of the two words of a function value: "f", its code, or "o", its environment."""
+        text = self.to_c(type_cache)
+        return f"((intptr_t)({text}).f)" if part == "f" else f"(({text}).o)"
+
+    def arguments_to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+        """The fields of a struct as the arguments of a call in C, such as `x.width, x.height`."""
+        return ", ".join(f"{self.to_c(type_cache)}.{name}" for name, _ in self.get_type().fields)
+
     def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset()
 
@@ -88,6 +97,10 @@ class NewStruct(RValue): # Create a new blank instance of the defined struct
         fields = "".join(f"\n        .{t.mangle_name(name)} = {expression.to_c(type_cache)}," for name, expression in self.values)
         return f"({type_name}){{{fields}\n    }}"
 
+    def arguments_to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+        # Its values are the arguments, without making the struct first.
+        return ", ".join(value.to_c(type_cache) for _, value in self.values)
+
     def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset(y for xname, x in self.values for y in x.get_live_vars())
 
@@ -117,16 +130,9 @@ class RuntimeInvoke(RValue):
         return replacer(dataclasses.replace(self, parameters=self.parameters.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
-        p = self.parameters
-        ptype = p.get_type()
-        if not isinstance(ptype, t.Struct):
+        if not isinstance(self.parameters.get_type(), t.Struct):
             raise ValueError("parameters must be a struct type")
-
-        if isinstance(p, NewStruct):
-            arguments = ", ".join(src.to_c(type_cache) for name, src in p.values)
-            return f"{self.function}({arguments})"
-        arguments = ", ".join(f"{p.to_c(type_cache)}.{name}" for name, ftype in ptype.fields)
-        return f"{self.function}({arguments})"
+        return f"{self.function}({self.parameters.arguments_to_c(type_cache)})"
 
     def get_live_vars(self) -> frozenset[StackVariable]:
         return self.parameters.get_live_vars()
@@ -202,14 +208,7 @@ class FunctionField(RValue):
         return replacer(dataclasses.replace(self, fun=self.fun.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
-        if isinstance(self.fun, GlobalFunction):
-            # A known function's words directly: constants, which a static
-            # initialiser takes (a closure written into static data).
-            if self.part == "f":
-                return f"((intptr_t){self.fun.c_symbol or mangle_name(self.fun.name)})"
-            return self.fun.object.to_c(type_cache) if self.fun.object else "NULL"
-        base = self.fun.to_c(type_cache)
-        return f"((intptr_t)({base}).f)" if self.part == "f" else f"(({base}).o)"
+        return self.fun.function_word(self.part, type_cache)
 
     def get_live_vars(self) -> frozenset[StackVariable]:
         return self.fun.get_live_vars()
@@ -526,7 +525,7 @@ class SyncWrap(RValue):
         return self.wrapper_type
 
     def flatten(self, is_reader: bool = True) -> list[RValue]:
-        return [self] + self.value.flatten(is_reader)
+        return [self] + self.value.flatten()
 
     def test(self, predicate) -> bool:
         return predicate(self) or self.value.test(predicate)
@@ -747,6 +746,13 @@ class GlobalFunction(RValue):
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         f_ref = self.c_symbol if self.c_symbol else mangle_name(self.name)
         return f"((fun_t){{.f={f_ref},.o={self.object.to_c(type_cache) if self.object else 'NULL'}}})"
+
+    def function_word(self, part: str, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+        # Its words are constants, which a static initialiser takes (a closure
+        # written into static data).
+        if part == "f":
+            return f"((intptr_t){self.c_symbol or mangle_name(self.name)})"
+        return self.object.to_c(type_cache) if self.object else "NULL"
 
     def get_live_vars(self) -> frozenset[StackVariable]:
         return self.object.get_live_vars() if self.object else set()

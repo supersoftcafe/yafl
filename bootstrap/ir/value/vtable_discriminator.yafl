@@ -1,0 +1,29 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# The number in an object's vtable that tells the variants of an enum apart.
+class VtableDiscriminator(value: RValue): RValue
+  fun getType(): CType
+    ret IntType(32)
+
+  fun children(): List<RValue>
+    ret listOf(value)
+
+  fun withChildren(replacements: List<RValue>): RValue
+    ret with this(value = forceNth(replacements, 0))
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: VtableDiscriminator) => value.equals(other.value)
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret around(value, "(object_get_vtable(", ")->discriminator)", cache)

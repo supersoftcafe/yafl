@@ -1,0 +1,22 @@
+# The Python compiler's version is in codegen/param.py.
+namespace Bootstrap::Ir::Value
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+
+# An integer written in the code. A `precision` of 0 is an Int, which has no limit.
+class IntegerConstant(value: Int, precision: Int): RValue
+  fun getType(): CType
+    ret precision == 0 ? DataPointerType(false) : IntType(precision)
+
+  fun equals(its: RValue): Bool
+    ret match(its)
+      (other: IntegerConstant) => value == other.value && precision == other.precision
+      () => false
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret precision == 0 ? (text = bigintLiteral(value), cache = cache)
+        : initialise(IntType(precision), IntStatic(value), cache)

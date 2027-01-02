@@ -18,11 +18,13 @@ namespace Bootstrap::Lower::Ir::Cleanup
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
@@ -217,7 +219,7 @@ fun _eliminateCommonSubexpressions(function: Function): Function
   # already holds the value, and is not emitted.
   fun moved(acc: _Cse, move: MoveOperation, target: StackVariable): _Cse
     let cacheable = eligible(move.source) && !contains(multiWrite, target.name)
-    let holder = cacheable ? firstWhere(acc.available, (entry) => eqRParam(entry.expression, move.source)) : None
+    let holder = cacheable ? firstWhere(acc.available, (entry) => entry.expression.equals(move.source)) : None
     ret match(holder)
       (found: _Available) => with acc(renames = put(acc.renames, target.name, found.holder.name),
           eliminated = add(acc.eliminated, target.name))

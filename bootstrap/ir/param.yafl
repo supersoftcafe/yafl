@@ -1,15 +1,6 @@
-# codegen/param.py: the values IR operations read and write, and the C each
-# one becomes.
-#
-# The variants are `Rp`-prefixed: Python's bare names (String, Integer,
-# Float, ...) are System's. Python's methods are functions of the same names
-# over RValue (getType, flatten, test, renameVars, replaceParams, getLiveVars,
-# toC, toCStore), each one match with an arm per variant.
-#
-# Python's `LValue(RValue)` (StackVariable, GlobalVariable, ObjectField) is not a
-# separate type: a field Python types as LValue (Move's target, PointerTo's
-# value, Phi's target) is an RValue here, and only ever holds one of those
-# three variants, as Python's type checker (not its runtime) enforced.
+# codegen/param.py: what the values of the IR have in common. Each kind of value is a class in bootstrap/ir/value/, and
+# what the compiler asks of one is in bootstrap/interfaces/rvalue.yafl. Their names differ from Python's where its own
+# (String, Integer, Float, ...) are System's.
 #
 # The anonymous-struct cache every `declare` needs is threaded through toC as
 # `(text, cache)`, as in TypeDecl.
@@ -19,108 +10,21 @@ import System
 import System::Containers
 
 import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::StdlibCandidates
-
-enum RValue
-  # A static array-literal initialiser.
-  enum InitArray(memberType: CType, values: List<RValue>)
-  enum NewStruct(values: List<NamedValue>)
-  enum RuntimeInvoke(function: String, parameters: RValue, resultType: CType)
-  enum StructField(structValue: RValue, field: String)
-  # Union slotting of closures (the enum-encoding principle: a closure IS a
-  # struct). FunctionField projects one word out of a closure value: "f", the
-  # code pointer as a non-GC intptr word, or "o", the environment as a GC
-  # pointer. MakeFunction reassembles the closure from the two slot reads.
-  enum FunctionField(function: RValue, part: String)
-  # A small integer read back out of the larger union slot it was merged
-  # into (computeUnionSlots truncates on read), typed as the integer itself.
-  enum NarrowInteger(value: RValue, valueType: CType)
-  enum MakeFunction(code: RValue, environment: RValue)
-  enum StringConstant(value: String)
-  enum IntegerConstant(value: Int, precision: Int)
-  enum FloatConstant(value: Float, precision: Int)
-  enum IntegerEqualsConstant(value: RValue, constant: Int)
-  # `(w0 == 0 && w1 != 0 ...)`: a flat enum's variant test where the enum has
-  # no $tag and its NULL slots say which variant a value holds
-  # (computeEnumSlots).
-  enum NullPattern(tests: List<NullPatternTest>)
-  enum NullPointer()
-  enum StaticObjectReference(name: String)
-  enum VtableDiscriminator(value: RValue)
-  # `among`, for a class test: every class it must tell apart (the union's
-  # class members), or None when that set is open. A constraint on
-  # representation dedup only: no part of equality, ignored by emission.
-  enum ObjectVtableEquals(value: RValue, className: String|None, externSymbol: String|None, among: List<String>|None)
-  enum SyncWrap(value: RValue, wrapperType: CType)
-  # The byte offset of a field within its object: a constant, for a runtime
-  # call that must find the field in whichever copy of the object it ends up
-  # holding (object_pin_set, for `__builtin_pin_set__`).
-  enum FieldOffset(objectName: String, field: String)
-  enum ZeroOf(valueType: CType)
-  enum NewStructTyped(structType: CType, values: List<NamedValue>)
-  enum TagTask(task: RValue, targetType: CType)
-  enum GlobalFunction(name: String, object: RValue|None, external: Bool, cSymbol: String|None, impure: Bool, sync: Bool)
-  enum VirtualFunction(name: String, object: RValue, fastLookup: Bool, sync: Bool)
-  # `value` is a StackVariable, GlobalVariable or ObjectField (Python: LValue).
-  enum PointerTo(value: RValue)
-  enum StackVariable(type: CType, name: String)
-  enum GlobalVariable(type: CType, name: String)
-
-  # fresh: the object was allocated since the last safe point, so a store
-  # needs no barrier (provenance, not identity: equality ignores it).
-  # fill: a NULL -> value store into a slot written once across safe points:
-  # GC_FILL_STORE_IN.
-  enum ObjectField(type: CType, pointer: RValue, objectName: String, field: String, index: RValue|None, fresh: Bool,
-      fill: Bool)
-
-  enum ArrayElement(elementType: CType, pointer: RValue, objectName: String, field: String, lengthField: String,
-      index: RValue, checked: Bool)
 
 class NamedValue(name: String, value: RValue)
 # One test of a NullPattern: a slot word, and whether it must be NULL.
 class NullPatternTest(word: RValue, isNull: Bool)
 
 
-# ── get_type ─────────────────────────────────────────────────────────────────
-
-# Python raises ValueError for a type it cannot give; those arms are
-# unreachable and give VoidType.
-fun getType(param: RValue): CType
-  ret match(param)
-    (initArray: InitArray) => ArrayType(initArray.memberType, fold(initArray.values, 0, (count, value) => count + 1))
-    (newStruct: NewStruct) => StructType(map(newStruct.values,
-        (named) => StructMember(named.name, getType(named.value))))
-    (invoke: RuntimeInvoke) => invoke.resultType
-    (structField: StructField) => _structFieldType(getType(structField.structValue), structField.field)
-    (funField: FunctionField(part = *"f")) => match(getType(funField.function))
-      (function: FunctionPointerType) => IntPointerType(function.nonNull)
-      () => IntPointerType(false)
-    (:FunctionField) => DataPointerType(false)
-    (narrow: NarrowInteger) => narrow.valueType
-    (:MakeFunction) => FunctionPointerType(false, false)
-    (:StringConstant) => StringType(false)
-    (integer: IntegerConstant) => integer.precision == 0 ? DataPointerType(false) : IntType(integer.precision)
-    (floating: FloatConstant) => FloatType(floating.precision)
-    (:IntegerEqualsConstant|NullPattern|VtableDiscriminator) => IntType(32)
-    (:NullPointer|StaticObjectReference) => DataPointerType(false)
-    (:ObjectVtableEquals) => IntType(8)
-    (wrap: SyncWrap) => wrap.wrapperType
-    (:FieldOffset) => IntType(64)
-    (zero: ZeroOf) => zero.valueType
-    (typed: NewStructTyped) => typed.structType
-    (tag: TagTask) => tag.targetType
-    (global: GlobalFunction) => FunctionPointerType(global.sync, false)
-    (lookup: VirtualFunction) => FunctionPointerType(lookup.sync, false)
-    (:PointerTo) => DataPointerType(false)
-    (stackVar: StackVariable) => stackVar.type
-    (globalVar: GlobalVariable) => globalVar.type
-    (objectField: ObjectField) => objectField.type
-    (element: ArrayElement) => element.elementType
+# ── types ────────────────────────────────────────────────────────────────────
 
 # A struct's field by name; the named words of a task wrapper, a closure and
 # a String.
-fun _structFieldType(structType: CType, field: String): CType
+fun structFieldType(structType: CType, field: String): CType
   ret match(structFields(structType))
     (fields: List<StructMember>) => match(firstWhere(fields, (candidate) => candidate.name == field))
       (found: StructMember) => found.type
@@ -134,213 +38,39 @@ fun _structFieldType(structType: CType, field: String): CType
       () => VoidType()
 
 
-# ── flatten ──────────────────────────────────────────────────────────────────
+# ── walks ────────────────────────────────────────────────────────────────────
 
 # This value and every value inside it. A location being written (not
 # `isReader`) leaves itself out, but not what it reads to find its place.
 fun flatten(param: RValue, isReader: Bool): List<RValue>
-  fun flattened(parameters: List<RValue>): List<RValue>
-    ret fold(parameters, List<RValue>(), (acc, inner) => concat(acc, flatten(inner, true)))
-
-  fun named(values: List<NamedValue>): List<RValue>
-    ret flattened(map(values, (value) => value.value))
-
-  let itself = listOf(param)
-  ret match(param)
-    (initArray: InitArray) => concat(itself, flattened(initArray.values))
-    (newStruct: NewStruct) => concat(itself, named(newStruct.values))
-    (invoke: RuntimeInvoke) => concat(itself, flatten(invoke.parameters, true))
-    (structField: StructField) => concat(itself, flatten(structField.structValue, true))
-    (funField: FunctionField) => concat(itself, flatten(funField.function, true))
-    (narrow: NarrowInteger) => concat(itself, flatten(narrow.value, true))
-    (makeFun: MakeFunction) => concat(itself, flattened(listOf(makeFun.code, makeFun.environment)))
-    (:StringConstant|IntegerConstant|FloatConstant) => itself
-    (compare: IntegerEqualsConstant) => concat(itself, flatten(compare.value, true))
-    (pattern: NullPattern) => concat(itself, flattened(map(pattern.tests, (nullTest) => nullTest.word)))
-    (:NullPointer|StaticObjectReference) => itself
-    (discriminator: VtableDiscriminator) => concat(itself, flatten(discriminator.value, true))
-    (vtableEq: ObjectVtableEquals) => concat(itself, flatten(vtableEq.value, true))
-    (wrap: SyncWrap) => concat(itself, flatten(wrap.value, isReader))
-    (:FieldOffset|ZeroOf) => itself
-    (typed: NewStructTyped) => concat(itself, named(typed.values))
-    (tag: TagTask) => concat(itself, flatten(tag.task, true))
-    (global: GlobalFunction) => concat(itself, flattened(listOfSome(global.object)))
-    (lookup: VirtualFunction) => concat(itself, flatten(lookup.object, true))
-    (pointerTo: PointerTo) => concat(itself, flatten(pointerTo.value, true))
-    (:StackVariable|GlobalVariable) => isReader ? itself : List()
-    (objectField: ObjectField) => concat(isReader ? itself : List(),
-        flattened(concat(listOf(objectField.pointer), listOfSome(objectField.index))))
-    (element: ArrayElement) => concat(itself, flattened(listOf(element.pointer, element.index)))
-
-
-# ── test ─────────────────────────────────────────────────────────────────────
+  let inside = flatMap(param.children(), (inner) => flatten(inner, true))
+  ret isReader || !(param is LValue) ? prepend(param, inside) : inside
 
 # Does the predicate hold for this value or any value inside it?
 fun test(param: RValue, predicate: (:RValue): Bool): Bool
-  fun anyOf(parameters: List<RValue>): Bool
-    ret any(parameters, (inner) => test(inner, predicate))
-
-  fun named(values: List<NamedValue>): Bool
-    ret anyOf(map(values, (value) => value.value))
-
-  if predicate(param)
-    ret true
-  ret match(param)
-    (initArray: InitArray) => anyOf(initArray.values)
-    (newStruct: NewStruct) => named(newStruct.values)
-    (invoke: RuntimeInvoke) => test(invoke.parameters, predicate)
-    (structField: StructField) => test(structField.structValue, predicate)
-    (funField: FunctionField) => test(funField.function, predicate)
-    (narrow: NarrowInteger) => test(narrow.value, predicate)
-    (makeFun: MakeFunction) => anyOf(listOf(makeFun.code, makeFun.environment))
-    (:StringConstant|IntegerConstant|FloatConstant) => false
-    (compare: IntegerEqualsConstant) => test(compare.value, predicate)
-    (pattern: NullPattern) => anyOf(map(pattern.tests, (nullTest) => nullTest.word))
-    (:NullPointer|StaticObjectReference) => false
-    (discriminator: VtableDiscriminator) => test(discriminator.value, predicate)
-    (vtableEq: ObjectVtableEquals) => test(vtableEq.value, predicate)
-    (wrap: SyncWrap) => test(wrap.value, predicate)
-    (:FieldOffset|ZeroOf) => false
-    (typed: NewStructTyped) => named(typed.values)
-    (tag: TagTask) => test(tag.task, predicate)
-    (global: GlobalFunction) => anyOf(listOfSome(global.object))
-    (lookup: VirtualFunction) => test(lookup.object, predicate)
-    (pointerTo: PointerTo) => test(pointerTo.value, predicate)
-    (:StackVariable|GlobalVariable) => false
-    (objectField: ObjectField) => anyOf(concat(listOf(objectField.pointer), listOfSome(objectField.index)))
-    (element: ArrayElement) => anyOf(listOf(element.pointer, element.index))
-
-
-# ── rename_vars ──────────────────────────────────────────────────────────────
+  ret predicate(param) || any(param.children(), (inner) => test(inner, predicate))
 
 # Every StackVariable named in `renames` takes its new name.
 fun renameVars(param: RValue, renames: Dict<String, String>): RValue
-  fun renamed(inner: RValue): RValue
-    ret renameVars(inner, renames)
-
-  fun named(values: List<NamedValue>): List<NamedValue>
-    ret map(values, (value) => with value(value = renamed(value.value)))
-
-  fun optional(inner: RValue|None): RValue|None
-    ret match(inner)
-      (present: RValue) => renamed(present)
-      () => None
-
   ret match(param)
-    (initArray: InitArray) => with initArray(values = map(initArray.values, renamed))
-    (newStruct: NewStruct) => with newStruct(values = named(newStruct.values))
-    (invoke: RuntimeInvoke) => with invoke(parameters = renamed(invoke.parameters))
-    (structField: StructField) => with structField(structValue = renamed(structField.structValue))
-    (funField: FunctionField) => with funField(function = renamed(funField.function))
-    (narrow: NarrowInteger) => with narrow(value = renamed(narrow.value))
-    (makeFun: MakeFunction) => with makeFun(code = renamed(makeFun.code), environment = renamed(makeFun.environment))
-    (:StringConstant|IntegerConstant|FloatConstant) => param
-    (compare: IntegerEqualsConstant) => with compare(value = renamed(compare.value))
-    (pattern: NullPattern) => with pattern(tests = map(pattern.tests,
-        (nullTest) => with nullTest(word = renamed(nullTest.word))))
-    (:NullPointer|StaticObjectReference) => param
-    (discriminator: VtableDiscriminator) => with discriminator(value = renamed(discriminator.value))
-    (vtableEq: ObjectVtableEquals) => with vtableEq(value = renamed(vtableEq.value))
-    (wrap: SyncWrap) => with wrap(value = renamed(wrap.value))
-    (:FieldOffset|ZeroOf) => param
-    (typed: NewStructTyped) => with typed(values = named(typed.values))
-    (tag: TagTask) => with tag(task = renamed(tag.task))
-    (global: GlobalFunction) => with global(object = optional(global.object))
-    (lookup: VirtualFunction) => with lookup(object = renamed(lookup.object))
-    (pointerTo: PointerTo) => with pointerTo(value = renamed(pointerTo.value))
-    (stackVar: StackVariable) => with stackVar(name = get(renames, stackVar.name) ?? stackVar.name)
-    (:GlobalVariable) => param
-    (objectField: ObjectField) => with objectField(pointer = renamed(objectField.pointer),
-        index = optional(objectField.index))
-    (element: ArrayElement) => with element(pointer = renamed(element.pointer), index = renamed(element.index))
-
-
-# ── replace_params ───────────────────────────────────────────────────────────
+    (local: StackVariable) => with local(name = get(renames, local.name) ?? local.name)
+    () => param.withChildren(map(param.children(), (inner) => renameVars(inner, renames)))
 
 # Rebuilds the value with every inner value replaced first, then runs the
 # whole value through `replacer`. Where Python types the result an LValue,
 # callers install only a replacer that keeps a location a location.
 fun replaceParams(param: RValue, replacer: (:RValue): RValue): RValue
-  fun replaced(inner: RValue): RValue
-    ret replaceParams(inner, replacer)
-
-  fun named(values: List<NamedValue>): List<NamedValue>
-    ret map(values, (value) => with value(value = replaced(value.value)))
-
-  fun optional(inner: RValue|None): RValue|None
-    ret match(inner)
-      (present: RValue) => replaced(present)
-      () => None
-
-  let rebuilt = match(param)
-    (initArray: InitArray) => with initArray(values = map(initArray.values, replaced))
-    (newStruct: NewStruct) => with newStruct(values = named(newStruct.values))
-    (invoke: RuntimeInvoke) => with invoke(parameters = replaced(invoke.parameters))
-    (structField: StructField) => with structField(structValue = replaced(structField.structValue))
-    (funField: FunctionField) => with funField(function = replaced(funField.function))
-    (narrow: NarrowInteger) => with narrow(value = replaced(narrow.value))
-    (makeFun: MakeFunction) => with makeFun(code = replaced(makeFun.code), environment = replaced(makeFun.environment))
-    (:StringConstant|IntegerConstant|FloatConstant) => param
-    (compare: IntegerEqualsConstant) => with compare(value = replaced(compare.value))
-    (pattern: NullPattern) => with pattern(tests = map(pattern.tests,
-        (nullTest) => with nullTest(word = replaced(nullTest.word))))
-    (:NullPointer|StaticObjectReference) => param
-    (discriminator: VtableDiscriminator) => with discriminator(value = replaced(discriminator.value))
-    (vtableEq: ObjectVtableEquals) => with vtableEq(value = replaced(vtableEq.value))
-    (wrap: SyncWrap) => with wrap(value = replaced(wrap.value))
-    (:FieldOffset|ZeroOf) => param
-    (typed: NewStructTyped) => with typed(values = named(typed.values))
-    (tag: TagTask) => with tag(task = replaced(tag.task))
-    (global: GlobalFunction) => with global(object = optional(global.object))
-    (lookup: VirtualFunction) => with lookup(object = replaced(lookup.object))
-    (pointerTo: PointerTo) => with pointerTo(value = replaced(pointerTo.value))
-    (:StackVariable|GlobalVariable) => param
-    (objectField: ObjectField) => with objectField(pointer = replaced(objectField.pointer),
-        index = optional(objectField.index))
-    (element: ArrayElement) => with element(pointer = replaced(element.pointer), index = replaced(element.index))
-  ret replacer(rebuilt)
-
-
-# ── get_live_vars ────────────────────────────────────────────────────────────
+  ret replacer(param.withChildren(map(param.children(), (inner) => replaceParams(inner, replacer))))
 
 # The StackVars this value reads: a set. Python's is a frozenset, and every
 # consumer treats it as one (membership, a count, an `any`, a fold into
 # another set), so the order is not observed.
 #
 # Not a Set<RValue>: two live vars are the same var when their name and C
-# type match, and derived equality on RValue would compare the whole tree.
+# type match, and equality on RValue would compare the whole tree.
 fun getLiveVars(param: RValue): List<RValue>
-  fun liveIn(parameters: List<RValue>): List<RValue>
-    ret fold(parameters, List<RValue>(), (acc, inner) => unionLiveVars(acc, getLiveVars(inner)))
-
-  fun named(values: List<NamedValue>): List<RValue>
-    ret liveIn(map(values, (value) => value.value))
-
-  ret match(param)
-    (initArray: InitArray) => liveIn(initArray.values)
-    (newStruct: NewStruct) => named(newStruct.values)
-    (invoke: RuntimeInvoke) => getLiveVars(invoke.parameters)
-    (structField: StructField) => getLiveVars(structField.structValue)
-    (funField: FunctionField) => getLiveVars(funField.function)
-    (narrow: NarrowInteger) => getLiveVars(narrow.value)
-    (makeFun: MakeFunction) => liveIn(listOf(makeFun.code, makeFun.environment))
-    (:StringConstant|IntegerConstant|FloatConstant) => List()
-    (compare: IntegerEqualsConstant) => getLiveVars(compare.value)
-    (pattern: NullPattern) => liveIn(map(pattern.tests, (nullTest) => nullTest.word))
-    (:NullPointer|StaticObjectReference) => List()
-    (discriminator: VtableDiscriminator) => getLiveVars(discriminator.value)
-    (vtableEq: ObjectVtableEquals) => getLiveVars(vtableEq.value)
-    (wrap: SyncWrap) => getLiveVars(wrap.value)
-    (:FieldOffset|ZeroOf) => List()
-    (typed: NewStructTyped) => named(typed.values)
-    (tag: TagTask) => getLiveVars(tag.task)
-    (global: GlobalFunction) => liveIn(listOfSome(global.object))
-    (lookup: VirtualFunction) => getLiveVars(lookup.object)
-    (pointerTo: PointerTo) => getLiveVars(pointerTo.value)
-    (:StackVariable) => listOf(param)
-    (:GlobalVariable) => List()
-    (objectField: ObjectField) => liveIn(concat(listOf(objectField.pointer), listOfSome(objectField.index)))
-    (element: ArrayElement) => liveIn(listOf(element.pointer, element.index))
+  ret param is StackVariable ? listOf(param)
+      : fold(param.children(), List<RValue>(), (found, inner) => unionLiveVars(found, getLiveVars(inner)))
 
 # Python's `|` on two live-var sets; new members go on the front.
 fun unionLiveVars(left: List<RValue>, right: List<RValue>): List<RValue>
@@ -363,314 +93,56 @@ fun stackVarNames(parameters: List<RValue>): List<String>
 
 # ── equality ─────────────────────────────────────────────────────────────────
 
-# Python's dataclass equality, which the CSE cache keys on. An ObjectField's
-# `fresh` and an ObjectVtableEquals's `among` are compare=False.
-fun eqRParam(left: RValue, right: RValue): Bool
-  fun named(one: List<NamedValue>, other: List<NamedValue>): Bool
-    ret eqBy(one, other, (first, second) => first.name == second.name && eqRParam(first.value, second.value))
-
-  fun optional(one: RValue|None, other: RValue|None): Bool
-    ret match(one, other)
-      (first: RValue, second: RValue) => eqRParam(first, second)
-      (:None, :None) => true
-      () => false
-
-  fun optionalText(one: String|None, other: String|None): Bool
-    ret match(one, other)
-      (first: String, second: String) => first == second
-      (:None, :None) => true
-      () => false
-
-  ret match(left, right)
-    (one: InitArray, other: InitArray) =>
-        eqCgType(one.memberType, other.memberType) && eqBy(one.values, other.values, eqRParam)
-    (one: NewStruct, other: NewStruct) => named(one.values, other.values)
-    (one: RuntimeInvoke, other: RuntimeInvoke) => one.function == other.function
-        && eqRParam(one.parameters, other.parameters)
-        && eqCgType(one.resultType, other.resultType)
-    (one: StructField, other: StructField) => eqRParam(one.structValue, other.structValue) && one.field == other.field
-    (one: FunctionField, other: FunctionField) => eqRParam(one.function, other.function) && one.part == other.part
-    (one: NarrowInteger, other: NarrowInteger) =>
-        eqRParam(one.value, other.value) && eqCgType(one.valueType, other.valueType)
-    (one: MakeFunction, other: MakeFunction) =>
-        eqRParam(one.code, other.code) && eqRParam(one.environment, other.environment)
-    (one: StringConstant, other: StringConstant) => one.value == other.value
-    (one: IntegerConstant, other: IntegerConstant) => one.value == other.value && one.precision == other.precision
-    (one: FloatConstant, other: FloatConstant) => one.value == other.value && one.precision == other.precision
-    (one: IntegerEqualsConstant, other: IntegerEqualsConstant) =>
-        eqRParam(one.value, other.value) && one.constant == other.constant
-    (one: NullPattern, other: NullPattern) => eqBy(one.tests, other.tests,
-        (first, second) => first.isNull == second.isNull && eqRParam(first.word, second.word))
-    (:NullPointer, :NullPointer) => true
-    (one: StaticObjectReference, other: StaticObjectReference) => one.name == other.name
-    (one: VtableDiscriminator, other: VtableDiscriminator) => eqRParam(one.value, other.value)
-    (one: ObjectVtableEquals, other: ObjectVtableEquals) => eqRParam(one.value, other.value)
-        && optionalText(one.className, other.className)
-        && optionalText(one.externSymbol, other.externSymbol)
-    (one: SyncWrap, other: SyncWrap) => eqRParam(one.value, other.value) && eqCgType(one.wrapperType, other.wrapperType)
-    (one: FieldOffset, other: FieldOffset) => one.objectName == other.objectName && one.field == other.field
-    (one: ZeroOf, other: ZeroOf) => eqCgType(one.valueType, other.valueType)
-    (one: NewStructTyped, other: NewStructTyped) =>
-        eqCgType(one.structType, other.structType) && named(one.values, other.values)
-    (one: TagTask, other: TagTask) => eqRParam(one.task, other.task) && eqCgType(one.targetType, other.targetType)
-    (one: GlobalFunction, other: GlobalFunction) => one.name == other.name
-        && optional(one.object, other.object)
-        && one.external == other.external
-        && optionalText(one.cSymbol, other.cSymbol)
-        && one.impure == other.impure
-        && one.sync == other.sync
-    (one: VirtualFunction, other: VirtualFunction) =>
-        one.name == other.name && eqRParam(one.object, other.object) && one.fastLookup == other.fastLookup
-    (one: PointerTo, other: PointerTo) => eqRParam(one.value, other.value)
-    (one: StackVariable, other: StackVariable) => eqCgType(one.type, other.type) && one.name == other.name
-    (one: GlobalVariable, other: GlobalVariable) => eqCgType(one.type, other.type) && one.name == other.name
-    (one: ObjectField, other: ObjectField) => eqCgType(one.type, other.type)
-        && eqRParam(one.pointer, other.pointer)
-        && one.objectName == other.objectName
-        && one.field == other.field
-        && optional(one.index, other.index)
-    (one: ArrayElement, other: ArrayElement) => eqCgType(one.elementType, other.elementType)
-        && eqRParam(one.pointer, other.pointer)
-        && one.objectName == other.objectName
-        && one.field == other.field
-        && one.lengthField == other.lengthField
-        && eqRParam(one.index, other.index)
-        && one.checked == other.checked
+fun sameValue(one: RValue|None, other: RValue|None): Bool
+  ret match(one, other)
+    (first: RValue, second: RValue) => first.equals(second)
+    (:None, :None) => true
     () => false
 
-
-# ── to_c ─────────────────────────────────────────────────────────────────────
-
-fun toC(param: RValue, cache: TypeCache): (text: String, cache: TypeCache)
-  # Each value's C after the last, separated by `separator`.
-  fun joined(values: List<RValue>, separator: String): (text: String, cache: TypeCache)
-    fun step(acc: (text: String, cache: TypeCache, first: Bool),
-        value: RValue): (text: String, cache: TypeCache, first: Bool)
-      let inner = toC(value, acc.cache)
-      ret (text = acc.first ? inner.text : acc.text + separator + inner.text, cache = inner.cache, first = false)
-
-    let result = fold(values, (text = "", cache = cache, first = true), step)
-    ret (text = result.text, cache = result.cache)
-
-  # A struct literal: up to two fields on one line, more one per line.
-  fun structLiteral(structType: CType, values: List<NamedValue>): (text: String, cache: TypeCache)
-    fun oneLine(acc: (text: String, cache: TypeCache, first: Bool),
-        named: NamedValue): (text: String, cache: TypeCache, first: Bool)
-      let inner = toC(named.value, acc.cache)
-      let piece = $".{mangleName(named.name)} = {inner.text}"
-      ret (text = acc.first ? piece : $"{acc.text}, {piece}", cache = inner.cache, first = false)
-
-    fun perLine(acc: (text: String, cache: TypeCache), named: NamedValue): (text: String, cache: TypeCache)
-      let inner = toC(named.value, acc.cache)
-      ret (text = $"{acc.text}\n        .{mangleName(named.name)} = {inner.text},", cache = inner.cache)
-
-    let declared = declare(structType, cache)
-    if sizeAtMost(values, 2)
-      let result = fold(values, (text = "", cache = declared.cache, first = true), oneLine)
-      ret (text = $"({declared.text})\{{result.text}}", cache = result.cache)
-    let result = fold(values, (text = "", cache = declared.cache), perLine)
-    ret (text = $"({declared.text})\{{result.text}\n    }", cache = result.cache)
-
-  # `text` wrapped around the C of one inner value.
-  fun around(inner: RValue, before: String, after: String): (text: String, cache: TypeCache)
-    let innerC = toC(inner, cache)
-    ret (text = before + innerC.text + after, cache = innerC.cache)
-
-  fun runtimeInvoke(invoke: RuntimeInvoke): (text: String, cache: TypeCache)
-    fun fieldReads(packed: String, parameters: RValue): String
-      ret join(map(structFieldsOrEmpty(getType(parameters)), (field) => $"{packed}.{field.name}"), ", ")
-    ret match(invoke.parameters)
-      (parameters: NewStruct) => joined(map(parameters.values, (value) => value.value), ", ")
-          |> (arguments) => (text = $"{invoke.function}({arguments.text})", cache = arguments.cache)
-      (parameters: RValue) => toC(parameters, cache)
-          |> (packed) => (text = $"{invoke.function}({fieldReads(packed.text, parameters)})", cache = packed.cache)
-
-  # A known function's words are constants, which a static initialiser takes
-  # (a closure written into static data).
-  fun funField(field: FunctionField): (text: String, cache: TypeCache)
-    ret match(field.function, field.part)
-      (global: GlobalFunction, *"f") => (text = $"((intptr_t){_codeRef(global)})", cache = cache)
-      (global: GlobalFunction, :String) => match(global.object)
-        (object: RValue) => toC(object, cache)
-        () => (text = "NULL", cache = cache)
-      (closure: RValue, *"f") => around(closure, "((intptr_t)(", ").f)")
-      (closure: RValue, :String) => around(closure, "((", ").o)")
-
-  fun narrowInt(narrow: NarrowInteger): (text: String, cache: TypeCache)
-    let declared = declare(narrow.valueType, cache)
-    let value = toC(narrow.value, declared.cache)
-    ret (text = $"(({declared.text})({value.text}))", cache = value.cache)
-
-  fun makeFun(make: MakeFunction): (text: String, cache: TypeCache)
-    let code = toC(make.code, cache)
-    let env = toC(make.environment, code.cache)
-    ret (text = $"((fun_t)\{.f=(void*)({code.text}),.o={env.text}})", cache = env.cache)
-
-  # No outer parentheses around the whole pattern, as for IntegerEqualsConstant:
-  # the consumer is a JumpIf.
-  fun nullPattern(pattern: NullPattern): (text: String, cache: TypeCache)
-    # A String slot is tested by its first word, `head`. A word can itself be a
-    # comparison (IntegerEqualsConstant), so each word is parenthesised here:
-    # GCC rejects `a == 0 == 0` under -Wparentheses.
-    fun step(acc: (text: String, cache: TypeCache), nullTest: NullPatternTest): (text: String, cache: TypeCache)
-      let word = toC(nullTest.word, acc.cache)
-      let tested = getType(nullTest.word) is StringType ? $"({word.text}).head" : $"({word.text})"
-      ret (text = acc.text + (acc.text == "" ? "" : " && ") + tested + (nullTest.isNull ? " == 0" : " != 0"),
-          cache = word.cache)
-
-    ret fold(pattern.tests, (text = "", cache = cache), step)
-
-  # The value can itself be a comparison — a member tested by elimination wraps
-  # a unit member's own `word == 0` guard — so parenthesise it: GCC rejects
-  # `a == 0 == 0` under -Wparentheses.
-  fun integerEqualsConstant(compare: IntegerEqualsConstant): (text: String, cache: TypeCache)
-    let value = toC(compare.value, cache)
-    let inner = compare.value is IntegerEqualsConstant ? $"({value.text})" : value.text
-    ret (text = inner + $" == {compare.constant}", cache = value.cache)
-
-  fun vtableEq(instanceTest: ObjectVtableEquals): (text: String, cache: TypeCache)
-    let target = match(instanceTest.className)
-      (className: String) => $"obj_{mangleName(className)}"
-      () => $"(vtable_t*)&{instanceTest.externSymbol ?? "NULL"}"
-    ret around(instanceTest.value, "object_is_instance(", $", {target})")
-
-  fun syncWrap(wrap: SyncWrap): (text: String, cache: TypeCache)
-    let value = toC(wrap.value, cache)
-    let declared = declare(wrap.wrapperType, value.cache)
-    ret (text = $"(({declared.text})\{.value={value.text},.task=((object_t*)0)})", cache = declared.cache)
-
-  fun zeroOf(valueType: CType): (text: String, cache: TypeCache)
-    ret match(valueType)
-      (:DataPointerType) => (text = "((object_t*)0)", cache = cache)
-      (:IntType) => (text = "0", cache = cache)
-      (:FunctionPointerType) => (text = "((fun_t){0})", cache = cache)
-      (compound: CType) => declare(compound, cache)
-          |> (declared) =>
-              (text = $"(({declared.text}){compound is StructType && isEmpty(structFieldsOrEmpty(compound)) ? "{}" : "{0}"})",
-                  cache = declared.cache)
-
-  # The value that says "this is a task" for a value of the target type.
-  fun tagTask(tag: TagTask): (text: String, cache: TypeCache)
-    # The first pointer field holds the tagged task, every other field zero.
-    fun structTagged(fields: List<StructMember>, task: String, afterTask: TypeCache): (text: String, cache: TypeCache)
-      fun step(acc: (text: String, cache: TypeCache, first: Bool), field: StructMember,
-          tagged: String): (text: String, cache: TypeCache, first: Bool)
-        let value = field.name == tagged ? (text = $"(object_t*)((uintptr_t){task} | PTR_TAG_TASK)", cache = acc.cache)
-            : toC(ZeroOf(field.type), acc.cache)
-        let piece = $".{mangleName(field.name)} = {value.text}"
-        ret (text = acc.first ? piece : $"{acc.text}, {piece}", cache = value.cache, first = false)
-
-      ret match(firstPointerField(StructType(fields)))
-        (tagged: String) => declare(StructType(fields), afterTask)
-            |> (declared) => fold(fields, (text = "", cache = declared.cache, first = true),
-                (acc, field) => step(acc, field, tagged))
-            |> (result) => (text = $"(({declared.text})\{{result.text}})", cache = result.cache)
-        # Unreachable: Python raises ValueError.
-        () => (text = "", cache = afterTask)
-
-    let task = toC(tag.task, cache)
-    ret match(tag.targetType)
-      (:DataPointerType) => (text = $"((object_t*)((uintptr_t){task.text} | PTR_TAG_TASK))", cache = task.cache)
-      (:FunctionPointerType) => (text = $"((fun_t)\{.f=NULL,.o=(void*)((uintptr_t){task.text} | PTR_TAG_TASK)})",
-          cache = task.cache)
-      (:StringType) => (text = $"str_word((object_t*)((uintptr_t){task.text} | PTR_TAG_TASK))", cache = task.cache)
-      (wrapper: TaskWrapperType) => toC(ZeroOf(wrapper.inner), task.cache)
-          |> (zero) => declare(wrapper, zero.cache)
-          |> (declared) => (text = $"(({declared.text})\{.value={zero.text},.task={task.text}})",
-              cache = declared.cache)
-      (structType: StructType) => structTagged(structType.fields, task.text, task.cache)
-      (immediate: ImmediateStructType) => structTagged(immediate.fields, task.text, task.cache)
-      # Unreachable: Python raises ValueError.
-      () => (text = "", cache = task.cache)
-
-  fun globalFunction(global: GlobalFunction): (text: String, cache: TypeCache)
-    ret match(global.object)
-      (object: RValue) => around(object, $"((fun_t)\{.f={_codeRef(global)},.o=", "})")
-      () => (text = $"((fun_t)\{.f={_codeRef(global)},.o=NULL})", cache = cache)
-
-  fun objectField(field: ObjectField): (text: String, cache: TypeCache)
-    let pointer = toC(field.pointer, cache)
-    let base = $"(({mangleName(field.objectName)}_t*){pointer.text})->{mangleName(field.field)}"
-    ret match(field.index)
-      (index: RValue) => toC(index, pointer.cache)
-          |> (indexC) => (text = $"{base}.a[{indexC.text}]", cache = indexC.cache)
-      () => (text = base, cache = pointer.cache)
-
-  fun arrayElement(element: ArrayElement): (text: String, cache: TypeCache)
-    let pointer = toC(element.pointer, cache)
-    let object = $"(({mangleName(element.objectName)}_t*){pointer.text})"
-    let index = toC(element.index, pointer.cache)
-    let base = $"{object}->{mangleName(element.field)}.a"
-    let declared = declare(element.elementType, index.cache)
-    let elementPointer = $"{declared.text}*"
-    ret element.checked
-        ? (text = $"(({elementPointer})array_bounds_check({index.text}, {object}->{mangleName(element.lengthField)}, {base}))[{index.text}]",
-            cache = declared.cache)
-        : (text = $"(({elementPointer}){base})[{index.text}]", cache = declared.cache)
-
-  ret match(param)
-    (initArray: InitArray) => joined(initArray.values, ", ")
-        |> (values) => (text = $"\{{values.text}}", cache = values.cache)
-    (newStruct: NewStruct) => structLiteral(getType(newStruct), newStruct.values)
-    (invoke: RuntimeInvoke) => runtimeInvoke(invoke)
-    (structField: StructField) => around(structField.structValue, "(", $".{mangleName(structField.field)})")
-    (field: FunctionField) => funField(field)
-    (narrow: NarrowInteger) => narrowInt(narrow)
-    (make: MakeFunction) => makeFun(make)
-    (string: StringConstant) => (text = strLiteral(string.value), cache = cache)
-    (integer: IntegerConstant(precision = *0)) => (text = bigintLiteral(integer.value), cache = cache)
-    (integer: IntegerConstant) => initialise(IntType(integer.precision), IntStatic(integer.value), cache)
-    (floating: FloatConstant) => initialise(FloatType(floating.precision), FloatStatic(floating.value), cache)
-    (compare: IntegerEqualsConstant) => integerEqualsConstant(compare)
-    (pattern: NullPattern) => nullPattern(pattern)
-    (:NullPointer) => (text = "((object_t*)0)", cache = cache)
-    (ref: StaticObjectReference) => (text = $"((object_t*)&{mangleName(ref.name)}_data)", cache = cache)
-    (discriminator: VtableDiscriminator) => around(discriminator.value, "(object_get_vtable(", ")->discriminator)")
-    (instanceTest: ObjectVtableEquals) => vtableEq(instanceTest)
-    (wrap: SyncWrap) => syncWrap(wrap)
-    (offset: FieldOffset) => (text = $"offsetof({mangleName(offset.objectName)}_t, {mangleName(offset.field)})",
-        cache = cache)
-    (zero: ZeroOf) => zeroOf(zero.valueType)
-    (typed: NewStructTyped) => structLiteral(typed.structType, typed.values)
-    (tag: TagTask) => tagTask(tag)
-    (global: GlobalFunction) => globalFunction(global)
-    (lookup: VirtualFunction) => around(lookup.object, "(vtable_lookup(",
-        $", __FUNCTION_ID__{mangleName(lookup.name)}))")
-    (pointerTo: PointerTo) => around(pointerTo.value, "(object_t*)&", "")
-    (stackVar: StackVariable) => (text = mangleName(stackVar.name), cache = cache)
-    (globalVar: GlobalVariable) => (text = mangleName(globalVar.name), cache = cache)
-    (field: ObjectField) => objectField(field)
-    (element: ArrayElement) => arrayElement(element)
-
-# A function value's code word: its C symbol, or its mangled name.
-fun _codeRef(global: GlobalFunction): String
-  ret global.cSymbol ?? mangleName(global.name)
+fun sameNamedValues(one: List<NamedValue>, other: List<NamedValue>): Bool
+  ret eqBy(one, other, (first, second) => first.name == second.name && first.value.equals(second.value))
 
 
-# ── to_c_store ───────────────────────────────────────────────────────────────
+# ── C ────────────────────────────────────────────────────────────────────────
 
-# The statement that stores `value` (C text) into a location: a StackVariable,
-# GlobalVariable or ObjectField (Python's LValue.to_c_store). An object field
-# holding pointers is stored through the GC's macro (yafl.h, "Pointer
-# stores") unless the object is fresh.
+# Each value's C after the last, separated by `separator`.
+fun joined(values: List<RValue>, separator: String, cache: TypeCache): (text: String, cache: TypeCache)
+  fun step(acc: (text: String, cache: TypeCache, first: Bool),
+      value: RValue): (text: String, cache: TypeCache, first: Bool)
+    let inner = value.toC(acc.cache)
+    ret (text = acc.first ? inner.text : acc.text + separator + inner.text, cache = inner.cache, first = false)
+
+  let result = fold(values, (text = "", cache = cache, first = true), step)
+  ret (text = result.text, cache = result.cache)
+
+# A struct literal: up to two fields on one line, more one per line.
+fun structLiteral(structType: CType, values: List<NamedValue>, cache: TypeCache): (text: String, cache: TypeCache)
+  fun oneLine(acc: (text: String, cache: TypeCache, first: Bool),
+      named: NamedValue): (text: String, cache: TypeCache, first: Bool)
+    let inner = named.value.toC(acc.cache)
+    let piece = $".{mangleName(named.name)} = {inner.text}"
+    ret (text = acc.first ? piece : $"{acc.text}, {piece}", cache = inner.cache, first = false)
+
+  fun perLine(acc: (text: String, cache: TypeCache), named: NamedValue): (text: String, cache: TypeCache)
+    let inner = named.value.toC(acc.cache)
+    ret (text = $"{acc.text}\n        .{mangleName(named.name)} = {inner.text},", cache = inner.cache)
+
+  let declared = declare(structType, cache)
+  if sizeAtMost(values, 2)
+    let result = fold(values, (text = "", cache = declared.cache, first = true), oneLine)
+    ret (text = $"({declared.text})\{{result.text}}", cache = result.cache)
+  let result = fold(values, (text = "", cache = declared.cache), perLine)
+  ret (text = $"({declared.text})\{{result.text}\n    }", cache = result.cache)
+
+# The C of one inner value, with `before` and `after` around it.
+fun around(inner: RValue, before: String, after: String, cache: TypeCache): (text: String, cache: TypeCache)
+  ret inner.toC(cache) |> (innerC) => (text = before + innerC.text + after, cache = innerC.cache)
+
+# The statement that stores `value` (C text) into a location.
 fun toCStore(location: RValue, cache: TypeCache, value: String): (text: String, cache: TypeCache)
-  fun objectFieldStore(field: ObjectField): (text: String, cache: TypeCache)
-    let pointer = toC(field.pointer, cache)
-    let base = $"(({mangleName(field.objectName)}_t*){pointer.text})->{mangleName(field.field)}"
-    let reference = match(field.index)
-      (index: RValue) => toC(index, pointer.cache)
-          |> (indexC) => (text = $"{base}.a[{indexC.text}]", cache = indexC.cache)
-      () => (text = base, cache = pointer.cache)
-    if !hasPointers(field.type) || field.fresh
-      ret (text = $"    {reference.text} = {value};\n", cache = reference.cache)
-    let declared = declare(field.type, reference.cache)
-    let macro = field.fill ? "GC_FILL_STORE_IN" : "GC_STORE_IN"
-    ret (text = $"    {macro}({pointer.text}, {reference.text}, {toPointerMask(field.type, declared.text)}, {value});\n",
-        cache = declared.cache)
-
   ret match(location)
-    (field: ObjectField) => objectFieldStore(field)
-    () => toC(location, cache) |> (target) => (text = $"    {target.text} = {value};\n", cache = target.cache)
+    (target: LValue) => target.toCStore(cache, value)
+    () => location.toC(cache) |> (target) => (text = $"    {target.text} = {value};\n", cache = target.cache)
 
 
 # ── union_struct ─────────────────────────────────────────────────────────────

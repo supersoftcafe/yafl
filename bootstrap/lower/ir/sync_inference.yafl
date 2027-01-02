@@ -60,12 +60,14 @@ namespace Bootstrap::Lower::Ir::SyncInference
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::Resolve::Bundle
 import Bootstrap::StdlibCandidates
@@ -373,7 +375,7 @@ fun _fileFlow(application: Application, tables: _Tables): _FileFlow
 
   # Every function-typed leaf of `target` reads the same leaf of `value`.
   fun assign(flow: _FileFlow, function: String, target: RValue, value: RValue): _FileFlow
-    ret fold(_funPaths(getType(target)), flow,
+    ret fold(_funPaths(target.getType()), flow,
         (assigned, path) => edge(assigned, _sources(tables, function, value, path),
             _location(tables, function, target, path)))
 
@@ -409,7 +411,7 @@ fun _fileFlow(application: Application, tables: _Tables): _FileFlow
           (current, target) => feedParams(current, target, call.parameters, function))
       () => grouped
     ret match(call.register)
-      (register: RValue) => fold(_funPaths(getType(register)), fed,
+      (register: RValue) => fold(_funPaths(register.getType()), fed,
           (current, path) => edge(current, resultNodes(path), _location(tables, function, register, path)))
       () => fed
 
@@ -419,13 +421,13 @@ fun _fileFlow(application: Application, tables: _Tables): _FileFlow
       (move: MoveOperation) => assign(flow, function, move.target, move.source)
       (phi: PhiOperation) => fold(phi.sources, flow,
           (current, source) => assign(current, function, phi.target, source.value))
-      (returned: ReturnOperation) => fold(_funPaths(getType(returned.value)), flow,
+      (returned: ReturnOperation) => fold(_funPaths(returned.value.getType()), flow,
           (current, path) => edge(current, _sources(tables, function, returned.value, path),
               _resultNode(function, path)))
       # Any other op that defines a variable holding a function is not
       # modelled: unknown.
       () => fold(opGetLiveVars(op).writes, flow,
-          (current, written) => fallAll(current, getType(written),
+          (current, written) => fallAll(current, written.getType(),
               (path) => _variableNode(function, stackVarName(written), path)))
 
   fun functionEdges(flow: _FileFlow, function: Function): _FileFlow
@@ -454,7 +456,7 @@ fun _fileFlow(application: Application, tables: _Tables): _FileFlow
     ret match(variable.objectName, variable.init)
       # A static object instance: its initialiser stores each field.
       (object: String, struct: NewStruct) => fold(struct.values, flow,
-          (current, field) => fold(_funPaths(getType(field.value)), current,
+          (current, field) => fold(_funPaths(field.value.getType()), current,
               (inner, path) => edge(inner, _sources(tables, "", field.value, path),
                   _fieldNode(tables, object, field.name, path))))
       (_, init: RValue) => assign(flow, "", GlobalVariable(variable.type, variable.name), init)

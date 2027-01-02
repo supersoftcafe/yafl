@@ -57,12 +57,14 @@ namespace Bootstrap::Lower::Ir::LiteralDiscovery
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::EagerGlobals
 import Bootstrap::StdlibCandidates
 
@@ -1342,8 +1344,8 @@ fun emit(app: Application, state: RunState, emitter: Emitter, value: Value, valu
         GlobalVariable((appGlobal(app, home) ?? Global("", VoidType(), None, None)).type, home))
     # A bigint or a string literal needs a global for code to read it from.
     (atom: Atom, _) => match(atom.param)
-      (integer: IntegerConstant(precision = *0)) => _literal(emitter, integer)
-      (text: StringConstant) => _literal(emitter, text)
+      (integer: IntegerConstant(precision = *0)) => _literal(emitter, literalName(integer), integer)
+      (text: StringConstant) => _literal(emitter, literalName(text), text)
       (param: RValue) => Emitted(emitter, param)
     (:NullValue, _) => Emitted(emitter, valueType is DataPointerType ? NullPointer() : ZeroOf(valueType))
     (ref: StaticRef, _) => Emitted(emitter, _refOf(ref.name, inStatic))
@@ -1372,14 +1374,13 @@ fun emit(app: Application, state: RunState, emitter: Emitter, value: Value, valu
       () => Stop(opaque)
     () => Stop(opaque)
 
-# A global holding bigint or string literal `param`, for code to read.
-fun _literal(emitter: Emitter, param: IntegerConstant|StringConstant): Emitted
-  let name = literalName(param)
-  let read = GlobalVariable(getType(param), name)
+# The global `name` holding bigint or string literal `param`, for code to read.
+fun _literal(emitter: Emitter, name: String, param: RValue): Emitted
+  let read = GlobalVariable(param.getType(), name)
   if contains(emitter.literals, name)
     ret Emitted(emitter, read)
 
-  let global = Global(name, getType(param), param, None)
+  let global = Global(name, param.getType(), param, None)
   ret Emitted(with emitter(literals = add(emitter.literals, name), globals = append(emitter.globals, global)), read)
 
 fun _refOf(name: String, inStatic: Bool): RValue
@@ -1798,7 +1799,7 @@ fun _invokeValue(acc: _FoldAcc, store: MoveOperation, invoke: RuntimeInvoke): _F
 fun _invokeEmit(acc: _FoldAcc, store: MoveOperation, atom: Atom): _FoldAcc|None
   let pass = acc.pass
   let emitter = _builderFor(acc, Set())
-  ret match(emit(pass.app, pass.state, emitter, atom, getType(store.target), false))
+  ret match(emit(pass.app, pass.state, emitter, atom, store.target.getType(), false))
     (out: Emitted) => _commitInto(acc, store.target, with store(source = out.param), out)
     () => None
 
@@ -1907,7 +1908,8 @@ fun _loopTarget(ops: Array<Operation>, end: Int, left: _Left): String
 fun _commitLoop(acc: _FoldAcc, out: Emitted, values: List<NamedValue>, types: Dict<String, CType>, target: String,
     headLabel: String, inside: Set<String>, left: _Left, end: Int): _Looped
   let builder = _builderOf(out.emitter)
-  let registers: List<RValue> = map(values, (named) => StackVariable(get(types, named.name) ?? VoidType(), named.name))
+  let registers = map<NamedValue, RValue>(values,
+      (named) => StackVariable(get(types, named.name) ?? VoidType(), named.name))
   let constants: Constants = zipFold(registers, values, _adoptBuilt(acc.constants, builder),
       (c: Constants, register: RValue, named: NamedValue) => _define(c, register, named.value))
   let built = fold(builder.ops, push(acc.ops, LabelOperation(Dict(), headLabel)), (ops, op) => push(ops, op))
