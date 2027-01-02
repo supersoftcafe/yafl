@@ -149,8 +149,7 @@ def dump(statements) -> str:
                     walk_expr(arm.guard, depth + 3)
                 walk_expr(arm.body, depth + 2)
         elif isinstance(x, e.BuiltinOpExpression):
-            line(depth, "BuiltinOp", x, _ty(x.type))
-            walk_expr(x.op, depth + 1)
+            line(depth, "BuiltinOp", x, f"{x.op.value}|{_ty(x.type)}")
             walk_expr(x.params, depth + 1)
         elif isinstance(x, e.PinSetExpression):
             line(depth, "PinSet", x, "")
@@ -160,6 +159,8 @@ def dump(statements) -> str:
         elif isinstance(x, e.NewEnumExpression):
             fields = ",".join(sorted(x.field_args))
             line(depth, "NewEnum", x, f"{x.root_spec_name}|{x.leaf_name}|{fields}")
+            for value in x.field_args.values():
+                walk_expr(value, depth + 1)
         elif isinstance(x, e.BoolExpression):
             line(depth, "Bool", x, str(x.value))
         elif isinstance(x, e.NewExpression):
@@ -186,8 +187,10 @@ def dump(statements) -> str:
         elif isinstance(x, e.LoopExpression):
             # tail_loop lowering only — exercised by the tail-stage contract.
             # The loop-carried params are NamedExpression references.
-            line(depth, "Loop", x, ",".join(p.name for p in x.params))
+            line(depth, "Loop", x, "")
             walk_expr(x.body, depth + 1)
+            for parameter in x.params:
+                walk_expr(parameter, depth + 1)
         elif isinstance(x, e.RecurExpression):
             line(depth, "Recur", x, str(x.index))
             for a in x.args:
@@ -211,6 +214,8 @@ def dump(statements) -> str:
                 walk_expr(st.body, depth + 1)
         elif isinstance(st, s.DestructureStatement):
             line(depth, "Destructure", st, f"{st.name}|{_attrs(st.attributes)}|{_ty(st.declared_type)}")
+            if st.default_value is not None:
+                walk_expr(st.default_value, depth + 1)
             for sub in st.targets:
                 walk_stmt(sub, depth + 1)
         elif isinstance(st, s.LetStatement):
