@@ -109,12 +109,12 @@ fun _lowerBody(name: String, line: LineRef, parameters: DestructureStatement, bo
   # A self-call captured in a surviving closure is a normal recursive call,
   # not a tail call: lambdas are blanked to a leaf before counting.
   fun counted(count: Int, _resolver: Resolver, expression: Expression): (state: Int, replacement: Expression|None)
-    ret (state = isSelfCall(expression, name) ? count + 1 : count, replacement = None)
+    ret (state = _isSelfCall(expression, name) ? count + 1 : count, replacement = None)
 
   let ownBody = rewriteExpression(body, withoutFunctions)
   let total = walkExpression(ownBody, emptyResolver, 0,
       Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
-  let rewritten = body.withTailJumps(name, 0)
+  let rewritten = _withTailJumps(body, name, 0)
   if total == 0
     ret (body = None,
         errors = add(errors,
@@ -138,7 +138,7 @@ fun _lowerBody(name: String, line: LineRef, parameters: DestructureStatement, bo
 # look like no self-call at all. The shape only arises for the enclosing
 # class's own member: `this` names the receiver of the method being
 # rewritten, so `this.<its own name>` is that method.
-fun isSelfCall(expression: Expression, name: String): Bool
+fun _isSelfCall(expression: Expression, name: String): Bool
   fun ofReceiver(member: DotExpression): Bool
     ret match(member.base)
       (receiver: NamedExpression) => member.member == name && receiver.name == "this"
@@ -149,20 +149,52 @@ fun isSelfCall(expression: Expression, name: String): Bool
     (:CallExpression(function = member: DotExpression)) => ofReceiver(member)
     () => false
 
+# `expression` with every call of `name` that comes last turned into a jump back
+# to the start of that function. The jumps are numbered from `count`, in the
+# order the code is written, and the next number comes back with the copy.
+fun _withTailJumps(expression: Expression, name: String, count: Int): (expression: Expression, count: Int)
+  # Its value is in tail position, and so is every `ret` of its statements that
+  # ends this block.
+  fun block(body: BlockExpression): (expression: Expression, count: Int)
+    let before = _withReturnJumps(body.statements, name, count)
+    let last = _withTailJumps(body.value, name, before.count)
+    ret (expression = with body(statements = before.statements, value = last.expression), count = last.count)
+
+  fun ternary(choice: TernaryExpression): (expression: Expression, count: Int)
+    let whenTrue = _withTailJumps(choice.trueResult, name, count)
+    let whenFalse = _withTailJumps(choice.falseResult, name, whenTrue.count)
+    ret (expression = with choice(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
+        count = whenFalse.count)
+
+  fun matched(choice: MatchExpression): (expression: Expression, count: Int)
+    let done = fold(choice.arms, (arms = List<MatchArm>(), count = count),
+        (acc, arm) => _withTailJumps(arm.body, name, acc.count)
+            |> (body) => (arms = append(acc.arms, with arm(body = body.expression)), count = body.count))
+    ret (expression = with choice(arms = done.arms), count = done.count)
+
+  ret match(expression)
+    (body: BlockExpression) => block(body)
+    (choice: TernaryExpression) => ternary(choice)
+    (choice: MatchExpression) => matched(choice)
+    (call: CallExpression(parameter = arguments: TupleExpression)) if _isSelfCall(call, name) =>
+        (expression = RecurExpression(call.lineRef, map(arguments.expressions, (entry) => entry.value), count),
+            count = count + 1)
+    () => (expression = expression, count = count)
+
 # Early returns in tail position: every `ret expr` inside, including inside
 # `if` branches (which are scopes, not blocks), is a tail exit. Other
 # statements run BEFORE the block's result and are left alone.
-fun withReturnJumps(statements: List<Statement>, name: String, count: Int): (statements: List<Statement>, count: Int)
+fun _withReturnJumps(statements: List<Statement>, name: String, count: Int): (statements: List<Statement>, count: Int)
   fun branched(acc: (statements: List<Statement>, count: Int),
       branch: IfStatement): (statements: List<Statement>, count: Int)
-    let whenTrue = withReturnJumps(branch.trueBlock, name, acc.count)
-    let whenFalse = withReturnJumps(branch.falseBlock, name, whenTrue.count)
+    let whenTrue = _withReturnJumps(branch.trueBlock, name, acc.count)
+    let whenFalse = _withReturnJumps(branch.falseBlock, name, whenTrue.count)
     ret (statements = append(acc.statements,
         with branch(trueBlock = whenTrue.statements, falseBlock = whenFalse.statements)), count = whenFalse.count)
 
   fun returned(acc: (statements: List<Statement>, count: Int),
       exit: ReturnStatement): (statements: List<Statement>, count: Int)
-    let value = exit.value.withTailJumps(name, acc.count)
+    let value = _withTailJumps(exit.value, name, acc.count)
     ret (statements = append(acc.statements, with exit(value = value.expression)), count = value.count)
 
   fun rewritten(acc: (statements: List<Statement>, count: Int),

@@ -70,10 +70,10 @@ fun _requested(refs: Dict<String, Instantiation>, request: Instantiation): Dict<
 
 # The unique name of a monomorphised generic: `name$generic$uid1_uid2`,
 # "unknown" for an argument without one.
-fun specialisedName(baseName: String, arguments: List<TypeSpec>): String
-  ret isEmpty(arguments) ? baseName : $"{baseName}$generic${typeSignature(arguments)}"
+fun _specialisedName(baseName: String, arguments: List<TypeSpec>): String
+  ret isEmpty(arguments) ? baseName : $"{baseName}$generic${_typeSignature(arguments)}"
 
-fun typeSignature(arguments: List<TypeSpec>): String
+fun _typeSignature(arguments: List<TypeSpec>): String
   ret join(map(arguments, (argument) => argument.uniqueId() ?? "unknown"), "_")
 
 # The identity of a spec as text, for the instantiation sort's tie-break: specs
@@ -261,7 +261,7 @@ fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
   # The redirect inlined: the redirect pass does not reach inside an enum
   # spec's fields, so it would leave this named spec unredirected.
   ret _isConcreteTypeArgs(arguments)
-      ? with named(name = specialisedName(named.name, arguments), typeParameters = List())
+      ? with named(name = _specialisedName(named.name, arguments), typeParameters = List())
       : with named(typeParameters = arguments)
 
 
@@ -272,11 +272,51 @@ fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
 fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
     formals: Dict<String, List<String>>): Statement
   let parameters = statement.generics()
+  let name = _specialisedName(statement.declaredName(), arguments)
+
+  # A generic class's concrete methods become top-level C functions named by
+  # the method name: two instantiations would emit the same symbol and the last
+  # would win, silently. Each own method (and its vtable slot) takes the type
+  # signature as a suffix; the '@' keeps the name `name_matches`-compatible, so
+  # member lookup on the specialised class still finds it by its query name.
+  fun ofClass(declaration: ClassStatement): Statement
+    let signature = _typeSignature(arguments)
+    let names = fold(declaration.statements, Dict<String, String>(), (renames, member) => match(member)
+      (method: FunctionStatement(body = :Expression)) => put(renames, method.name, $"{method.name}@{signature}")
+      () => renames)
+
+    fun slot(one: Slot): Slot
+      ret with one(name = get(names, one.name) ?? one.name,
+          provides = fold(one.provides, List<String>(),
+              (provides, provided) => addNameOnce(provides, get(names, provided) ?? provided)))
+
+    let slots = match(declaration.allSlots)
+      (table: List<Slot>) if !isEmpty(names) => map(table, slot)
+      () => declaration.allSlots
+    ret with declaration(name = name, typeParameters = List(), allSlots = slots,
+        statements = map(declaration.statements, (member) => member.renamed(names) ?? member))
+
+  # Every variant's name (all nesting depths) takes the specialisation signature
+  # as a suffix, exactly as _specialisedName mangles the leaf names inside
+  # redirected enum specs. The redirect mangles leaf names inside every enum spec
+  # it visits, and every enum-spec rebuild collects the variant STATEMENT names,
+  # so the two must agree (left unmangled, a specialised enum value silently
+  # skipped its union boxing at emit).
+  fun variants(declaration: EnumStatement): List<Statement>
+    ret map<Statement, Statement>(declaration.variants, (variant) => match(variant)
+      (inner: EnumStatement) => with inner(name = _specialisedName(inner.name, arguments), variants = variants(inner))
+      () => variant)
+
   if isEmpty(parameters) || isEmpty(arguments)
     ret statement
-  ret _substituteTypeParams(statement,
-      _substitution(parameters, arguments, formals)).specialised(specialisedName(statement.declaredName(), arguments),
-          arguments)
+  ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
+    (declaration: ClassStatement) => ofClass(declaration)
+    (declaration: EnumStatement) => (with declaration(name = name, typeParameters = List(),
+        variants = variants(declaration))).withLayout()
+    (function: FunctionStatement) => with function(name = name, typeParameters = List())
+    (binding: LetStatement) => with binding(name = name, typeParameters = List())
+    (alias: TypeAliasStatement) => with alias(name = name, typeParameters = List())
+    (other: Statement) => other
 
 # What tells apart two statements that have one name: a class and its synthesised
 # constructor do, and both must be produced.
@@ -317,7 +357,7 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
 
   fun specialised(done: (keys: Set<String>, made: List<Statement>), statement: Statement,
       request: Instantiation): (keys: Set<String>, made: List<Statement>)
-    let key = _keyOf(specialisedName(request.name, request.arguments), statement)
+    let key = _keyOf(_specialisedName(request.name, request.arguments), statement)
     if contains(done.keys, key)
       ret done
     let made = _createSpecializedVersion(statement, request.arguments, formals)
@@ -351,29 +391,40 @@ fun [tail] _stringsBefore(a: List<String>, b: List<String>): Bool
 # leaf names. The walk is bottom-up, so a reference's arguments already carry
 # this round's inner renames when it is looked up.
 fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List<Statement>
+  # The reference naming its specialisation in place of the generic. The
+  # specialised enum's variant tree carries specialised names, so the leaf's must
+  # match.
+  fun withSpecialisedName(node: Expression): Expression|None
+    ret match(node)
+      (named: NamedExpression) => with named(name = _specialisedName(named.name, named.typeParameters),
+          typeParameters = List())
+      (made: NewEnumExpression) => with made(rootName = _specialisedName(made.rootName, made.typeParameters),
+          leafName = _specialisedName(made.leafName, made.typeParameters), typeParameters = List())
+      () => None
+
   fun requested(refs: Dict<String, Instantiation>, name: String, arguments: List<TypeSpec>): Bool
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments) && contains(refs, _instanceKey(name, arguments))
 
   fun expression(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     let redirected = match(node.instantiation())
-      (request: Instantiation) if requested(found.data, request.name, request.arguments) => node.specialised()
+      (request: Instantiation) if requested(found.data, request.name, request.arguments) => withSpecialisedName(node)
       () => None
     ret (state = state, replacement = redirected)
 
   fun spec(state: Bool, _scope: Resolver, node: TypeSpec): (state: Bool, replacement: TypeSpec|None)
     fun leaves(names: List<String>, arguments: List<TypeSpec>): List<String>
-      ret map(names, (leaf) => specialisedName(leaf, arguments))
+      ret map(names, (leaf) => _specialisedName(leaf, arguments))
 
     let redirected = match(node)
       (declared: ClassSpec) if requested(found.types, declared.name, declared.typeParameters) =>
-          with declared(name = specialisedName(declared.name, declared.typeParameters), typeParameters = List())
+          with declared(name = _specialisedName(declared.name, declared.typeParameters), typeParameters = List())
       (enumeration: EnumSpec) if requested(found.data, enumeration.rootName, enumeration.typeParameters) =>
-          with enumeration(rootName = specialisedName(enumeration.rootName, enumeration.typeParameters),
+          with enumeration(rootName = _specialisedName(enumeration.rootName, enumeration.typeParameters),
               validLeafNames = leaves(enumeration.validLeafNames, enumeration.typeParameters),
               allLeafNames = leaves(enumeration.allLeafNames, enumeration.typeParameters), typeParameters = List(),
               path = leaves(enumeration.path, enumeration.typeParameters))
       (named: NamedSpec) if requested(found.data, named.name, named.typeParameters) =>
-          with named(name = specialisedName(named.name, named.typeParameters), typeParameters = List())
+          with named(name = _specialisedName(named.name, named.typeParameters), typeParameters = List())
       () => None
     ret (state = state, replacement = redirected)
 
@@ -524,7 +575,7 @@ fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, Instantiation>): Type
 # _isConcreteTypeArgs accepts and the witness's monomorphised class has.
 fun _mangledFromSpec(spec: TypeSpec): TypeSpec
   ret match(spec)
-    (declared: ClassSpec) if !isEmpty(declared.typeParameters) => with declared(name = specialisedName(declared.name,
+    (declared: ClassSpec) if !isEmpty(declared.typeParameters) => with declared(name = _specialisedName(declared.name,
         map(declared.typeParameters, _mangledFromSpec)), typeParameters = List())
     () => spec
 
@@ -596,7 +647,7 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
   fun mono(acc: Dict<String, Instantiation>, key: String): Dict<String, Instantiation>
     ret match(get(monoRefs, key))
       (request: Instantiation) if !isEmpty(request.arguments) => put(acc,
-          specialisedName(request.name, request.arguments), request)
+          _specialisedName(request.name, request.arguments), request)
       () => acc
 
   let monoMap = fold(sort(keys(monoRefs)), Dict<String, Instantiation>(), mono)
@@ -716,7 +767,7 @@ fun _withExtraRefs(requested: _Found, made: List<List<Statement>>, statements: L
   fun madeAlready(refs: Dict<String, Instantiation>): Dict<String, Instantiation>
     fun kept(acc: Dict<String, Instantiation>, key: String): Dict<String, Instantiation>
       ret match(get(refs, key))
-        (request: Instantiation) if contains(existing, specialisedName(request.name, request.arguments)) => put(acc,
+        (request: Instantiation) if contains(existing, _specialisedName(request.name, request.arguments)) => put(acc,
             key, request)
         () => acc
 

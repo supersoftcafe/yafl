@@ -21,7 +21,6 @@ import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Type
@@ -298,34 +297,6 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
   # Returns a copy with its patterns' names changed to those that `renames` gives for them.
   fun renamedBinders(renames: Dict<String, String>): MatchExpression
     ret with this(arms = map(arms, (arm) => with arm(pattern = renamedPattern(arm.pattern, renames))))
-
-  # A drop goes in each arm that does not consume it when others do. The subject
-  # runs either way, and a guard and its lets on the paths that fall through
-  # too: an arm using it again is the checker's error.
-  fun withBranchDrops(variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
-    fun consuming(arm: MatchArm): Bool
-      ret mentions(arm.body, variable.name)
-
-    if any(arms, (arm) => mentionsOption(arm.guard, variable.name) || mentionsAny(arm.lets, variable.name))
-      ret (state = misfit, replacement = None)
-
-    if mentions(subject, variable.name)
-      ret (state = any(arms, consuming) ? misfit : state, replacement = None)
-
-    if all(arms, consuming) || !any(arms, consuming)
-      ret (state = state, replacement = None)
-
-    ret (state = with state(did = true),
-        replacement = with this(arms = map(arms,
-            (arm) => consuming(arm) ? arm : with arm(body = withDrops(arm.body, listOf(variable))))))
-
-  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
-    fun rewritten(acc: (arms: List<MatchArm>, count: Int), arm: MatchArm): (arms: List<MatchArm>, count: Int)
-      let body = arm.body.withTailJumps(name, acc.count)
-      ret (arms = append(acc.arms, with arm(body = body.expression)), count = body.count)
-
-    let done = fold(arms, (arms = List<MatchArm>(), count = count), rewritten)
-    ret (expression = with this(arms = done.arms), count = done.count)
 
 
 # ── Equality ─────────────────────────────────────────────────────────────────

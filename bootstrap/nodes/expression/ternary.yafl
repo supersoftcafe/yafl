@@ -13,9 +13,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::Linearity
-import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Type
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
@@ -161,26 +159,3 @@ class TernaryExpression(lineRef: LineRef, condition: Expression, trueResult: Exp
     let whenFalse = falseResult.countUses(owed, scope, resolver, whenTrue.errors)
     let merged = mergedUses(whenTrue.counts, whenFalse.counts, lineRef, whenFalse.errors)
     ret with merged(counts = addedCounts(first.counts, merged.counts))
-
-  # A drop goes in the result that does not consume it when the other does. The
-  # condition runs either way, so a result using it again is the checker's error.
-  fun withBranchDrops(variable: LetStatement, state: Fixing): (state: Fixing, replacement: Expression|None)
-    let whenTrue = mentions(trueResult, variable.name)
-    let whenFalse = mentions(falseResult, variable.name)
-
-    if mentions(condition, variable.name)
-      ret (state = whenTrue || whenFalse ? misfit : state, replacement = None)
-
-    if whenTrue == whenFalse
-      ret (state = state, replacement = None)
-
-    ret (state = with state(did = true),
-        replacement = whenTrue ? with this(falseResult = withDrops(falseResult, listOf(variable)))
-            : with this(trueResult = withDrops(trueResult, listOf(variable))))
-
-  fun withTailJumps(name: String, count: Int): (expression: Expression, count: Int)
-    let whenTrue = trueResult.withTailJumps(name, count)
-    let whenFalse = falseResult.withTailJumps(name, whenTrue.count)
-
-    ret (expression = with this(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
-        count = whenFalse.count)

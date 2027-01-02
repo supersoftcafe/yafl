@@ -635,7 +635,7 @@ class Phi(Operation):
             sources=tuple((renames.get(lbl, lbl), v.rename_vars(renames)) for lbl, v in self.sources))
 
     def replace_params(self, replacer: Callable[[RValue], RValue]) -> Phi:
-        new_target = replacer(self.target)
+        new_target = self.target.replace_params(replacer)
         # The Phi target is the value's definition site; it must remain a
         # writable location.
         if not isinstance(new_target, LValue):
