@@ -151,7 +151,7 @@ fun _renameBoundNames(body: Expression, parameters: Set<String>, suffix: String)
 
 # ══ inlinability ════════════════════════════════════════════════════════════
 
-class Opened(statements: List<Statement>, value: Expression)
+class _Opened(statements: List<Statement>, value: Expression)
 
 fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>): Bool
   # A [future] body is the unit a worker runs (lower/ir/future_functions.yafl);
@@ -375,12 +375,21 @@ fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, cou
 
   if !sameLen(parameters, arguments)
       || any(parameters, higherOrder)
-      || !all(arguments, (argument) => argument.isCheap())
+      || !all(arguments, (argument) => _isCheap(argument))
     ret None
   let result = match(lambda.returnType)
     (callable: CallableSpec) => callable.result
     () => None
   ret _inlineLetBound(lambda.expression, parameters, arguments, result, None, counter)
+
+# Whether an argument is as simple as a name or a number: a lambda is inlined
+# only if all of its are. With a call for an argument, inlining would go on
+# into the library's recursive functions and never stop.
+fun _isCheap(argument: Expression): Bool
+  ret match(argument)
+    (:NamedExpression|IntegerExpression|StringExpression|NothingExpression) => true
+    (dot: DotExpression) => _isCheap(dot.base)
+    () => false
 
 # `target` inlined at expression position (see _inlineLetBound).
 fun _exprInlineFunction(target: FunctionStatement, arguments: List<Expression>, resolver: Resolver|None,
@@ -522,10 +531,19 @@ fun _flattenBlockValues(statements: List<Statement>): List<Statement>
 
   ret rewriteStatements(statements, onExpressions(flattened))
 
+# The statements and the value of a block, or None if it is not one. A
+# conversion of a block is a block whose value is converted.
+fun _opened(value: Expression): _Opened|None
+  ret match(value)
+    (block: BlockExpression) => _Opened(block.statements, block.value)
+    (conversion: ConvertExpression(inner = block: BlockExpression)) => _Opened(block.statements,
+        with conversion(inner = block.value))
+    () => None
+
 fun [tail] _mergedBlock(block: BlockExpression, merged: List<Statement>, value: Expression,
     changed: Bool): Expression|None
-  ret match(value.opened())
-    (inner: Opened) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
+  ret match(_opened(value))
+    (inner: _Opened) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
     () if changed => with block(statements = merged, value = value)
     () => None
 

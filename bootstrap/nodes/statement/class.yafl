@@ -20,7 +20,6 @@ import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
@@ -134,29 +133,6 @@ class ClassStatement(lineRef: LineRef, name: String, imports: List<ImportStateme
 
   fun renamed(names: Dict<String, String>): Statement|None
     ret get(names, name) ?> (kept: String) => with this(name = kept)
-
-  # A generic class's concrete methods become top-level C functions named by
-  # the method name: two instantiations would emit the same symbol and the last
-  # would win, silently. Each own method (and its vtable slot) takes the type
-  # signature as a suffix; the '@' keeps the name `name_matches`-compatible, so
-  # member lookup on the specialised class still finds it by its query name.
-  fun specialised(name: String, arguments: List<TypeSpec>): Statement
-    let signature = typeSignature(arguments)
-
-    let names = fold(statements, Dict<String, String>(), (renames, member) => match(member)
-      (method: FunctionStatement(body = :Expression)) => put(renames, method.name, $"{method.name}@{signature}")
-      () => renames)
-
-    fun slot(one: Slot): Slot
-      ret with one(name = get(names, one.name) ?? one.name,
-          provides = fold(one.provides, List<String>(),
-              (provides, provided) => addNameOnce(provides, get(names, provided) ?? provided)))
-
-    let slots = match(allSlots)
-      (table: List<Slot>) if !isEmpty(names) => map(table, slot)
-      () => allSlots
-    ret with this(name = name, typeParameters = List(), allSlots = slots,
-        statements = map(statements, (member) => member.renamed(names) ?? member))
 
 
   # ── its fields and functions ────────────────────────────────────────────────

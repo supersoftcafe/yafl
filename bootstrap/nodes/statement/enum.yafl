@@ -18,7 +18,6 @@ import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::DeriveEq
-import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
@@ -119,21 +118,6 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
 
   fun renamed(names: Dict<String, String>): Statement|None
     ret get(names, name) ?> (kept: String) => with this(name = kept)
-
-  # Every variant's name (all nesting depths) takes the specialisation signature
-  # as a suffix, exactly as specialisedName mangles the leaf names inside
-  # redirected enum specs. The redirect mangles leaf names inside every enum spec
-  # it visits, and every enum-spec rebuild collects the variant STATEMENT names,
-  # so the two must agree (left unmangled, a specialised enum value silently
-  # skipped its union boxing at emit).
-  fun specialised(name: String, arguments: List<TypeSpec>): Statement
-    ret (with this(name = name, typeParameters = List(), variants = _variantsSpecialised(arguments))).withLayout()
-
-  fun _variantsSpecialised(arguments: List<TypeSpec>): List<Statement>
-    ret map<Statement, Statement>(variants, (variant) => match(variant)
-      (inner: EnumStatement) => with inner(name = specialisedName(inner.name, arguments),
-          variants = inner._variantsSpecialised(arguments))
-      () => variant)
 
 
   # ── its tree of variants ────────────────────────────────────────────────────
