@@ -9,8 +9,6 @@ import System::Containers
 
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Ir
-import Bootstrap::Ir::Ops
-import Bootstrap::Ir::Param
 
 class References(globals: Set<String>, objects: Set<String>, functions: Set<String>)
 let noReferences = References(Set(), Set(), Set())
@@ -36,22 +34,8 @@ fun rparamReferences(param: RValue): References
   ret fold(param.children(), param.ownReferences(), (found, inner) => union(found, rparamReferences(inner)))
 
 fun opReferences(op: Operation): References
-  ret match(op)
-    (:LabelOperation|JumpOperation|ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation) =>
-        noReferences
-    (move: MoveOperation) => union(rparamReferences(move.target), rparamReferences(move.source))
-    (jump: JumpIfOperation) => rparamReferences(jump.condition)
-    (call: CallOperation) => union(rparamReferences(call.function), rparamReferences(call.parameters))
-        |> (references) => union(references, _optional(call.register))
-    (returned: ReturnOperation) => rparamReferences(returned.value)
-    (created: NewObjectOperation) => union(rparamReferences(created.register), _object(created.name))
-        |> (references) => union(references, _optional(created.size))
-    (test: IfTaskOperation) => union(rparamReferences(test.condition), rparamReferences(test.taskSource))
-    (assertion: AssertNotTaskOperation) => rparamReferences(assertion.condition)
-    (jumpTable: SwitchJumpOperation) => rparamReferences(jumpTable.condition)
-    (phi: PhiOperation) => fold(phi.sources, rparamReferences(phi.target),
-        (acc, source) => union(acc, rparamReferences(source.value)))
-    (awaited: AwaitOperation) => union(rparamReferences(awaited.register), rparamReferences(awaited.source))
+  ret fold(op.reads(), op.ownReferences(), (found, value) => union(found, rparamReferences(value)))
+      |> (references) => fold(op.targets(), references, (found, place) => union(found, rparamReferences(place)))
 
 fun globalReferences(global: Global): References
   fun named(name: String|None): Set<String>

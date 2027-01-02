@@ -20,6 +20,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -36,7 +37,7 @@ fun promoteToStack(files: List<ApplicationFile>): List<ApplicationFile>
 
     # A promoted object's field as its own local, `register$field`, typed
     # as the class declares it.
-    fun fieldLocal(register: String, field: String): RValue
+    fun fieldLocal(register: String, field: String): LValue
       let type = match(firstWhere(get(promoted, register) ?? List(), (payload) => payload.name == field))
         (declared: StructMember) => declared.type
         () => VoidType()
@@ -54,10 +55,10 @@ fun promoteToStack(files: List<ApplicationFile>): List<ApplicationFile>
         # partially-initialised read stays defined.
         (:NewObjectOperation(register = register: StackVariable)) if contains(promoted, register.name) =>
             fold(get(promoted, register.name) ?? List(), done,
-                (acc, field) => push(acc,
+                (acc, field) => push<Operation>(acc,
                     MoveOperation(Dict(), fieldLocal(register.name, field.name), _zeroOf(field.type), false)))
         (move: MoveOperation(target = store: ObjectField(pointer = base: StackVariable,
-            index = :None))) if contains(promoted, base.name) => push(done,
+            index = :None))) if contains(promoted, base.name) => push<Operation>(done,
                 MoveOperation(Dict(), fieldLocal(base.name, store.field), replaceParams(move.source, rewrite), false))
         () => push(done, opReplaceParams(op, rewrite))
 

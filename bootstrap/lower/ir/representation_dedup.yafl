@@ -35,6 +35,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -118,7 +119,7 @@ fun _lookup(nodes: _Nodes, kind: _Kind, name: String): Int|None
 # learns lives in _State, rebuilt only when it changes.
 
 class _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<String, Int>, labelCount: Int,
-    references: List<Int>, sets: List<List<RValue>>, setCount: Int, pins: _Pins, stray: Bool)
+    references: List<Int>, sets: List<List<StackVariable>>, setCount: Int, pins: _Pins, stray: Bool)
 
 # What a file's instance tests ask of the partition: the objects they pin, and
 # the sets of objects each must keep apart.
@@ -373,7 +374,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Operation): _Encoding
   # saved_vars is a SET in Python, so it may not number a local: it is
   # recorded here and encoded by the function's closeSets, once every local
   # has its number.
-  fun saved(start: _Encoding, variables: Dict<String, RValue>): _Encoding
+  fun saved(start: _Encoding, variables: Dict<String, StackVariable>): _Encoding
     let state = start.state
     ret _Encoding($"{start.text}S{state.setCount};",
         with state(sets = append(state.sets, sortedStackVars(variables)), setCount = state.setCount + 1))
@@ -395,7 +396,8 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Operation): _Encoding
     (:ProfileEnterOperation) => "oE;"
     (:ProfileLeaveOperation) => "oF;"
     (:AwaitOperation) => "oW;"
-  let opened = saved(_text(encoding, code), op.opSavedVars)
+    () => abort<String>("compiler bug: a kind of instruction without a shape")
+  let opened = saved(_text(encoding, code), op.savedVariables())
   ret match(op)
     (target: LabelOperation) => label(opened, target.name)
     (move: MoveOperation) => _param(opened, nodes, move.target)
@@ -438,6 +440,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Operation): _Encoding
     # Unreachable: an Await exists only inside async_lower, after dedup.
     (awaited: AwaitOperation) => _param(opened, nodes, awaited.register)
         |> (encoded) => _param(encoded, nodes, awaited.source)
+    () => opened # unreachable: `code` has stopped the compiler
 
 
 # ── nodes ────────────────────────────────────────────────────────────────────
@@ -492,16 +495,11 @@ fun _function(encoding: _Encoding, nodes: _Nodes, function: Function): _Encoding
     ret fold(fields, start, (acc, field) => _typed(_variable(acc, field.name), field.type))
         |> (encoded) => _text(encoded, "]")
 
-  fun savedNames(saved: List<RValue>): List<String>
-    ret fold(saved, List<String>(), (names, value) => match(value)
-      (local: StackVariable) => prepend(local.name, names)
-      () => names)
-        |> (names) => sortBy(names, (left, right) => left < right)
+  fun savedNames(saved: List<StackVariable>): List<String>
+    ret sort(map(saved, (local) => local.name))
 
-  fun savedLocals(state: _State, saved: List<RValue>): List<_Local>
-    ret fold(saved, List<_Local>(), (locals, value) => match(value)
-      (local: StackVariable) => prepend(_local(state, local.name, local.type), locals)
-      () => locals)
+  fun savedLocals(state: _State, saved: List<StackVariable>): List<_Local>
+    ret map(saved, (local) => _local(state, local.name, local.type))
 
   # The deferred saved sets, once every local has its number from an ordered
   # position; one that appears nowhere else is numbered by name.

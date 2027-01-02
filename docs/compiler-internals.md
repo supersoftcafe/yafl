@@ -73,6 +73,8 @@ Paths are under `compiler/`. The port in `bootstrap/` has the same stages under 
 - `ir.py` — `Function`, `Object`, `Global` IR nodes.
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
 - `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).
+  In the port, `interfaces/operation.yafl` declares what the compiler asks of an instruction, and `ir/operation/` holds
+  a class for each kind.
 - `param.py` — Parameter/variable IR (`StackVariable`, `GlobalFunction`, `NewStruct`, etc.).
   In the port, `interfaces/rvalue.yafl` declares what the compiler asks of a value, and `ir/value/` holds a class for
   each kind.

@@ -1,0 +1,30 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Returns a value from a function.
+class ReturnOperation(saved: Dict<String, StackVariable>, value: RValue): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(value)
+
+  fun fallsThrough(): Bool
+    ret false
+
+  fun rewritten(read: (:RValue): RValue, _place: (:LValue): LValue, _relabel: (:String): String): Operation
+    ret with this(value = read(value))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret around(value, "    return ", ";\n", cache)

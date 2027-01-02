@@ -115,11 +115,6 @@ def __step(op: Operation, fresh: frozenset[str]) -> frozenset[str]:
     # Anything this op WRITES no longer holds what it held: `op_publishes`
     # only inspects reads, so the kill has to be explicit.
     written = {sv.name for sv in op.get_live_vars()[1]}
-    if isinstance(op, IfTask):
-        # IfTask assigns `task_lhs` and `call_id_lhs` on the side and reports
-        # NO writes at all from get_live_vars, so it needs naming here.
-        written |= {p.name for p in (op.task_lhs, op.call_id_lhs)
-                    if isinstance(p, StackVariable)}
     return frozenset(survivors - written)
 
 

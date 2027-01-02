@@ -1,0 +1,33 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Goes on at a label if the condition holds, or with `invert` if it does not.
+class JumpIfOperation(saved: Dict<String, StackVariable>, label: String, condition: RValue, invert: Bool): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(condition)
+
+  fun branchTargets(): List<String>
+    ret listOf(label)
+
+  fun rewritten(read: (:RValue): RValue, _place: (:LValue): LValue, relabel: (:String): String): Operation
+    ret with this(label = relabel(label), condition = read(condition))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    let jump = $"goto {mangleName(label)};\n"
+    ret invert ? around(condition, "    if (!(", $")) {jump}", cache)
+        : around(condition, "    if (", $") {jump}", cache)

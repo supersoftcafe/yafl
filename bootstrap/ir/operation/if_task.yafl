@@ -1,0 +1,44 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# If a call gave a task and not its result yet, keeps the task, and goes on at a label.
+class IfTaskOperation(saved: Dict<String, StackVariable>, condition: RValue, taskSource: RValue, taskLhs: LValue,
+    callIdLhs: LValue, callId: Int, target: String): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(condition, taskSource)
+
+  fun targets(): List<LValue>
+    ret listOf(taskLhs, callIdLhs)
+
+  fun branchTargets(): List<String>
+    ret listOf(target)
+
+  fun rewritten(read: (:RValue): RValue, place: (:LValue): LValue, relabel: (:String): String): Operation
+    ret with this(condition = read(condition), taskSource = read(taskSource), taskLhs = place(taskLhs),
+        callIdLhs = place(callIdLhs), target = relabel(target))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    let conditionC = condition.toC(cache)
+    let destination = taskLhs.toC(conditionC.cache)
+    let source = taskSource.toC(destination.cache)
+    let callIdC = callIdLhs.toC(source.cache)
+    let destinationType = declare(taskLhs.getType(), callIdC.cache)
+    ret (text = $"    if (UNLIKELY({conditionC.text})) \{\n"
+        + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
+        + $"        {callIdC.text} = ((int32_t){callId});\n"
+        + $"        goto {mangleName(target)};\n"
+        + "    }\n", cache = destinationType.cache)

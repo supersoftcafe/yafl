@@ -12,6 +12,7 @@ import Bootstrap::Format::Layout
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -80,7 +81,7 @@ class LoopExpression(lineRef: LineRef, body: Expression, parameters: List<Expres
     let renames = fold(variables, Dict<String, String>(), (renames, rename) => put(renames, rename.old, rename.new))
     let entry = $"loopentry${tag}"
 
-    let loopVariables = map3<Expression, CType, _LoopRename, RValue>(parameters, representations, variables,
+    let loopVariables = map3<Expression, CType, _LoopRename, LValue>(parameters, representations, variables,
         (parameter, representation, rename) => StackVariable(representation, rename.new))
 
     # Parameter `i` of the head: its value on entry, then from each back-edge.
@@ -100,7 +101,8 @@ class LoopExpression(lineRef: LineRef, body: Expression, parameters: List<Expres
     # A [tail] loop consumes every recur back-edge into its head Phi, and a
     # `return` escapes only to its enclosing BlockExpression, so neither kind of
     # source goes further up.
-    ret OperationBundle(concat(loopVariables, map(body.stackVariables, (variable) => renameVars(variable, renames))),
+    ret OperationBundle(concat(asValues(loopVariables),
+        map(body.stackVariables, (variable) => renameVars(variable, renames))),
         pushAll<Operation>(phis, renamedOps), renameResultOpt(body.resultVariable, renames), List(), List())
 
   fun label(): String

@@ -1,0 +1,44 @@
+namespace Bootstrap::Interfaces
+
+import System
+import System::Containers
+
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# One generated instruction, such as a call, a jump or the move of a value. Each kind is a class in a file of its own in
+# bootstrap/ir/operation/.
+interface Operation
+  # Returns the values it reads.
+  fun reads(): List<RValue>
+    ret List()
+
+  # Returns the places it writes to.
+  fun targets(): List<LValue>
+    ret List()
+
+  # Returns the labels it can jump to.
+  fun branchTargets(): List<String>
+    ret List()
+
+  # Returns true if the instruction after it can run next.
+  fun fallsThrough(): Bool
+    ret true
+
+  # Returns a copy with `read` applied to what it reads, `place` to where it writes, and `relabel` to its labels.
+  fun rewritten(_read: (:RValue): RValue, _place: (:LValue): LValue, _relabel: (:String): String): Operation
+    ret this
+
+  # Returns its text in C. `cache` has the structs declared so far, and comes back with any that it adds.
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+
+  # Returns the objects that it names itself, such as the class of a new object.
+  fun ownReferences(): References
+    ret noReferences
+
+  # Returns the variables that are still needed after it, by name.
+  fun savedVariables(): Dict<String, StackVariable>
+
+  # Returns a copy with other variables that are still needed after it.
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation

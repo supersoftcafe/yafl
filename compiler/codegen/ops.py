@@ -189,7 +189,9 @@ class IfTask(Operation):
             call_id_lhs=self.call_id_lhs.replace_params(replacer))
 
     def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
-        return self.condition.get_live_vars() | self.task_source.get_live_vars(), frozenset()
+        reads = self.condition.get_live_vars() | self.task_source.get_live_vars()
+        writes = frozenset(target for target in self.targets() if isinstance(target, StackVariable))
+        return reads.union(*(target.get_live_vars() for target in self.targets() if target not in writes)), writes
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         cond      = self.condition.to_c(type_cache)

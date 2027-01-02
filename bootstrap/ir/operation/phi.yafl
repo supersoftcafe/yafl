@@ -1,0 +1,34 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Gives a variable the value that belongs to the label the code came from.
+#
+# Lives only in SSA form: Function's lowerPhis turns each into per-edge
+# Moves before C emission.
+class PhiOperation(saved: Dict<String, StackVariable>, target: LValue, sources: List<PhiSource>): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret map(sources, (source) => source.value)
+
+  fun targets(): List<LValue>
+    ret listOf(target)
+
+  fun rewritten(read: (:RValue): RValue, place: (:LValue): LValue, relabel: (:String): String): Operation
+    ret with this(target = place(target),
+        sources = map(sources, (source) => with source(label = relabel(source.label), value = read(source.value))))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret (text = "", cache = cache) # unreachable: lowerPhis turns every Phi into Moves before codegen
