@@ -37,6 +37,14 @@ have not read is a guess.
    one concept or was it possible from a few simple definitions? Don't count comments towards this. Big comments are
    counterproductive. Example is to use interfaces to demonstrate the shape of different ideas and concepts in the
    program separate from implementation.
+10. **Functions on interfaces.** For each function that a PR adds to an interface, ask whether it truly belongs there.
+    It does if it asks a general question about the thing, such as its type, its children or its C, even if only one
+    place asks it today. It does not if it does the work of a single lowering step: that splits the step over many
+    files, and makes the interface depend on it. Such work stays in the step, even as a long `match`. Signs of it are
+    parameters or results of a type that only the step uses, private helpers of the step made public, and an answer
+    that makes sense only to that step.
+11. **Private class members.** Look for functions of a class that only the class itself calls and that no interface
+    declares. They are private, and their names start with `_`, as in `_place`.
 
 **Prove it where practical:** back a suspected bug with a small program that fails, and quote what it did. Say which
 findings you proved and which you only read. A red or missing CI run is a finding: name the job and why it failed.
