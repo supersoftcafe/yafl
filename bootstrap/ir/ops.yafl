@@ -24,20 +24,20 @@ class PhiSource(label: String, value: RValue)
 
 # Every StackVariable and Label named in `renames` takes its new name.
 fun opRenameVars(op: Operation, renames: Dict<String, String>): Operation
-  ret op.rewritten((value) => renameVars(value, renames), (place) => _asPlace(renameVars(place, renames), place),
+  ret op.rewritten((value) => renameVars(value, renames), (place) => _asPlace(renameVars(place, renames)),
       (label) => get(renames, label) ?? label)
 
 # Every value the op names, through replaceParams.
 fun opReplaceParams(op: Operation, replacer: (:RValue): RValue): Operation
   ret op.rewritten((value) => replaceParams(value, replacer),
-      (place) => _asPlace(replaceParams(place, replacer), place), (label) => label)
+      (place) => _asPlace(replaceParams(place, replacer)), (label) => label)
 
 # What a place to write to has become. It is still a place: a caller installs
 # only a replacer that keeps one a place.
-fun _asPlace(rewritten: RValue, place: LValue): LValue
+fun _asPlace(rewritten: RValue): LValue
   ret match(rewritten)
-    (changed: LValue) => changed
-    () => place
+    (place: LValue) => place
+    () => abort<LValue>("compiler bug: a place to write to was replaced by a value")
 
 
 # ── what an op reads and writes ──────────────────────────────────────────────
@@ -48,10 +48,7 @@ fun _asPlace(rewritten: RValue, place: LValue): LValue
 # "is this live somewhere", they are plain reads.
 fun opGetLiveVars(op: Operation): (reads: List<RValue>, writes: List<RValue>)
   let reads = fold(op.reads(), List<RValue>(), (found, value) => unionLiveVars(found, getLiveVars(value)))
-  # It writes only as it leaves for its label, so nothing after it sees that.
-  if op is IfTaskOperation
-    ret (reads = reads, writes = List())
-  ret fold(op.targets(), (reads = reads, writes = List<RValue>()), (found, place) => place is StackVariable
+  ret fold(op.definitions(), (reads = reads, writes = List<RValue>()), (found, place) => place is StackVariable
       ? (reads = found.reads, writes = append(found.writes, place))
       : (reads = unionLiveVars(found.reads, getLiveVars(place)), writes = found.writes))
 
