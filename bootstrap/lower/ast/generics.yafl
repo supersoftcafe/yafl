@@ -272,6 +272,9 @@ fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
 fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
     formals: Dict<String, List<String>>): Statement
   let parameters = statement.generics()
+  if isEmpty(parameters) || isEmpty(arguments)
+    ret statement
+
   let name = _specialisedName(statement.declaredName(), arguments)
 
   # A generic class's concrete methods become top-level C functions named by
@@ -294,7 +297,8 @@ fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
       (table: List<Slot>) if !isEmpty(names) => map(table, slot)
       () => declaration.allSlots
     ret with declaration(name = name, typeParameters = List(), allSlots = slots,
-        statements = map(declaration.statements, (member) => member.renamed(names) ?? member))
+        statements = map(declaration.statements,
+            (member) => member.withName(get(names, member.declaredName()) ?? member.declaredName())))
 
   # Every variant's name (all nesting depths) takes the specialisation signature
   # as a suffix, exactly as _specialisedName mangles the leaf names inside
@@ -307,8 +311,6 @@ fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
       (inner: EnumStatement) => with inner(name = _specialisedName(inner.name, arguments), variants = variants(inner))
       () => variant)
 
-  if isEmpty(parameters) || isEmpty(arguments)
-    ret statement
   ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
     (declaration: ClassStatement) => ofClass(declaration)
     (declaration: EnumStatement) => (with declaration(name = name, typeParameters = List(),

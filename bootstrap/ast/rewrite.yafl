@@ -54,9 +54,12 @@ import Bootstrap::Resolve::Scopes
 
 # ── API ──────────────────────────────────────────────────────────────────────
 
+# `childrenOf` says which children to go into, or is None for all of them. A walk that has it only collects: a node
+# cannot be rebuilt from some of its children.
 class Walk<S>(onExpression: (:S, :Resolver, :Expression): (state: S, replacement: Expression|None),
     onStatement: (:S, :Resolver, :Statement): (state: S, replacement: Statement|None),
-    onSpec: (:S, :Resolver, :TypeSpec): (state: S, replacement: TypeSpec|None))
+    onSpec: (:S, :Resolver, :TypeSpec): (state: S, replacement: TypeSpec|None),
+    childrenOf: ((:Node): List<Child>)|None = None)
 
 fun walkStatements<S>(statements: List<Statement>, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: List<Statement>)
@@ -231,7 +234,10 @@ fun _walkExpression<S>(expression: Expression, resolver: Resolver, state: S,
 fun _walkChildren<S>(node: Node, resolver: Resolver, state: S,
     walk: Walk<S>): (state: S, result: List<Child>, changed: Bool, inner: Resolver)
   let inner = node.innerScope(resolver)
-  let walked = _walkList(node.children(), state,
+  let children = match(walk.childrenOf)
+    (selected: (:Node): List<Child>) => selected(node)
+    () => node.children()
+  let walked = _walkList(children, state,
       (childState, child) => _walkChild(childState, child, child.isInner ? inner : resolver, walk))
   ret (state = walked.state, result = walked.result, changed = walked.changed, inner = inner)
 

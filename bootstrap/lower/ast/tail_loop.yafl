@@ -107,13 +107,12 @@ fun _withoutTail(attributes: List<Attribute>): List<Attribute>
 fun _lowerBody(name: String, line: LineRef, parameters: DestructureStatement, body: Expression,
     errors: Set<Diagnostic>): (body: Expression|None, errors: Set<Diagnostic>)
   # A self-call captured in a surviving closure is a normal recursive call,
-  # not a tail call: lambdas are blanked to a leaf before counting.
+  # not a tail call: the count leaves out the bodies of lambdas.
   fun counted(count: Int, _resolver: Resolver, expression: Expression): (state: Int, replacement: Expression|None)
     ret (state = _isSelfCall(expression, name) ? count + 1 : count, replacement = None)
 
-  let ownBody = rewriteExpression(body, withoutFunctions)
-  let total = walkExpression(ownBody, emptyResolver, 0,
-      Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
+  let total = walkExpression(body, emptyResolver, 0,
+      Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>, childrenThatRunNow)).state
   let rewritten = _withTailJumps(body, name, 0)
   if total == 0
     ret (body = None,

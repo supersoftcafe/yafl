@@ -110,12 +110,12 @@ fun _referencesWalk(names: Set<String>): Walk<List<NamedExpression>>
 # function, whose body runs only when it is called — a reference there needs
 # the name's slot at the closure's construction (a capture), not its value.
 fun namesReadNow(statement: Statement): Set<String>
-  ret rewriteStatement(statement, withoutFunctions) |> (cut) => Set(referencedInStmt(cut, List()))
+  ret Set(walkStatement(statement, emptyResolver, List<String>(),
+      with referencedNamesWalk(childrenOf = childrenThatRunNow)).state)
 
 # Leaves out the body of each lambda and of each nested function.
-let withoutFunctions: Rewrite = Rewrite((expression) =>
-    expression is LambdaExpression ? expression.partThatAlwaysRuns() : None, keepSpec,
-    (statement) => statement is FunctionStatement ? statement.partThatAlwaysRuns() : None)
+fun childrenThatRunNow(node: Node): List<Child>
+  ret node is LambdaExpression|FunctionStatement ? node.childrenThatAlwaysRun() : node.children()
 
 # The names a statement reads on EVERY evaluation (names_always_read):
 # namesReadNow without the references in a part that runs only on some paths —
@@ -123,6 +123,5 @@ let withoutFunctions: Rewrite = Rewrite((expression) =>
 # What evaluating it is certain to need, so a cycle of these can never produce
 # a value.
 fun namesAlwaysRead(statement: Statement): Set<String>
-  ret rewriteStatement(statement,
-      Rewrite((expression) => expression.partThatAlwaysRuns(), keepSpec, (nested) => nested.partThatAlwaysRuns()))
-      |> (cut) => Set(referencedInStmt(cut, List()))
+  ret Set(walkStatement(statement, emptyResolver, List<String>(),
+      with referencedNamesWalk(childrenOf = (node: Node) => node.childrenThatAlwaysRun())).state)

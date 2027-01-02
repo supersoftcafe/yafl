@@ -120,13 +120,27 @@ fun fixupProgram(statements: List<Statement>): List<Statement>
           done = append(grouping.done, grouping.current))
       () => grouping
 
+  # The variants of an enum are in the namespace as well.
+  fun inNamespace(statement: Statement, prefix: String): Statement
+    ret match(statement.withName(prefix + statement.declaredName()))
+      (enumeration: EnumStatement) => with enumeration(variants = map(enumeration.variants,
+          (variant) => inNamespace(variant, prefix)))
+      (named: Statement) => named
+
+  fun withAccessor(statement: Statement): Statement
+    ret match(statement)
+      (declared: ClassStatement) if !declared.isInterface => declared.withArrayAccessor()
+      () => statement
+
   fun step(fixup: _Fixup, statement: Statement): _Fixup
     ret match(statement)
       (:ImportStatement) => fixup
       # Entering a namespace: its group is the next one.
       (space: NamespaceStatement) => with fixup(prefix = $"{space.path}::", groups = dropOne(fixup.groups),
           group = head(fixup.groups) ?? List())
-      () => with fixup(out = concat(fixup.out, statement.placedIn(fixup.prefix, fixup.group).withConstructors()))
+      () => inNamespace(statement, fixup.prefix).withImports(fixup.group)
+          |> (placed) => withAccessor(placed)
+          |> (declared) => with fixup(out = concat(fixup.out, prepend(declared, declared.constructors())))
 
   let blocks = fold(statements, (current = List<ImportStatement>(), done = List<List<ImportStatement>>()), grouped)
   let groups = append(blocks.done, blocks.current)
