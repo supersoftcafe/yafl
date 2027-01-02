@@ -8,7 +8,6 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::StaticValue
 import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CompileExpr
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
@@ -57,17 +56,11 @@ interface Expression: Node|Printed|Checked|Lowered
   fun staticValue(resolver: Resolver, _chasing: List<String>, _name: String): StaticInitialiser
     ret staticOf(generate(resolver))
 
-  # The last two belong with the functions of `Printed` and `Checked`. They are here because their defaults use the
-  # expression itself, and in those two `this` is not known to be an expression.
+  # This belongs with the functions of `Printed`. It is here because its default uses the expression itself, and there
+  # `this` is not known to be an expression.
 
   # Returns the form that the formatter prints it in, such as `left + right` or `x is Int`, or `ShOther` if it has none.
   # The parser turns `a + b` into a call and `x is Int` into a `match`, and the formatter needs this to print them as
   # they were.
   fun shape(): Shape
     ret ShOther(this)
-
-  # Counts how many times it uses each of the linear values in `owed`. A linear value, such as an open file, has to be
-  # used exactly once. The count is what its children use, unless a class says otherwise.
-  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    ret fold(expressionsOf(children()), Uses(Dict(), errors),
-        (counted, child) => usesAfter(counted, child, owed, scope, resolver))

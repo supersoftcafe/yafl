@@ -18,7 +18,6 @@ import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ast::DeriveEq
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
@@ -309,21 +308,6 @@ class EnumStatement(lineRef: LineRef, name: String, imports: List<ImportStatemen
     let here = fold(fields, above, (levels, field) => put(levels, simpleName(field.name), name))
     ret fold(subEnums(), fold(fields, errors, redeclared),
         (sofar, variant) => variant._redeclaredFieldErrors(here, sofar))
-
-  # v1 does not trace a linear value stored in an enum variant: it is rejected
-  # at the declaration, so it cannot be leaked or aliased through the enum.
-  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    fun field(sofar: Set<Diagnostic>, one: EnumFieldSpec): Set<Diagnostic>
-      let reported = carriesLinearity(one.type, resolver)
-          ? add(sofar, Diagnostic(lineRef, "a linear value may not be stored in an enum"))
-          : sofar
-      ret checkTypePosition(one.type, lineRef, resolver, reported)
-
-    ret fold(dataFields(), errors, field)
-
-  # A nested type declaration is checked as its own scope.
-  fun countUses(_owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    ret Uses(Dict(), linearityErrors(resolver, errors))
 
 
   # ── generate ────────────────────────────────────────────────────────────────

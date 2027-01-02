@@ -21,7 +21,6 @@ import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Operation
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Parser
@@ -463,51 +462,3 @@ class FunctionStatement(lineRef: LineRef, name: String, imports: List<ImportStat
   # Its body runs when it is called.
   fun partThatAlwaysRuns(): Statement|None
     ret with this(body = None)
-
-  # A nested function is its own scope; it may not capture an enclosing
-  # linear binding. Returning a linear type is fine — each invocation
-  # mints one obligation that the caller threads (the stdlib's `?>`
-  # continuations).
-  fun countUses(owed: Dict<String, Owed>, _scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    let checked = match(body)
-      (present: Expression) => checkCapture(present, owed, lineRef, errors)
-      () => errors
-    ret Uses(Dict(), linearityErrors(resolver, checked))
-
-  fun linearityErrors(resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    ret linearityErrorsOn(None, resolver, errors)
-
-  # Does what `linearityErrors` does, for a function of a class that is linear, as `receiver` says: it has to use `this`
-  # exactly once as well.
-  fun linearityErrorsOn(receiver: TypeSpec|None, resolver: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
-    let bindings = parameters.flattened()
-
-    # A linear parameter must be consumed exactly once — unless opted out with
-    # `[terminal]`: on the method it opts out the implicit `this` (IO.close()),
-    # on a parameter that parameter. There is no implicit drop.
-    fun owed(env: Dict<String, Owed>, variable: LetStatement): Dict<String, Owed>
-      ret match(variable.declaredType)
-        (declared: TypeSpec) if carriesLinearity(declared, resolver) && !variable.hasAttribute("terminal") => put(env,
-            variable.name, OwedValue(declared))
-        # A `[linear]` function parameter: a promise to call it exactly once —
-        # which lets a caller's lambda capture linear values.
-        () => variable.hasAttribute("linear") ? put(env, variable.name, OwedCall()) : env
-
-    let checked = checkTypePosition(returnType, lineRef, resolver,
-        fold(bindings, errors,
-            (sofar, variable) => checkTypePosition(variable.declaredType, variable.lineRef, resolver, sofar)))
-    # [foreign] functions: the C side is unchecked, so no linear type crosses.
-    if hasAttribute("foreign")
-      ret any(bindings, (variable) => carriesLinearity(variable.declaredType, resolver))
-          || carriesLinearity(returnType, resolver)
-              ? add(checked, Diagnostic(lineRef, "[foreign] functions may not name a linear type"))
-              : checked
-    let own = match(receiver)
-      (receiverType: TypeSpec) if !hasAttribute("terminal") => put(Dict<String, Owed>(), "this",
-          OwedValue(receiverType))
-      () => Dict<String, Owed>()
-    ret match(body)
-      (present: Expression) => analyzeScope(present, fold(bindings, own, owed), lineRef,
-          localScope(listOf<Statement>(parameters), genScope(typeParameters, traitParameters, resolver)), resolver,
-          checked)
-      () => checked

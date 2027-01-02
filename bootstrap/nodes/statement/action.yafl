@@ -12,7 +12,6 @@ import Bootstrap::Format::Printer
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Interfaces
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
@@ -57,12 +56,3 @@ class ActionStatement(lineRef: LineRef, action: Expression): Statement
 
   fun layout(): Doc
     ret expressionDoc(action)
-
-  # It may consume a linear binding (`io.close()`). A FRESH linear value produced
-  # and dropped leaks.
-  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    let counted = action.countUses(owed, scope, resolver, errors)
-    ret isLinearValue(action, scope, resolver)
-        ? with counted(errors = add(counted.errors,
-            Diagnostic(lineRef, "linear value is discarded; bind it and consume it")))
-        : counted

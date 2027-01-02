@@ -16,7 +16,6 @@ import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Interfaces
 import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Value
-import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes::Type
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Access
@@ -249,18 +248,6 @@ class CallExpression(lineRef: LineRef, function: Expression, parameter: Expressi
 
     let pipeline = _pipeline()
     ret operator ?? (sizeAtLeast(pipeline.chStages, 3) ? pipeline : ShOther(this))
-
-  # A method call `receiver.method(arguments)` passes the receiver as `this`:
-  # counting the method-access dot would read it as a borrow, so the receiver
-  # itself is counted. Calling a [linear] function parameter is its one use.
-  fun countUses(owed: Dict<String, Owed>, scope: Resolver, resolver: Resolver, errors: Set<Diagnostic>): Uses
-    ret match(function)
-      (dot: DotExpression) => usesAfter(dot.base.countUses(owed, scope, resolver, errors), parameter, owed, scope,
-          resolver)
-      (name: NamedExpression) if isLinearFunction(owed, name.name) => usesAfter(Uses(countPath(name, owed, resolver),
-          errors), parameter, owed, scope, resolver)
-      () => countArguments(function, parameter, owed, scope, resolver,
-          function.countUses(owed, scope, resolver, errors))
 
   # Returns `h(g(f(x)))` as the pipeline `x |> f |> g |> h`. A call can be a stage if it is of a plain function, not of
   # an operator, and has one argument that is not a tuple, as a pipeline would spread that over the parameters. Any
