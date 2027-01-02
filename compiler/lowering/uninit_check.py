@@ -55,16 +55,7 @@ def _reads_writes(op: Operation) -> tuple[frozenset[str], frozenset[str]]:
         return frozenset(), writes
 
     reads_v, writes_v = op.get_live_vars()
-    reads, writes = _names(reads_v), _names(writes_v)
-
-    # Operation.get_live_vars() does not report IfTask's task_lhs / call_id_lhs
-    # writes because IfTask is a conditional jump and the writes only land
-    # on the jumped-to branch.  We conservatively treat them as writes on
-    # that branch by noting them here; the caller handles the branch split.
-    if isinstance(op, IfTask):
-        writes = writes | _iftask_taken_writes(op)
-
-    return reads, writes
+    return _names(reads_v), _names(writes_v)
 
 
 def _iftask_taken_writes(op: IfTask) -> frozenset[str]:
