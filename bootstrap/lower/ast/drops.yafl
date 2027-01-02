@@ -437,58 +437,57 @@ fun _fixStatement(statement: Statement, variable: LetStatement): _FixedStatement
   let walked = walkStatement(statement, emptyResolver, _Fixing(false, true), _fixing(variable))
   ret walked.state.fits ? _FixedStatement(walked.result, walked.state.did) : None
 
-# A drop of `variable` added to the paths that do not use it. In
-# `ready ? send(file) : 0`, that is the `0` side.
-fun _withBranchDrops(node: Expression, variable: LetStatement,
-    state: _Fixing): (state: _Fixing, replacement: Expression|None)
+fun _fixing(variable: LetStatement): Walk<_Fixing>
   let name = variable.name
 
-  fun dropped(body: Expression): Expression
-    ret _withDrops(body, listOf(variable))
+  # A drop of `variable` added to the paths that do not use it. In
+  # `ready ? send(file) : 0`, that is the `0` side.
+  fun withBranchDrops(node: Expression, state: _Fixing): (state: _Fixing, replacement: Expression|None)
+    fun dropped(body: Expression): Expression
+      ret _withDrops(body, listOf(variable))
 
-  # A drop goes in the result that does not consume it when the other does. The
-  # condition runs either way, so a result using it again is the checker's error.
-  fun ternary(choice: TernaryExpression): (state: _Fixing, replacement: Expression|None)
-    let whenTrue = _mentions(choice.trueResult, name)
-    let whenFalse = _mentions(choice.falseResult, name)
-    if _mentions(choice.condition, name)
-      ret (state = whenTrue || whenFalse ? _misfit : state, replacement = None)
-    if whenTrue == whenFalse
-      ret (state = state, replacement = None)
-    ret (state = with state(did = true),
-        replacement = whenTrue ? with choice(falseResult = dropped(choice.falseResult))
-            : with choice(trueResult = dropped(choice.trueResult)))
+    # A drop goes in the result that does not consume it when the other does. The
+    # condition runs either way, so a result using it again is the checker's error.
+    fun ternary(choice: TernaryExpression): (state: _Fixing, replacement: Expression|None)
+      let whenTrue = _mentions(choice.trueResult, name)
+      let whenFalse = _mentions(choice.falseResult, name)
+      if _mentions(choice.condition, name)
+        ret (state = whenTrue || whenFalse ? _misfit : state, replacement = None)
+      if whenTrue == whenFalse
+        ret (state = state, replacement = None)
+      ret (state = with state(did = true),
+          replacement = whenTrue ? with choice(falseResult = dropped(choice.falseResult))
+              : with choice(trueResult = dropped(choice.trueResult)))
 
-  # A drop goes in each arm that does not consume it when others do. The subject
-  # runs either way, and a guard and its lets on the paths that fall through
-  # too: an arm using it again is the checker's error.
-  fun matched(choice: MatchExpression): (state: _Fixing, replacement: Expression|None)
-    fun consuming(arm: MatchArm): Bool
-      ret _mentions(arm.body, name)
+    # A drop goes in each arm that does not consume it when others do. The subject
+    # runs either way, and a guard and its lets on the paths that fall through
+    # too: an arm using it again is the checker's error.
+    fun matched(choice: MatchExpression): (state: _Fixing, replacement: Expression|None)
+      fun consuming(arm: MatchArm): Bool
+        ret _mentions(arm.body, name)
 
-    if any(choice.arms, (arm) => _mentionsOption(arm.guard, name) || _mentionsAny(arm.lets, name))
-      ret (state = _misfit, replacement = None)
-    if _mentions(choice.subject, name)
-      ret (state = any(choice.arms, consuming) ? _misfit : state, replacement = None)
-    if all(choice.arms, consuming) || !any(choice.arms, consuming)
-      ret (state = state, replacement = None)
-    ret (state = with state(did = true),
-        replacement = with choice(arms = map(choice.arms,
-            (arm) => consuming(arm) ? arm : with arm(body = dropped(arm.body)))))
+      if any(choice.arms, (arm) => _mentionsOption(arm.guard, name) || _mentionsAny(arm.lets, name))
+        ret (state = _misfit, replacement = None)
+      if _mentions(choice.subject, name)
+        ret (state = any(choice.arms, consuming) ? _misfit : state, replacement = None)
+      if all(choice.arms, consuming) || !any(choice.arms, consuming)
+        ret (state = state, replacement = None)
+      ret (state = with state(did = true),
+          replacement = with choice(arms = map(choice.arms,
+              (arm) => consuming(arm) ? arm : with arm(body = dropped(arm.body)))))
 
-  ret match(node)
-    (choice: TernaryExpression) => ternary(choice)
-    (choice: MatchExpression) => matched(choice)
-    (lambda: LambdaExpression) => (state = _mentions(lambda, name) ? _misfit : state, replacement = None)
-    () => (state = state, replacement = None)
+    ret match(node)
+      (choice: TernaryExpression) => ternary(choice)
+      (choice: MatchExpression) => matched(choice)
+      (lambda: LambdaExpression) => (state = _mentions(lambda, name) ? _misfit : state, replacement = None)
+      () => (state = state, replacement = None)
 
-fun _fixing(variable: LetStatement): Walk<_Fixing>
   fun expressions(state: _Fixing, _scope: Resolver, node: Expression): (state: _Fixing, replacement: Expression|None)
-    ret state.fits ? _withBranchDrops(node, variable, state) : (state = state, replacement = None)
+    ret state.fits ? withBranchDrops(node, state) : (state = state, replacement = None)
 
   fun statements(state: _Fixing, _scope: Resolver, node: Statement): (state: _Fixing, replacement: Statement|None)
     ret match(node)
-      (function: FunctionStatement) if state.fits && _refersStatement(function, variable.name) => (state = _misfit,
+      (function: FunctionStatement) if state.fits && _refersStatement(function, name) => (state = _misfit,
           replacement = None)
       () => (state = state, replacement = None)
 

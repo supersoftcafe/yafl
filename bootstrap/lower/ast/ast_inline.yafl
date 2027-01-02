@@ -151,8 +151,6 @@ fun _renameBoundNames(body: Expression, parameters: Set<String>, suffix: String)
 
 # ══ inlinability ════════════════════════════════════════════════════════════
 
-class _Opened(statements: List<Statement>, value: Expression)
-
 fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>): Bool
   # A [future] body is the unit a worker runs (lower/ir/future_functions.yafl);
   # a generic is still waiting for monomorphisation.
@@ -531,19 +529,12 @@ fun _flattenBlockValues(statements: List<Statement>): List<Statement>
 
   ret rewriteStatements(statements, onExpressions(flattened))
 
-# The statements and the value of a block, or None if it is not one. A
-# conversion of a block is a block whose value is converted.
-fun _opened(value: Expression): _Opened|None
-  ret match(value)
-    (block: BlockExpression) => _Opened(block.statements, block.value)
-    (conversion: ConvertExpression(inner = block: BlockExpression)) => _Opened(block.statements,
-        with conversion(inner = block.value))
-    () => None
-
 fun [tail] _mergedBlock(block: BlockExpression, merged: List<Statement>, value: Expression,
     changed: Bool): Expression|None
-  ret match(_opened(value))
-    (inner: _Opened) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
+  ret match(value)
+    (inner: BlockExpression) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
+    (conversion: ConvertExpression(inner = inner: BlockExpression)) => _mergedBlock(block,
+        concat(merged, inner.statements), with conversion(inner = inner.value), true)
     () if changed => with block(statements = merged, value = value)
     () => None
 

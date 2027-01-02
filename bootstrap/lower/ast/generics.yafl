@@ -272,14 +272,8 @@ fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
 fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
     formals: Dict<String, List<String>>): Statement
   let parameters = statement.generics()
-  if isEmpty(parameters) || isEmpty(arguments)
-    ret statement
-  ret _specialised(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)),
-      _specialisedName(statement.declaredName(), arguments), arguments)
+  let name = _specialisedName(statement.declaredName(), arguments)
 
-# The copy of a generic statement made for the types in `arguments`, under the
-# name `name`. The types themselves are in place already.
-fun _specialised(statement: Statement, name: String, arguments: List<TypeSpec>): Statement
   # A generic class's concrete methods become top-level C functions named by
   # the method name: two instantiations would emit the same symbol and the last
   # would win, silently. Each own method (and its vtable slot) takes the type
@@ -313,14 +307,16 @@ fun _specialised(statement: Statement, name: String, arguments: List<TypeSpec>):
       (inner: EnumStatement) => with inner(name = _specialisedName(inner.name, arguments), variants = variants(inner))
       () => variant)
 
-  ret match(statement)
+  if isEmpty(parameters) || isEmpty(arguments)
+    ret statement
+  ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
     (declaration: ClassStatement) => ofClass(declaration)
     (declaration: EnumStatement) => (with declaration(name = name, typeParameters = List(),
         variants = variants(declaration))).withLayout()
     (function: FunctionStatement) => with function(name = name, typeParameters = List())
     (binding: LetStatement) => with binding(name = name, typeParameters = List())
     (alias: TypeAliasStatement) => with alias(name = name, typeParameters = List())
-    () => statement
+    (other: Statement) => other
 
 # What tells apart two statements that have one name: a class and its synthesised
 # constructor do, and both must be produced.
@@ -389,29 +385,29 @@ fun [tail] _stringsBefore(a: List<String>, b: List<String>): Bool
 
 # ══ the redirect ════════════════════════════════════════════════════════════
 
-# The reference naming its specialisation in place of the generic. The
-# specialised enum's variant tree carries specialised names, so the leaf's must
-# match.
-fun _redirected(node: Expression): Expression|None
-  ret match(node)
-    (named: NamedExpression) => with named(name = _specialisedName(named.name, named.typeParameters),
-        typeParameters = List())
-    (made: NewEnumExpression) => with made(rootName = _specialisedName(made.rootName, made.typeParameters),
-        leafName = _specialisedName(made.leafName, made.typeParameters), typeParameters = List())
-    () => None
-
 # Every concrete generic reference rewritten to name its specialisation. The
 # five node kinds carrying type arguments redirect alike — the unique name in
 # place of theirs, the arguments cleared — and an enum spec also mangles its
 # leaf names. The walk is bottom-up, so a reference's arguments already carry
 # this round's inner renames when it is looked up.
 fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List<Statement>
+  # The reference naming its specialisation in place of the generic. The
+  # specialised enum's variant tree carries specialised names, so the leaf's must
+  # match.
+  fun withSpecialisedName(node: Expression): Expression|None
+    ret match(node)
+      (named: NamedExpression) => with named(name = _specialisedName(named.name, named.typeParameters),
+          typeParameters = List())
+      (made: NewEnumExpression) => with made(rootName = _specialisedName(made.rootName, made.typeParameters),
+          leafName = _specialisedName(made.leafName, made.typeParameters), typeParameters = List())
+      () => None
+
   fun requested(refs: Dict<String, Instantiation>, name: String, arguments: List<TypeSpec>): Bool
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments) && contains(refs, _instanceKey(name, arguments))
 
   fun expression(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     let redirected = match(node.instantiation())
-      (request: Instantiation) if requested(found.data, request.name, request.arguments) => _redirected(node)
+      (request: Instantiation) if requested(found.data, request.name, request.arguments) => withSpecialisedName(node)
       () => None
     ret (state = state, replacement = redirected)
 
