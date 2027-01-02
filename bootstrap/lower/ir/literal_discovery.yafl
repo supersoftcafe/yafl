@@ -61,6 +61,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -713,7 +714,7 @@ class KnownConstants(constants: Constants, state: RunState)
 
 # The variables assigned exactly once.
 fun assignedOnce(ops: Array<Operation>): Set<String>
-  let counts = fold(ops, Dict<String, Int>(), (acc, op) => fold(targets(op), acc, (counts, target) => match(target)
+  let counts = fold(ops, Dict<String, Int>(), (acc, op) => fold(op.targets(), acc, (counts, target) => match(target)
     (variable: StackVariable) => put(counts, variable.name, (get(counts, variable.name) ?? 0) + 1)
     () => counts))
   ret fold(keys(counts), Set<String>(), (once, name) => (get(counts, name) ?? 0) == 1 ? add(once, name) : once)
@@ -755,7 +756,8 @@ fun _writtenElsewhere(names: Set<String>, op: Operation, constructed: Dict<Strin
 # initialisation store means something writes it later: not a literal.
 fun _addStore(current: Construction|None, register: String, field: ObjectField, store: MoveOperation): Construction
   let construction = current
-      ?? Construction(register, NewObjectOperation(Dict(), "", NullPointer(), None, false), List(), true)
+      ?? Construction(register, NewObjectOperation(Dict(), "", StackVariable(VoidType(), ""), None, false), List(),
+          true)
   ret field.fresh && !field.fill ? with construction(stores = append(construction.stores, store))
       : with construction(ok = false)
 
@@ -1056,10 +1058,10 @@ fun _drive(app: Application, initial: RunState, depth: Int, start: _Frame): _Ret
   fun [tail] joinPhis(frame: _Frame, state: RunState, phis: List<PhiOperation>): _Next|_Returned|_Stopped
     if frame.pc < size(frame.ops)
       let more = match(frame.ops[frame.pc])
-        (phi: PhiOperation) => phi
+        (phi: PhiOperation) => append(phis, phi)
         () => None
       if !(more is None)
-        ret joinPhis(_at(frame, frame.pc + 1), state, append(phis, more ?? PhiOperation(Dict(), NullPointer(), List())))
+        ret joinPhis(_at(frame, frame.pc + 1), state, more ?? phis)
     let env = _envOf(frame)
     let values = mapAll(phis, (phi) => match(firstWhere(phi.sources, (source) => source.label == frame.previousBlock))
       (source: PhiSource) => match(evaluate(app, state, env, source.value))
@@ -1658,9 +1660,9 @@ fun _flushPhis(ops: Array<Operation>, run: List<PhiOperation>): Array<Operation>
   let copies = all(run, (phi) => _hasSize(phi.sources, 1)) && !any(targets, (target) => contains(reads, target))
   ret fold(run, ops,
       (acc, phi) => copies
-          ? push(acc,
+          ? push<Operation>(acc,
               MoveOperation(Dict(), phi.target, (head(phi.sources) ?? PhiSource("", NullPointer())).value, false))
-          : push(acc, phi))
+          : push<Operation>(acc, phi))
 
 # One past the highest N among the names `prefix`N: where an earlier round's
 # numbering left off.
@@ -1701,7 +1703,7 @@ fun _foldFunction(pass: _Pass, name: String): _Pass
 # Each label's branches in, by op index.
 fun _jumpsIn(ops: Array<Operation>): Dict<String, List<Int>>
   ret fold(_range(0, size(ops)), Dict<String, List<Int>>(),
-      (jumps, j) => fold(branchTargets(ops[j]), jumps,
+      (jumps, j) => fold(ops[j].branchTargets(), jumps,
           (acc, target) => put(acc, target, append(get(acc, target) ?? List<Int>(), j))))
 
 class _Folded(acc: _FoldAcc, exits: List<_LoopExit>)
@@ -1832,7 +1834,7 @@ fun _foldLoop(acc: _FoldAcc, function: Function, jumps: Dict<String, List<Int>>,
   if elsewhere
     ret None
   let before = size(acc.ops) > 0 ? acc.ops[size(acc.ops) - 1] : LabelOperation(Dict(), "")
-  if size(acc.ops) > 0 && !fallsThrough(before) && !_jumpsTo(before, headLabel)
+  if size(acc.ops) > 0 && !before.fallsThrough() && !_jumpsTo(before, headLabel)
     ret None
   let pass = acc.pass
   ret match(_runRegion(pass.app, _freshRun(pass.state), region, acc.constants, block))
@@ -1867,13 +1869,13 @@ fun _loopValues(acc: _FoldAcc, function: Function, i: Int, end: Int, headLabel: 
   let ops = function.operations
   let outside = filter(_range(0, size(ops)), (j) => j < i || j >= end)
   let defined = fold(_range(i, end), Set<String>(),
-      (names, j) => fold(_stackNames(targets(ops[j])), names, (names2, name) => add(names2, name)))
+      (names, j) => fold(_stackNames(asValues(ops[j].targets())), names, (names2, name) => add(names2, name)))
   let read = fold(outside, Set<String>(), (names, j) => match(ops[j])
     (phi: PhiOperation) => fold(phi.sources, names,
         (names2, source) => !contains(inside, source.label) || source.label == left.block
             ? fold(_stackNames(flatten(source.value, true)), names2, (names3, name) => add(names3, name))
             : names2)
-    (op: Operation) => _stackNames(targets(op))
+    (op: Operation) => _stackNames(asValues(op.targets()))
         |> (own) => fold(_stackNames(allParams(op)), names,
             (names2, name) => contains(own, name) ? names2 : add(names2, name)))
   let live = sort(filter(defined, (name) => contains(read, name)))
@@ -1908,13 +1910,13 @@ fun _loopTarget(ops: Array<Operation>, end: Int, left: _Left): String
 fun _commitLoop(acc: _FoldAcc, out: Emitted, values: List<NamedValue>, types: Dict<String, CType>, target: String,
     headLabel: String, inside: Set<String>, left: _Left, end: Int): _Looped
   let builder = _builderOf(out.emitter)
-  let registers = map<NamedValue, RValue>(values,
+  let registers = map(values,
       (named) => StackVariable(get(types, named.name) ?? VoidType(), named.name))
   let constants: Constants = zipFold(registers, values, _adoptBuilt(acc.constants, builder),
-      (c: Constants, register: RValue, named: NamedValue) => _define(c, register, named.value))
+      (c: Constants, register: StackVariable, named: NamedValue) => _define(c, register, named.value))
   let built = fold(builder.ops, push(acc.ops, LabelOperation(Dict(), headLabel)), (ops, op) => push(ops, op))
   let moved: Array<Operation> = zipFold(registers, values, built,
-      (ops: Array<Operation>, register: RValue, named: NamedValue) => push(ops,
+      (ops: Array<Operation>, register: StackVariable, named: NamedValue) => push(ops,
           MoveOperation(Dict(), register, named.value, false)))
   let ops: Array<Operation> = push(moved, JumpOperation(Dict(), target))
   ret _Looped(_committed(acc, out.emitter, ops, constants), end, _LoopExit(target, left.block, headLabel, inside))
@@ -1928,7 +1930,7 @@ fun _rejoined(ops: Array<Operation>, exits: List<_LoopExit>): Array<Operation>
 fun _rejoinedOne(ops: Array<Operation>, exit: _LoopExit): Array<Operation>
   let out = fold(ops, (ops = Array<Operation>(), current = ""), (acc, op) => match(op)
     (label: LabelOperation) => (ops = push(acc.ops, op), current = label.name)
-    (phi: PhiOperation) => (ops = push(acc.ops, _rejoinedPhi(phi, exit, acc.current == exit.target)),
+    (phi: PhiOperation) => (ops = push<Operation>(acc.ops, _rejoinedPhi(phi, exit, acc.current == exit.target)),
         current = acc.current)
     () => (ops = push(acc.ops, op), current = acc.current))
   ret out.ops
@@ -1991,8 +1993,9 @@ fun _builderFor(acc: _FoldAcc, written: Set<Int>): Emitter
   ret with newEmitter(Dict(), acc.counter, acc.prefix)(builder = builder)
 
 fun _commitBuild(acc: _FoldAcc, call: CallOperation, out: Emitted): _FoldAcc
-  let register = call.register ?? NullPointer()
-  ret _commitInto(acc, register, MoveOperation(Dict(), register, out.param, false), out)
+  ret match(call.register)
+    (register: LValue) => _commitInto(acc, register, MoveOperation(Dict(), register, out.param, false), out)
+    () => with acc(ops = push(acc.ops, call)) # unreachable: only a call with a value is built
 
 # The constructions an emitted value needs, then `last`, which moves it into
 # `register`.
@@ -2077,7 +2080,7 @@ fun _readsOf(names: Set<String>, op: Operation, news: Set<String>): Set<String>
     (newObject: NewObjectOperation) => _addNames(names, flatMap(listOfSome(newObject.size), getLiveVars))
     () => match(_ownStore(op))
       (own: String) if contains(news, own) => _ownStoreReads(names, op)
-      () => fold(values(op.opSavedVars), _addNames(names, opGetLiveVars(op).reads), (acc, saved) => match(saved)
+      () => fold(values(op.savedVariables()), _addNames(names, opGetLiveVars(op).reads), (acc, saved) => match(saved)
         (variable: StackVariable) => add(acc, variable.name)
         () => acc)
 
@@ -2188,7 +2191,7 @@ fun _settleOp(ops: Array<Operation>, op: Operation, settled: Dict<String, RValue
     # its initialiser has nothing left to do.
     (call: CallOperation) => match(_fetchStub(call.function))
       (stub: String) if contains(settled, stub) && !call.musttail => match(call.register)
-        (register: RValue) => push(ops, MoveOperation(Dict(), register, get(settled, stub) ?? NullPointer(), false))
+        (register: LValue) => push(ops, MoveOperation(Dict(), register, get(settled, stub) ?? NullPointer(), false))
         () => ops
       () => push(ops, op)
     (store: MoveOperation) => match(_readOf(store.source, settled))

@@ -1,0 +1,30 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Stores a value: `target = source`. With `keep` it stays although nothing reads the target, as working out the value
+# does something.
+class MoveOperation(saved: Dict<String, StackVariable>, target: LValue, source: RValue, keep: Bool): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(source)
+
+  fun targets(): List<LValue>
+    ret listOf(target)
+
+  fun rewritten(read: (:RValue): RValue, place: (:LValue): LValue, _relabel: (:String): String): Operation
+    ret with this(target = place(target), source = read(source))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret source.toC(cache) |> (value) => target.toCStore(value.cache, value.text)

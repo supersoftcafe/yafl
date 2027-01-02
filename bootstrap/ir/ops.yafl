@@ -1,397 +1,65 @@
-# codegen/ops.py: the IR's instructions, and the C each one becomes.
+# codegen/ops.py: what the instructions of the IR have in common. Each kind is a class in bootstrap/ir/operation/, and
+# what the compiler asks of one is in bootstrap/interfaces/operation.yafl. Their names are Python's (Label, Move, ...)
+# with `Operation` after them.
 #
-# The variants are `Operation`-prefixed (LabelOperation, MoveOperation, ...), beside Param's `Rp`
-# and TypeDecl's `Cg`. Python's methods are functions of the same names over
-# Operation (allParams, fallsThrough, branchTargets, targets), each one match
-# with an arm per variant; Call's own (isSync, maySuspend) take a
-# CallOperation. Where Param has a function of the same name, the Operation one is
-# `op`-prefixed (opRenameVars, opReplaceParams, opToC, opGetLiveVars): an
-# overload would leave every untyped lambda passed to it uninferred.
-#
-# Every variant's own fields carry a prefix of its name.
-#
-# opSavedVars, the variables that persist across the op (Python: a kw-only
-# frozenset[StackVariable] on the Operation base, default empty), is the root's own field,
-# a Dict of the variables by name. It comes first in every constructor, and a
-# constructor call is not a legal default, so every construction passes it
-# (usually `Dict()`); `with op(opSavedVars = …)` replaces it on any op.
-#
-# A field Python types as LValue (Move's target, IfTask's task_lhs and
-# call_id_lhs, NewObject's and Call's register, Phi's target) is an RValue
-# here: see the note at the top of Param.
+# The saved variables, those that persist across the op (Python: a kw-only
+# frozenset[StackVariable] on the Operation base, default empty), come first in
+# every constructor, and a constructor call is not a legal default, so every
+# construction passes them (usually `Dict()`).
 namespace Bootstrap::Ir::Ops
 
 import System
 import System::Containers
 
-import Bootstrap::Codegen::Tools
 import Bootstrap::Interfaces
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Param
-import Bootstrap::Ir::TypeDecl
 import Bootstrap::Ir::Value
-import Bootstrap::StdlibCandidates
-
-enum Operation(opSavedVars: Dict<String, RValue>)
-  enum LabelOperation(name: String)
-  enum MoveOperation(target: RValue, source: RValue, keep: Bool)
-  enum JumpOperation(name: String)
-  enum JumpIfOperation(label: String, condition: RValue, invert: Bool)
-
-  enum IfTaskOperation(condition: RValue, taskSource: RValue, taskLhs: RValue, callIdLhs: RValue, callId: Int,
-      target: String)
-
-  # Follows a call proven sync: its result must not be a task. Aborts in a
-  # debug build, compiled away in an optimised one (YAFL_ASSERT_NOT_TASK).
-  enum AssertNotTaskOperation(condition: RValue)
-  # Realises a deferred call's result: the suspension point the call no longer
-  # is. source holds the result as returned (task-carrying shape), which
-  # the collector reads as a reference to its task (gc_ref, yafl.h). Parks on
-  # the task while still running, else takes the value into register.
-  # Lives only inside async_lower; never reaches C.
-  # returned: it realises for a Return of the whole value, so the hot path
-  # hands source to the caller unawaited (the state machine, whose task
-  # the caller already holds, parks as usual).
-  enum AwaitOperation(register: RValue, source: RValue, returned: Bool)
-  enum SwitchJumpOperation(condition: RValue, cases: List<SwitchCase>)
-  # pinned: born pinned.
-  enum NewObjectOperation(name: String, register: RValue, size: RValue|None, pinned: Bool)
-
-  # deferred: its await is deferred (defer_awaits): the register holds the
-  # result in its task-carrying shape and an AwaitOperation realises it later.
-  enum CallOperation(function: RValue, parameters: RValue, register: RValue|None, musttail: Bool, impure: Bool,
-      resultType: CType|None, deferred: Bool = false)
-
-  enum ReturnVoidOperation()
-  enum AbortOperation(reason: String)
-  enum ReturnOperation(value: RValue)
-  # --profile instrumentation, injected after the emission cleanup chain, so
-  # no optimisation pass ever sees them.
-  enum ProfileEnterOperation(functionId: Int)
-  enum ProfileLeaveOperation()
-  # Lives only in SSA form: Function's lowerPhis turns each into per-edge
-  # Moves before C emission.
-  enum PhiOperation(target: RValue, sources: List<PhiSource>)
 
 class SwitchCase(value: Int, label: String)
 class PhiSource(label: String, value: RValue)
 
 
-# ── rename_vars ──────────────────────────────────────────────────────────────
+# ── rewriting ────────────────────────────────────────────────────────────────
 
 # Every StackVariable and Label named in `renames` takes its new name.
 fun opRenameVars(op: Operation, renames: Dict<String, String>): Operation
-  fun renamed(param: RValue): RValue
-    ret renameVars(param, renames)
+  ret op.rewritten((value) => renameVars(value, renames), (place) => _asPlace(renameVars(place, renames), place),
+      (label) => get(renames, label) ?? label)
 
-  fun label(name: String): String
-    ret get(renames, name) ?? name
-
-  fun optional(param: RValue|None): RValue|None
-    ret match(param)
-      (present: RValue) => renamed(present)
-      () => None
-
-  ret match(op)
-    (target: LabelOperation) => with target(name = label(target.name))
-    (move: MoveOperation) => with move(target = renamed(move.target), source = renamed(move.source))
-    (jump: JumpOperation) => with jump(name = label(jump.name))
-    (jumpIf: JumpIfOperation) => with jumpIf(label = label(jumpIf.label), condition = renamed(jumpIf.condition))
-    (ifTask: IfTaskOperation) => with ifTask(condition = renamed(ifTask.condition),
-        taskSource = renamed(ifTask.taskSource), taskLhs = renamed(ifTask.taskLhs),
-        callIdLhs = renamed(ifTask.callIdLhs), target = label(ifTask.target))
-    (check: AssertNotTaskOperation) => with check(condition = renamed(check.condition))
-    (awaited: AwaitOperation) => with awaited(register = renamed(awaited.register), source = renamed(awaited.source))
-    (switchJump: SwitchJumpOperation) => with switchJump(condition = renamed(switchJump.condition),
-        cases = map(switchJump.cases, (switchCase) => with switchCase(label = label(switchCase.label))))
-    (newObject: NewObjectOperation) => with newObject(register = renamed(newObject.register),
-        size = optional(newObject.size))
-    (call: CallOperation) => with call(function = renamed(call.function), parameters = renamed(call.parameters),
-        register = optional(call.register))
-    (returned: ReturnOperation) => with returned(value = renamed(returned.value))
-    (phi: PhiOperation) => with phi(target = renamed(phi.target),
-        sources = map(phi.sources, (source) => with source(label = label(source.label), value = renamed(source.value))))
-    (:ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation) => op
-
-
-# ── replace_params ───────────────────────────────────────────────────────────
-
-# Every value the op names, through replaceParams. A Phi's target,
-# the value's definition site, goes through `replacer` alone.
+# Every value the op names, through replaceParams.
 fun opReplaceParams(op: Operation, replacer: (:RValue): RValue): Operation
-  fun replaced(param: RValue): RValue
-    ret replaceParams(param, replacer)
+  ret op.rewritten((value) => replaceParams(value, replacer),
+      (place) => _asPlace(replaceParams(place, replacer), place), (label) => label)
 
-  fun optional(param: RValue|None): RValue|None
-    ret match(param)
-      (present: RValue) => replaced(present)
-      () => None
-
-  ret match(op)
-    (move: MoveOperation) => with move(target = replaced(move.target), source = replaced(move.source))
-    (jumpIf: JumpIfOperation) => with jumpIf(condition = replaced(jumpIf.condition))
-    (ifTask: IfTaskOperation) => with ifTask(condition = replaced(ifTask.condition),
-        taskSource = replaced(ifTask.taskSource), taskLhs = replaced(ifTask.taskLhs),
-        callIdLhs = replaced(ifTask.callIdLhs))
-    (check: AssertNotTaskOperation) => with check(condition = replaced(check.condition))
-    (awaited: AwaitOperation) => with awaited(register = replaced(awaited.register), source = replaced(awaited.source))
-    (switchJump: SwitchJumpOperation) => with switchJump(condition = replaced(switchJump.condition))
-    (newObject: NewObjectOperation) => with newObject(register = replaced(newObject.register),
-        size = optional(newObject.size))
-    (call: CallOperation) => with call(function = replaced(call.function), parameters = replaced(call.parameters),
-        register = optional(call.register))
-    (returned: ReturnOperation) => with returned(value = replaced(returned.value))
-    (phi: PhiOperation) => with phi(target = replacer(phi.target),
-        sources = map(phi.sources, (source) => with source(value = replaced(source.value))))
-    (:LabelOperation|JumpOperation|ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation) => op
+# What a place to write to has become. It is still a place: a caller installs
+# only a replacer that keeps one a place.
+fun _asPlace(rewritten: RValue, place: LValue): LValue
+  ret match(rewritten)
+    (changed: LValue) => changed
+    () => place
 
 
-# ── to_c ─────────────────────────────────────────────────────────────────────
-
-fun opToC(op: Operation, cache: TypeCache): (text: String, cache: TypeCache)
-  fun abortComment(aborted: AbortOperation): String
-    ret length(aborted.reason) == 0 ? "" : $"  // {aborted.reason}"
-  # `text` wrapped around the C of one value.
-  fun around(param: RValue, before: String, after: String): (text: String, cache: TypeCache)
-    let paramC = param.toC(cache)
-    ret (text = before + paramC.text + after, cache = paramC.cache)
-
-  fun ifTask(taskTest: IfTaskOperation): (text: String, cache: TypeCache)
-    let condition = taskTest.condition.toC(cache)
-    let destination = taskTest.taskLhs.toC(condition.cache)
-    let source = taskTest.taskSource.toC(destination.cache)
-    let callId = taskTest.callIdLhs.toC(source.cache)
-    let destinationType = declare(taskTest.taskLhs.getType(), callId.cache)
-    ret (text = $"    if (UNLIKELY({condition.text})) \{\n"
-        + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
-        + $"        {callId.text} = ((int32_t){taskTest.callId});\n"
-        + $"        goto {mangleName(taskTest.target)};\n"
-        + "    }\n", cache = destinationType.cache)
-
-  # Default aborts: index 0 must never reach this dispatch (heap memory is
-  # zero-initialised, so 0 would be uninitialised state). Every valid resume
-  # point has a case; anything else is a compiler bug to fail fast on.
-  fun switchJump(dispatch: SwitchJumpOperation): (text: String, cache: TypeCache)
-    let cases = join(map(dispatch.cases,
-        (switchCase) => $"        case {switchCase.value}: goto {mangleName(switchCase.label)};"), "\n")
-    ret around(dispatch.condition, "    switch (", $") \{\n{cases}\n        default: abort();\n    }\n")
-
-  fun newObject(created: NewObjectOperation): (text: String, cache: TypeCache)
-    let pinned = created.pinned ? "true" : "false"
-    ret match(created.size)
-      (size: RValue) => size.toC(cache)
-          |> (sizeC) => toCStore(created.register, sizeC.cache,
-              $"array_create(obj_{mangleName(created.name)}, {sizeC.text}, {pinned})")
-      () => toCStore(created.register, cache, $"object_new(obj_{mangleName(created.name)}, {pinned})")
-
-  ret match(op)
-    (target: LabelOperation) => (text = $"{mangleName(target.name)}:\n", cache = cache)
-    (move: MoveOperation) => move.source.toC(cache) |> (source) => toCStore(move.target, source.cache, source.text)
-    (jump: JumpOperation) => (text = $"    goto {mangleName(jump.name)};\n", cache = cache)
-    (jumpIf: JumpIfOperation) => around(jumpIf.condition, jumpIf.invert ? "    if (!(" : "    if (",
-        $"{jumpIf.invert ? ")" : ""}) goto {mangleName(jumpIf.label)};\n")
-    (taskTest: IfTaskOperation) => ifTask(taskTest)
-    (check: AssertNotTaskOperation) => around(check.condition, "    YAFL_ASSERT_NOT_TASK(", ");\n")
-    # Unreachable: async_lower replaces every Await.
-    (:AwaitOperation) => (text = "", cache = cache)
-    (dispatch: SwitchJumpOperation) => switchJump(dispatch)
-    (created: NewObjectOperation) => newObject(created)
-    (call: CallOperation) => _callToC(call, cache)
-    (:ReturnVoidOperation) => (text = "    return;\n", cache = cache)
-    (aborted: AbortOperation) => (text = $"    abort();{abortComment(aborted)}\n", cache = cache)
-    (returned: ReturnOperation) => around(returned.value, "    return ", ";\n")
-    (enter: ProfileEnterOperation) => (text = $"    yafl_prof_enter({enter.functionId}u);\n", cache = cache)
-    (:ProfileLeaveOperation) => (text = "    yafl_prof_leave();\n", cache = cache)
-    # Unreachable: lowerPhis turns every Phi into Moves before codegen.
-    (:PhiOperation) => (text = "", cache = cache)
-
-# Call's to_c. The cache is threaded in Python's evaluation order: the return
-# type, then (for a NewStruct argument) every argument's type, then every
-# argument's value.
-fun _callToC(call: CallOperation, cache: TypeCache): (text: String, cache: TypeCache)
-  # Each piece after ", ", as the C call's argument list continues.
-  fun prefixed(acc: (text: String, cache: TypeCache),
-      piece: (text: String, cache: TypeCache)): (text: String, cache: TypeCache)
-    ret (text = $"{acc.text}, {piece.text}", cache = piece.cache)
-
-  fun typesOf(params: List<CType>, start: TypeCache): (text: String, cache: TypeCache)
-    ret fold(params, (text = "", cache = start), (acc, paramType) => prefixed(acc, declare(paramType, acc.cache)))
-
-  fun valuesOf(params: List<RValue>, start: TypeCache): (text: String, cache: TypeCache)
-    ret fold(params, (text = "", cache = start), (acc, param) => prefixed(acc, param.toC(acc.cache)))
-
-  # The C call through `function` (its code word) with `object`, stored into
-  # the register or, without one, returned or run for its effect.
-  fun called(function: String, object: String, argumentsC: _Arguments, indent: String,
-      start: TypeCache): (text: String, cache: TypeCache)
-    let expression = $"(({argumentsC.returnType}(*)(object_t*{argumentsC.types})){function})({object}{argumentsC.values})"
-    ret match(call.register)
-      (register: RValue) => toCStore(register, start, expression)
-      () => (text = $"{indent}{call.musttail ? "return " : ""}{expression};\n", cache = start)
-
-  # A direct call names its function; any other goes through a fun_t, as
-  # does a call whose arguments must be unpacked first.
-  fun emitted(argumentsC: _Arguments, start: TypeCache): (text: String, cache: TypeCache)
-    ret match(call.function)
-      (global: GlobalFunction) if length(argumentsC.unpack) == 0 => match(global.object)
-        (object: RValue) => object.toC(start)
-            |> (objectC) => called(global.cSymbol ?? mangleName(global.name), objectC.text, argumentsC, "    ",
-                objectC.cache)
-        () => called(global.cSymbol ?? mangleName(global.name), "NULL", argumentsC, "    ", start)
-      (function: RValue) => function.toC(start)
-          |> (functionC) => called("fun.f", "fun.o", argumentsC, "        ", functionC.cache)
-          |> (assign) =>
-              (text = $"    \{\n        fun_t fun = {functionC.text};\n{argumentsC.unpack}{assign.text}    }\n",
-                  cache = assign.cache)
-
-  # Arguments not built in place are unpacked from a `prm` struct first.
-  fun unpacked(arguments: RValue, fields: List<StructMember>, returnType: String,
-      start: TypeCache): (text: String, cache: TypeCache)
-    let typesC = typesOf(map(fields, (field) => field.type), start)
-    let valuesText = join(map(fields, (field) => $", prm.{field.name}"), "")
-    if isEmpty(fields)
-      ret emitted(_Arguments(returnType, typesC.text, valuesText, ""), typesC.cache)
-    let declared = declare(arguments.getType(), typesC.cache)
-    let argumentsC = arguments.toC(declared.cache)
-    ret emitted(_Arguments(returnType, typesC.text, valuesText, $"        {declared.text} prm = {argumentsC.text};\n"),
-        argumentsC.cache)
-
-  let returnType = match(call.register)
-    (register: RValue) => declare(register.getType(), cache)
-    () => match(call.resultType)
-      (resultType: CType) => declare(resultType, cache)
-      () => (text = "void", cache = cache)
-  ret match(call.parameters, structFields(call.parameters.getType()))
-    (arguments: NewStruct, :List<StructMember>) => typesOf(map(arguments.values, (named) => named.value.getType()),
-        returnType.cache)
-        |> (typesC) => valuesOf(map(arguments.values, (named) => named.value), typesC.cache)
-        |> (valuesC) => emitted(_Arguments(returnType.text, typesC.text, valuesC.text, ""), valuesC.cache)
-    (arguments: RValue, fields: List<StructMember>) => unpacked(arguments, fields, returnType.text, returnType.cache)
-    # Unreachable: Python raises ValueError, "parameters must be a struct type".
-    () => (text = "", cache = returnType.cache)
-
-# A call's C pieces: each type and each argument after ", ", and the
-# statement unpacking the arguments, if any.
-class _Arguments(returnType: String, types: String, values: String, unpack: String)
-
-
-# ── get_live_vars ────────────────────────────────────────────────────────────
+# ── what an op reads and writes ──────────────────────────────────────────────
 
 # The StackVars the op reads, and those it writes. A write through anything
 # but a StackVariable (an ObjectField store) reads what finds its place. A Phi's
 # sources are read on their own edges only; here, for users that only ask
 # "is this live somewhere", they are plain reads.
 fun opGetLiveVars(op: Operation): (reads: List<RValue>, writes: List<RValue>)
-  # The reads, and a written location: a StackVariable is written, anything else
-  # read.
-  fun writing(reads: List<RValue>, location: RValue): (reads: List<RValue>, writes: List<RValue>)
-    ret match(location)
-      (:StackVariable) => (reads = reads, writes = getLiveVars(location))
-      () => (reads = unionLiveVars(reads, getLiveVars(location)), writes = List())
-
-  fun reading(reads: List<RValue>): (reads: List<RValue>, writes: List<RValue>)
+  let reads = fold(op.reads(), List<RValue>(), (found, value) => unionLiveVars(found, getLiveVars(value)))
+  # It writes only as it leaves for its label, so nothing after it sees that.
+  if op is IfTaskOperation
     ret (reads = reads, writes = List())
-
-  ret match(op)
-    (move: MoveOperation) => writing(getLiveVars(move.source), move.target)
-    (jumpIf: JumpIfOperation) => reading(getLiveVars(jumpIf.condition))
-    (ifTask: IfTaskOperation) => reading(unionLiveVars(getLiveVars(ifTask.condition), getLiveVars(ifTask.taskSource)))
-    (check: AssertNotTaskOperation) => reading(getLiveVars(check.condition))
-    (awaited: AwaitOperation) => (reads = listOf(awaited.source), writes = listOf(awaited.register))
-    (switchJump: SwitchJumpOperation) => reading(getLiveVars(switchJump.condition))
-    (newObject: NewObjectOperation) => writing(flatMap(listOfSome(newObject.size), (size) => getLiveVars(size)),
-        newObject.register)
-    (call: CallOperation) => unionLiveVars(getLiveVars(call.function), getLiveVars(call.parameters))
-        |> (live) => match(call.register)
-          (register: RValue) => writing(live, register)
-          () => reading(live)
-    (returned: ReturnOperation) => reading(getLiveVars(returned.value))
-    (phi: PhiOperation) => fold(phi.sources, List<RValue>(),
-        (acc, source) => unionLiveVars(acc, getLiveVars(source.value)))
-        |> (reads) => writing(reads, phi.target)
-    (:LabelOperation|JumpOperation|ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation) =>
-        reading(List())
-
-
-# ── all_params ───────────────────────────────────────────────────────────────
+  ret fold(op.targets(), (reads = reads, writes = List<RValue>()), (found, place) => place is StackVariable
+      ? (reads = found.reads, writes = append(found.writes, place))
+      : (reads = unionLiveVars(found.reads, getLiveVars(place)), writes = found.writes))
 
 # Every value the op names and every value inside them; a written location
 # leaves itself out (Param's flatten).
 fun allParams(op: Operation): List<RValue>
-  fun read(param: RValue): List<RValue>
-    ret flatten(param, true)
-
-  fun written(param: RValue): List<RValue>
-    ret flatten(param, false)
-
-  ret match(op)
-    (move: MoveOperation) => concat(written(move.target), read(move.source))
-    (jumpIf: JumpIfOperation) => read(jumpIf.condition)
-    (ifTask: IfTaskOperation) => read(ifTask.condition)
-        |> (condition) => concat(condition, read(ifTask.taskSource))
-        |> (sources) => concat(sources, written(ifTask.taskLhs))
-        |> (lhs) => concat(lhs, written(ifTask.callIdLhs))
-    (check: AssertNotTaskOperation) => read(check.condition)
-    (awaited: AwaitOperation) => concat(written(awaited.register), read(awaited.source))
-    (switchJump: SwitchJumpOperation) => read(switchJump.condition)
-    (newObject: NewObjectOperation) => concat(written(newObject.register), flatMap(listOfSome(newObject.size), read))
-    (call: CallOperation) => concat(read(call.function), read(call.parameters))
-        |> (reads) => concat(reads, flatMap(listOfSome(call.register), written))
-    (returned: ReturnOperation) => read(returned.value)
-    (phi: PhiOperation) => concat(flatMap(phi.sources, (source) => read(source.value)), written(phi.target))
-    (:LabelOperation|JumpOperation|ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation) =>
-        List()
-
-
-# ── falls_through, branch_targets, targets ───────────────────────────────────
-
-# Control can pass from this op to the next op in the stream.
-fun fallsThrough(op: Operation): Bool
-  ret match(op)
-    # Its C ends `default: abort()`: an unlisted value never falls through.
-    (:JumpOperation|SwitchJumpOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => false
-    # A musttail call is emitted as `return f(...)`: the frame is replaced.
-    (call: CallOperation) => !call.musttail
-    (:LabelOperation|MoveOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation|AwaitOperation|NewObjectOperation|ProfileEnterOperation|ProfileLeaveOperation|PhiOperation) =>
-        true
-
-# The labels this op can transfer control to, besides falling through.
-fun branchTargets(op: Operation): List<String>
-  ret match(op)
-    (jump: JumpOperation) => listOf(jump.name)
-    (jumpIf: JumpIfOperation) => listOf(jumpIf.label)
-    (ifTask: IfTaskOperation) => listOf(ifTask.target)
-    (switchJump: SwitchJumpOperation) => map(switchJump.cases, (switchCase) => switchCase.label)
-    (:LabelOperation|MoveOperation|AssertNotTaskOperation|AwaitOperation|NewObjectOperation|CallOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) =>
-        List()
-    (:ProfileEnterOperation|ProfileLeaveOperation|PhiOperation) => List()
-
-# Every place this op writes: locals, globals and heap fields alike.
-fun targets(op: Operation): List<RValue>
-  ret match(op)
-    (move: MoveOperation) => listOf(move.target)
-    (ifTask: IfTaskOperation) => listOf(ifTask.taskLhs, ifTask.callIdLhs)
-    (awaited: AwaitOperation) => listOf(awaited.register)
-    (newObject: NewObjectOperation) => listOf(newObject.register)
-    (call: CallOperation) => listOfSome(call.register)
-    (phi: PhiOperation) => listOf(phi.target)
-    (:LabelOperation|JumpOperation|JumpIfOperation|AssertNotTaskOperation|SwitchJumpOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) =>
-        List()
-    (:ProfileEnterOperation|ProfileLeaveOperation) => List()
-
-
-# ── Call ─────────────────────────────────────────────────────────────────────
-
-# Every function the called value can hold provably never suspends
-# (FunctionPointerType's sync, set by sync_inference).
-fun isSync(call: CallOperation): Bool
-  ret match(call.function.getType())
-    (function: FunctionPointerType) => function.sync
-    () => false
-
-# A suspension point for the task lowering: a non-tail call through a
-# function value not proven sync, whose await is not deferred.
-fun maySuspend(call: CallOperation): Bool
-  ret !call.musttail && !isSync(call) && !call.deferred
+  ret concat(flatMap(op.reads(), (value) => flatten(value, true)),
+      flatMap(op.targets(), (place) => flatten(place, false)))
 
 
 # ── saved vars ───────────────────────────────────────────────────────────────
@@ -399,14 +67,14 @@ fun maySuspend(call: CallOperation): Bool
 # Python's frozenset[StackVariable], keyed by what identifies a stack variable in a
 # function: its name (SSA names are unique within one). Unordered: a consumer
 # that needs an order sorts by name (sortedStackVars).
-fun stackVarSet(variables: List<RValue>): Dict<String, RValue>
-  fun added(set: Dict<String, RValue>, variable: RValue): Dict<String, RValue>
+fun stackVarSet(variables: List<RValue>): Dict<String, StackVariable>
+  fun added(set: Dict<String, StackVariable>, variable: RValue): Dict<String, StackVariable>
     ret match(variable)
-      (local: StackVariable) => put(set, local.name, variable)
+      (local: StackVariable) => put(set, local.name, local)
       () => set
 
-  ret fold(variables, Dict<String, RValue>(), added)
+  ret fold(variables, Dict<String, StackVariable>(), added)
 
 # The set's variables in name order.
-fun sortedStackVars(set: Dict<String, RValue>): List<RValue>
-  ret fold(sort(keys(set)), List<RValue>(), (sorted, name) => append(sorted, get(set, name) ?? NullPointer()))
+fun sortedStackVars(set: Dict<String, StackVariable>): List<StackVariable>
+  ret sortBy(values(set), (left, right) => left.name < right.name)

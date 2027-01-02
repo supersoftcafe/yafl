@@ -16,6 +16,7 @@ import System::Containers
 import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Ir::Value
@@ -35,7 +36,7 @@ fun splitProjectedAggregates(app: Application): Application
 
 # The original aggregate local (carrying its type), the index of its single
 # defining op, and field name → replacement scalar local.
-class _Split(variable: RValue, definedAt: Int, fieldLocals: Dict<String, RValue>)
+class _Split(variable: RValue, definedAt: Int, fieldLocals: Dict<String, LValue>)
 
 
 # ── the predicate ────────────────────────────────────────────────────────────
@@ -90,8 +91,8 @@ fun _findSplittable(function: Function, done: Set<String>): Dict<String, _Split>
     let fieldTypes = fold(fields, Dict<String, CType>(), (types, field) => put(types, field.name, field.type))
     ret put(splittable, name,
         _Split(site.variable, site.index,
-            fold(keys(projected), Dict<String, RValue>(),
-                (locals, field) => put<String, RValue>(locals, field,
+            fold(keys(projected), Dict<String, LValue>(),
+                (locals, field) => put<String, LValue>(locals, field,
                     StackVariable(get(fieldTypes, field) ?? VoidType(), $"{name}${field}")))))
 
   fun consider(splittable: Dict<String, _Split>, name: String): Dict<String, _Split>
@@ -127,12 +128,13 @@ fun _apply(function: Function, splittable: Dict<String, _Split>): Function
   fun fieldsOf(split: _Split): List<String>
     ret sort(keys(split.fieldLocals))
 
-  fun localOf(split: _Split, field: String): RValue
-    ret get(split.fieldLocals, field) ?? StructField(split.variable, field)
+  fun localOf(split: _Split, field: String): LValue
+    # The default is unreachable: this is only asked of a field of the split.
+    ret get(split.fieldLocals, field) ?? StackVariable(VoidType(), field)
 
   fun seeded(ops: Array<Operation>, split: _Split): Array<Operation>
     ret fold(fieldsOf(split), ops,
-        (acc, field) => push(acc,
+        (acc, field) => push<Operation>(acc,
             MoveOperation(Dict(), localOf(split, field), StructField(split.variable, field), false)))
 
   fun rewritten(ops: Array<Operation>, op: Operation, index: Int): Array<Operation>

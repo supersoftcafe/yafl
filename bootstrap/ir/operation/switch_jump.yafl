@@ -1,0 +1,42 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Goes on at the label of the case that has the value.
+class SwitchJumpOperation(saved: Dict<String, StackVariable>, condition: RValue, cases: List<SwitchCase>): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(condition)
+
+  fun branchTargets(): List<String>
+    ret map(cases, (switchCase) => switchCase.label)
+
+  # Its C ends `default: abort()`: an unlisted value never falls through.
+  fun fallsThrough(): Bool
+    ret false
+
+  fun rewritten(read: (:RValue): RValue, _place: (:LValue): LValue, relabel: (:String): String): Operation
+    ret with this(condition = read(condition),
+        cases = map(cases, (switchCase) => with switchCase(label = relabel(switchCase.label))))
+
+  # Default aborts: index 0 must never reach this dispatch (heap memory is
+  # zero-initialised, so 0 would be uninitialised state). Every valid resume
+  # point has a case; anything else is a compiler bug to fail fast on.
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    let casesC = join(map(cases,
+        (switchCase) => $"        case {switchCase.value}: goto {mangleName(switchCase.label)};"), "\n")
+    ret around(condition, "    switch (", $") \{\n{casesC}\n        default: abort();\n    }\n", cache)

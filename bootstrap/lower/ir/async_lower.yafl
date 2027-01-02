@@ -19,6 +19,7 @@ import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -37,8 +38,8 @@ let _completedParam = StackVariable(DataPointerType(false), "$completed_task")
 # Hot-path scratch variables, reused at every call site of one function: the
 # hot path has a single shared $asynccommon block, so one set is enough.
 let _scratchState = StackVariable(DataPointerType(false), "$sv_state")
-let _scratchTask: RValue = StackVariable(DataPointerType(false), "$sv_task")
-let _scratchDiscard: RValue = StackVariable(DataPointerType(false), "$sv_discard")
+let _scratchTask: LValue = StackVariable(DataPointerType(false), "$sv_task")
+let _scratchDiscard: LValue = StackVariable(DataPointerType(false), "$sv_discard")
 # The call-site index for $asynccommon.
 let _scratchCallId = StackVariable(IntType(32), "$sv_call_id")
 # The TASK_UNTAG'd task pointer for $asynccommon.
@@ -73,10 +74,7 @@ fun _convertReturnsForStateMachine(acc: Array<Operation>, ops: Array<Operation>,
     ret match(op)
       (returned: ReturnOperation) => pushAll<Operation>(stored(done, returned), completion)
       (:ReturnVoidOperation) => pushAll<Operation>(done, completion)
-      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => push(done,
-          op)
-      (:SwitchJumpOperation|NewObjectOperation|CallOperation|AwaitOperation|AbortOperation) => push(done, op)
-      (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => push(done, op)
+      () => push(done, op)
 
   fun [tail] walk(index: Int, done: Array<Operation>): Array<Operation>
     ret index < count ? walk(index + 1, converted(done, ops[index])) : done
@@ -110,9 +108,7 @@ fun _hotReturn(op: Operation, wrapped: CType): Operation
   ret match(op)
     (returned: ReturnOperation) => with returned(value = wrapValue(returned.value, wrapped))
     (call: CallOperation(musttail = *true)) => with call(resultType = wrapped)
-    (:CallOperation|LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation) => op
-    (:AssertNotTaskOperation|SwitchJumpOperation|NewObjectOperation|AwaitOperation|ReturnVoidOperation) => op
-    (:AbortOperation|PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => op
+    () => op
 
 
 # ══ per-pattern emit helpers ════════════════════════════════════════════════
@@ -125,7 +121,7 @@ fun _runtimeDiscard(name: String, arguments: List<NamedValue>): Operation
 # The task this function will fulfil: None → the base task_t by task_create;
 # a runtime subtype (task_obj, task_str) → its `<name>_create`; any other →
 # NewObject + task_init.
-fun _emitTaskAlloc(task: RValue, subtype: String|None): Array<Operation>
+fun _emitTaskAlloc(task: LValue, subtype: String|None): Array<Operation>
   fun created(name: String): Array<Operation>
     ret arrayOf<Operation>(MoveOperation(Dict(), task,
         RuntimeInvoke(name, NewStruct(listOf(NamedValue("self", NullPointer()))), DataPointerType(false)), false))
@@ -138,7 +134,7 @@ fun _emitTaskAlloc(task: RValue, subtype: String|None): Array<Operation>
 
 # State-machine cold-block tail: write idx, register fn$async on the
 # in-flight task (already a clean task_t pointer), return.
-fun _emitSuspendToAsync(indexField: RValue, index: Int, untaggedTask: RValue, function: String): Array<Operation>
+fun _emitSuspendToAsync(indexField: LValue, index: Int, untaggedTask: RValue, function: String): Array<Operation>
   let callback = GlobalFunction($"{function}$async", _stateParam, false, None, false, false)
   ret arrayOf<Operation>(MoveOperation(Dict(), indexField, IntegerConstant(index, 32), false),
       _runtimeDiscard("task_on_complete", listOf(NamedValue("task", untaggedTask), NamedValue("cb", callback))),
@@ -197,7 +193,7 @@ fun _opWrites(op: Operation): List<RValue>
 
 # An op's reads (by name) and writes (names), which never change between
 # passes: Python's rw_cache.
-class _ReadsWrites(reads: Dict<String, RValue>, writes: List<String>)
+class _ReadsWrites(reads: Dict<String, StackVariable>, writes: List<String>)
 
 # Each op's saved set: the locals live across it. Everything that does not
 # change between passes is built ONCE: the label index, the enclosing block of
@@ -219,27 +215,27 @@ fun _calculateSavedVars(function: Function): Function
   let readsWrites = Array<_ReadsWrites>(count,
       (index: Int) => _ReadsWrites(stackVarSet(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
 
-  fun savedAt(saved: Dict<Int, Dict<String, RValue>>, index: Int): Dict<String, RValue>
-    ret get(saved, index) ?? Dict<String, RValue>()
+  fun savedAt(saved: Dict<Int, Dict<String, StackVariable>>, index: Int): Dict<String, StackVariable>
+    ret get(saved, index) ?? Dict<String, StackVariable>()
 
   # `small`'s members not already in `big`, put into it: a member already
   # there is skipped, so an unchanged set keeps its structure.
-  fun addAll(big: Dict<String, RValue>, small: Dict<String, RValue>): Dict<String, RValue>
+  fun addAll(big: Dict<String, StackVariable>, small: Dict<String, StackVariable>): Dict<String, StackVariable>
     ret isEmpty(small) ? big
         : fold(values(small), big,
-            (acc, variable) => contains(acc, stackVarName(variable)) ? acc : put(acc, stackVarName(variable), variable))
+            (acc, variable) => contains(acc, variable.name) ? acc : put(acc, variable.name, variable))
 
   # Equal sets: the same size, and every member of one in the other.
-  fun sameVars(left: Dict<String, RValue>, right: Dict<String, RValue>): Bool
+  fun sameVars(left: Dict<String, StackVariable>, right: Dict<String, StackVariable>): Bool
     ret size(left) == size(right) && all(values(right), (variable) => contains(left, stackVarName(variable)))
 
   # Phi sources arriving on the edge from `predecessor`: the run of Phis at
   # the target.
-  fun phiSourcesInto(target: Int, predecessor: String): Dict<String, RValue>
-    fun arriving(acc: Dict<String, RValue>, source: PhiSource): Dict<String, RValue>
+  fun phiSourcesInto(target: Int, predecessor: String): Dict<String, StackVariable>
+    fun arriving(acc: Dict<String, StackVariable>, source: PhiSource): Dict<String, StackVariable>
       ret source.label == predecessor ? addAll(acc, stackVarSet(getLiveVars(source.value))) : acc
 
-    fun [tail] walk(index: Int, acc: Dict<String, RValue>): Dict<String, RValue>
+    fun [tail] walk(index: Int, acc: Dict<String, StackVariable>): Dict<String, StackVariable>
       if index >= count
         ret acc
       ret match(ops[index])
@@ -250,10 +246,10 @@ fun _calculateSavedVars(function: Function): Function
 
   # Python's saved_set_at: the target's saved set ∪ its reads — the few reads
   # go INTO the saved set.
-  fun savedSetAt(saved: Dict<Int, Dict<String, RValue>>, index: Int): Dict<String, RValue>
+  fun savedSetAt(saved: Dict<Int, Dict<String, StackVariable>>, index: Int): Dict<String, StackVariable>
     ret addAll(savedAt(saved, index), readsWrites[index].reads)
 
-  fun edgeIn(saved: Dict<Int, Dict<String, RValue>>, source: Int, target: Int): Dict<String, RValue>
+  fun edgeIn(saved: Dict<Int, Dict<String, StackVariable>>, source: Int, target: Int): Dict<String, StackVariable>
     ret addAll(savedSetAt(saved, target), phiSourcesInto(target, blockLabels[source]))
 
   # saved(op) = (edge-in of the fall-through/Jump successor ∪ edge-in of the
@@ -262,17 +258,17 @@ fun _calculateSavedVars(function: Function): Function
   # loop whose back-edge Jump is the function's final op (the array-ctor fill
   # inlined into a tail position), so nothing loop-carried was saved across a
   # park inside it.
-  fun calc(saved: Dict<Int, Dict<String, RValue>>, index: Int): Dict<String, RValue>
+  fun calc(saved: Dict<Int, Dict<String, StackVariable>>, index: Int): Dict<String, StackVariable>
     let next = match(ops[index])
       (jump: JumpOperation) => match(get(labels, jump.name))
         (target: Int) => edgeIn(saved, index, target)
-        () => Dict<String, RValue>()
-      () => index >= count - 1 ? Dict<String, RValue>() : edgeIn(saved, index, index + 1)
+        () => Dict<String, StackVariable>()
+      () => index >= count - 1 ? Dict<String, StackVariable>() : edgeIn(saved, index, index + 1)
     let taken = match(ops[index])
       (jump: JumpIfOperation) => match(get(labels, jump.label))
         (target: Int) => edgeIn(saved, index, target)
-        () => Dict<String, RValue>()
-      () => Dict<String, RValue>()
+        () => Dict<String, StackVariable>()
+      () => Dict<String, StackVariable>()
     ret fold(readsWrites[index].writes, addAll(next, taken),
         (live, name) => contains(live, name) ? remove(live, name) : live)
 
@@ -281,20 +277,21 @@ fun _calculateSavedVars(function: Function): Function
   # information back one op per pass, O(ops^2) op-visits. Same monotone
   # transfer functions, same least fixed point. Sweeps repeat until one
   # changes nothing (Python's `iterate`).
-  fun [tail] sweep(saved: Dict<Int, Dict<String, RValue>>, index: Int, changed: Bool): Dict<Int, Dict<String, RValue>>
+  fun [tail] sweep(saved: Dict<Int, Dict<String, StackVariable>>, index: Int,
+      changed: Bool): Dict<Int, Dict<String, StackVariable>>
     if index < 0
       ret changed ? sweep(saved, count - 1, false) : saved
     let now = calc(saved, index)
     let same = sameVars(savedAt(saved, index), now)
     ret sweep(same ? saved : put(saved, index, now), index - 1, changed || !same)
 
-  let initial = fold(ops, (saved = Dict<Int, Dict<String, RValue>>(), index = 0),
-      (acc, op) => (saved = isEmpty(op.opSavedVars) ? acc.saved : put(acc.saved, acc.index, op.opSavedVars),
+  let initial = fold(ops, (saved = Dict<Int, Dict<String, StackVariable>>(), index = 0),
+      (acc, op) => (saved = isEmpty(op.savedVariables()) ? acc.saved : put(acc.saved, acc.index, op.savedVariables()),
           index = acc.index + 1)).saved
   let saved = sweep(initial, count - 1, false)
   # Each op carries its own live set as the fixpoint left it.
   ret with function(operations = Array<Operation>(count,
-      (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))))
+      (index: Int) => ops[index] |> (op) => op.withSavedVariables(savedAt(saved, index))))
 
 
 # ══ basic blocks ════════════════════════════════════════════════════════════
@@ -302,16 +299,14 @@ fun _calculateSavedVars(function: Function): Function
 # A block: its name (the label placed after its terminal park), its ops (the
 # park last), the locals that must be saved across the park, and the
 # register that receives the park's result.
-class _BasicBlock(name: String, ops: Array<Operation>, live: Dict<String, RValue>, result: RValue|None)
+class _BasicBlock(name: String, ops: Array<Operation>, live: Dict<String, StackVariable>, result: LValue|None)
 
 # Parks: a call that may suspend, or an Await.
 fun _isSplitter(op: Operation): Bool
   ret match(op)
-    (call: CallOperation) => maySuspend(call)
+    (call: CallOperation) => call.maySuspend()
     (:AwaitOperation) => true
-    (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => false
-    (:SwitchJumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => false
-    (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => false
+    () => false
 
 # The liveness-annotated ops partitioned after each park, and how many blocks
 # there are (Lists keep no length). Block i is named cont$i; its live set is
@@ -320,8 +315,8 @@ fun _createBasicBlocks(function: Function): (blocks: List<_BasicBlock>, count: I
   fun made(index: Int, ops: Array<Operation>): _BasicBlock
     let last = lastOf(ops)
     let live = match(last)
-      (op: Operation) => op.opSavedVars
-      () => Dict<String, RValue>()
+      (op: Operation) => op.savedVariables()
+      () => Dict<String, StackVariable>()
     let result = match(last)
       (call: CallOperation) => call.register
       (awaited: AwaitOperation) => awaited.register
@@ -423,7 +418,7 @@ fun _buildInterference(sequences: List<Array<Operation>>, frameNames: List<Strin
         (acc, name) => contains(previous, name) ? acc : fold(names, acc, (linked, other) => link(linked, name, other)))
 
   fun interfered(acc: _Interference, op: Operation): _Interference
-    let liveOut = filter(keys(op.opSavedVars), (name) => contains(acc.graph, name))
+    let liveOut = filter(keys(op.savedVariables()), (name) => contains(acc.graph, name))
     let writes = Set(map(_opWrites(op), stackVarName))
     let liveIn = union(filter(Set(map(_opReads(op), stackVarName)), (name) => contains(acc.graph, name)),
         filter(liveOut, (name) => !contains(writes, name)))
@@ -540,12 +535,12 @@ fun _computeFrameLayout(smBlocks: List<_BasicBlock>, hotBlocks: List<_BasicBlock
 # $state parameter. Hardcoding one base read a never-written $state in the hot
 # path's save block (uninit_check caught it).
 
-fun _arrayElement(state: RValue, stateName: String, index: Int): RValue
+fun _arrayElement(state: RValue, stateName: String, index: Int): LValue
   ret ObjectField(DataPointerType(false), state, stateName, "array", IntegerConstant(index, 32), false, false)
 
 # A frame local: its slot in the trailing pointer array, its shared inline
 # slot, or else a plain named field.
-fun _stateField(name: String, fieldType: CType, state: RValue, stateName: String, layout: _FrameLayout): RValue
+fun _stateField(name: String, fieldType: CType, state: RValue, stateName: String, layout: _FrameLayout): LValue
   ret match(get(layout.pointerSlots, name))
     (index: Int) => _arrayElement(state, stateName, index)
     () => match(get(layout.inlineSlots, name))
@@ -568,7 +563,7 @@ fun _storeVar(variable: RValue, state: RValue, stateName: String, layout: _Frame
         _stateField(stackVarName(variable), variable.getType(), state, stateName, layout), variable, false))
 
 # state → local; a decomposed struct is rebuilt from its array elements.
-fun _loadVar(variable: RValue, state: RValue, stateName: String, layout: _FrameLayout): Array<Operation>
+fun _loadVar(variable: LValue, state: RValue, stateName: String, layout: _FrameLayout): Array<Operation>
   ret match(get(layout.decomposed, stackVarName(variable)))
     (base: Int) => arrayOf<Operation>(MoveOperation(Dict(), variable,
         _rebuilt(variable.getType(), state, stateName, base).value, false))
@@ -611,12 +606,12 @@ fun _expandSyncCall(call: CallOperation, wrapName: String): _Expansion
     let checked = arrayOf<Operation>(with call(register = receiver),
         AssertNotTaskOperation(Dict(), isTaskParam(receiver, wrapped)))
     let ops = match(call.register)
-      (register: RValue) => push<Operation>(checked,
+      (register: LValue) => push<Operation>(checked,
           MoveOperation(Dict(), register, unwrapValue(receiver, resultType), false))
       () => checked
     ret _Expansion(ops, listOf(StructMember(wrapName, wrapped)))
 
-  fun kept(register: RValue): _Expansion
+  fun kept(register: LValue): _Expansion
     let resultType = register.getType()
     ret eqCgType(wrapReturnType(resultType), resultType)
         ? _Expansion(arrayOf<Operation>(call, AssertNotTaskOperation(Dict(), isTaskParam(register, resultType))),
@@ -624,7 +619,7 @@ fun _expandSyncCall(call: CallOperation, wrapName: String): _Expansion
         : received(resultType)
 
   ret match(call)
-    (:CallOperation(register = register: RValue)) => kept(register)
+    (:CallOperation(register = register: LValue)) => kept(register)
     (:CallOperation(resultType = resultType: CType)) if !(resultType is VoidType) => received(resultType)
     () => _Expansion(arrayOf<Operation>(call), List()) # void: nothing comes back to check
 
@@ -642,7 +637,7 @@ fun _expandSyncCalls(function: Function): Function
 
   fun expanded(acc: _SyncExpanding, op: Operation): _SyncExpanding
     ret match(op)
-      (call: CallOperation(musttail = *false)) if isSync(call) => _expandSyncCall(call, wrapName(call, acc.index))
+      (call: CallOperation(musttail = *false)) if call.isSync() => _expandSyncCall(call, wrapName(call, acc.index))
           |> (expansion) => with acc(ops = pushAll<Operation>(acc.ops, expansion.ops),
               variables = concat(acc.variables, expansion.variables), index = acc.index + 1)
       () => with acc(ops = push<Operation>(acc.ops, op), index = acc.index + 1)
@@ -720,7 +715,7 @@ fun _unrollMusttailForStateMachine(function: Function): Function
     let temporary = StackVariable(resultType, $"$musttail$ret${acc.counter}")
     let plain = with call(register = temporary, musttail = false)
     let returned = ReturnOperation(Dict(), temporary)
-    if isSync(plain)
+    if plain.isSync()
       let expansion = _expandSyncCall(plain, $"$syncwrap${temporary.name}")
       ret with acc(ops = push<Operation>(pushAll<Operation>(acc.ops, expansion.ops), returned),
           variables = concat(acc.variables, prepend(StructMember(temporary.name, resultType), expansion.variables)))
@@ -794,20 +789,20 @@ class _HotPath(ops: Array<Operation>, wrapFields: List<StructMember>)
 # safety: the prologue zero-inits each that is not a parameter, because a
 # cold block at site N may fire before a local live only at later sites is
 # assigned. The caller initialised the parameters.
-fun _allStateVars(blocks: List<_BasicBlock>): List<RValue>
-  fun noted(acc: (variables: List<RValue>, seen: Set<String>),
-      variable: RValue): (variables: List<RValue>, seen: Set<String>)
+fun _allStateVars(blocks: List<_BasicBlock>): List<StackVariable>
+  fun noted(acc: (variables: List<StackVariable>, seen: Set<String>),
+      variable: StackVariable): (variables: List<StackVariable>, seen: Set<String>)
     let name = stackVarName(variable)
     ret contains(acc.seen, name) ? acc : (variables = append(acc.variables, variable), seen = add(acc.seen, name))
 
-  fun blockNoted(acc: (variables: List<RValue>, seen: Set<String>),
-      block: _BasicBlock): (variables: List<RValue>, seen: Set<String>)
+  fun blockNoted(acc: (variables: List<StackVariable>, seen: Set<String>),
+      block: _BasicBlock): (variables: List<StackVariable>, seen: Set<String>)
     let live = fold(sortedStackVars(block.live), acc, noted)
     ret match(block.result)
       (result: StackVariable) => noted(live, result)
       () => live
 
-  ret fold(_nonTerminal(blocks), (variables = List<RValue>(), seen = Set<String>()), blockNoted).variables
+  ret fold(_nonTerminal(blocks), (variables = List<StackVariable>(), seen = Set<String>()), blockNoted).variables
 
 fun _createHotPathFunc(function: Function, stateName: String, subtype: String|None, blocks: List<_BasicBlock>,
     layout: _FrameLayout): Function
@@ -816,7 +811,7 @@ fun _createHotPathFunc(function: Function, stateName: String, subtype: String|No
   let nonTerminal = _nonTerminal(blocks)
   let parameters = Set(map(structFieldsOrEmpty(function.parameters), (field) => field.name))
   let prologue = fold(_allStateVars(blocks), Array<Operation>(),
-      (ops: Array<Operation>, variable: RValue) => contains(parameters, stackVarName(variable)) ? ops
+      (ops: Array<Operation>, variable: StackVariable) => contains(parameters, stackVarName(variable)) ? ops
           : push<Operation>(ops, MoveOperation(Dict(), variable, _zeroVal(variable.getType()), false)))
 
   # The IS_TASK guard after site `index`; call ids are 1-based, because a
@@ -843,7 +838,7 @@ fun _createHotPathFunc(function: Function, stateName: String, subtype: String|No
   # one is received in $wrap$<index>, checked, and unwrapped on the sync path.
   # Python tests `wrapped is not result_type`: the wrap returns its input for
   # pass-through shapes, so structural inequality is the faithful port.
-  fun valuedSite(acc: _HotPath, block: _BasicBlock, call: CallOperation, register: RValue, index: Int): _HotPath
+  fun valuedSite(acc: _HotPath, block: _BasicBlock, call: CallOperation, register: LValue, index: Int): _HotPath
     let resultType = register.getType()
     let wrapped = wrapReturnType(resultType)
     if eqCgType(wrapped, resultType)
@@ -869,14 +864,11 @@ fun _createHotPathFunc(function: Function, stateName: String, subtype: String|No
   fun site(acc: _HotPath, block: _BasicBlock, index: Int): _HotPath
     ret match(lastOf(block.ops))
       (awaited: AwaitOperation) => awaitSite(acc, block, awaited, index)
-      (call: CallOperation(register = register: RValue)) => valuedSite(acc, block, call, register, index)
+      (call: CallOperation(register = register: LValue)) => valuedSite(acc, block, call, register, index)
       (call: CallOperation(resultType = discarded: CType)) => discardedSite(acc, block, call, discarded, index)
       # Truly void: it cannot be a task; only the Returns inside need converting.
       (:CallOperation) => with acc(ops = _hotBlockOps(acc.ops, block, true, result))
       # Every block but the last ends in a park.
-      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => acc
-      (:SwitchJumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => acc
-      (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => acc
       () => acc
 
   # A proven-sync function that reaches $asynccommon has had its contract
@@ -897,7 +889,7 @@ fun _createHotPathFunc(function: Function, stateName: String, subtype: String|No
   fun saved(acc: (ops: Array<Operation>, index: Int), block: _BasicBlock): (ops: Array<Operation>, index: Int)
     let ops = push<Operation>(acc.ops, LabelOperation(Dict(), $"$save${acc.index}"))
         |> (built) => fold(sortedStackVars(block.live), built,
-            (stores: Array<Operation>, variable: RValue) => pushAll<Operation>(stores,
+            (stores: Array<Operation>, variable: StackVariable) => pushAll<Operation>(stores,
                 _storeVar(variable, _scratchState, stateName, layout)))
         |> (built) => push<Operation>(built, JumpOperation(Dict(), "$save$done"))
     ret (ops = ops, index = acc.index + 1)
@@ -1089,16 +1081,16 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
   # Received in $sm_wrap$<index> in its wrapped shape (a discarded result
   # still needs the check, and the right C cast for the sret ABI); unwrapped
   # into `register` on the sync edge when there is one.
-  fun receivedSite(acc: _Machine, call: CallOperation, checkType: CType, register: RValue|None, saves: Array<Operation>,
+  fun receivedSite(acc: _Machine, call: CallOperation, checkType: CType, register: LValue|None, saves: Array<Operation>,
       index: Int): _Machine
     let receiver = StackVariable(checkType, $"$sm_wrap${index}")
     let unwrap: Operation|None = match(register)
-      (target: RValue) => MoveOperation(Dict(), target, unwrapValue(receiver, target.getType()), false)
+      (target: LValue) => MoveOperation(Dict(), target, unwrapValue(receiver, target.getType()), false)
       () => None
     ret checkedSite(with acc(wrapFields = append(acc.wrapFields, StructMember(receiver.name, checkType))),
         with call(register = receiver), receiver, checkType, unwrap, saves, index)
 
-  fun valuedSite(acc: _Machine, call: CallOperation, register: RValue, saves: Array<Operation>, index: Int): _Machine
+  fun valuedSite(acc: _Machine, call: CallOperation, register: LValue, saves: Array<Operation>, index: Int): _Machine
     let resultType = register.getType()
     let wrapped = wrapReturnType(resultType)
     ret eqCgType(wrapped, resultType) ? checkedSite(acc, call, register, wrapped, None, saves, index)
@@ -1111,21 +1103,18 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
     let body = with acc(ops = _convertReturnsForStateMachine(acc.ops, block.ops, size(block.ops) - 1, myTaskField,
         result, subtype))
     let saves = fold(sortedStackVars(block.live), Array<Operation>(),
-        (stores: Array<Operation>, variable: RValue) => contains(bodyDefs, stackVarName(variable))
+        (stores: Array<Operation>, variable: StackVariable) => contains(bodyDefs, stackVarName(variable))
             ? pushAll<Operation>(stores, _storeVar(variable, _stateParam, stateName, layout))
             : stores)
     ret match(lastOf(block.ops))
       (awaited: AwaitOperation) => awaitSite(body, awaited, saves, index)
-      (call: CallOperation(register = register: RValue)) => valuedSite(body, call, register, saves, index)
+      (call: CallOperation(register = register: LValue)) => valuedSite(body, call, register, saves, index)
       (call: CallOperation(resultType = discarded: CType)) => receivedSite(body, call, wrapReturnType(discarded), None,
           saves, index)
       # Void: nothing to test; the resume point follows the call.
       (call: CallOperation) => with body(ops = push<Operation>(push<Operation>(body.ops, call),
           LabelOperation(Dict(), $"$resume${index}")))
       # Every block but the last ends in a park.
-      (:LabelOperation|MoveOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => acc
-      (:SwitchJumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ReturnOperation) => acc
-      (:PhiOperation|ProfileEnterOperation|ProfileLeaveOperation) => acc
       () => acc
 
   # Case index+1 completes block index's park: reload the site's live set,
@@ -1133,7 +1122,7 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
   fun dispatchCase(acc: (ops: Array<Operation>, index: Int), block: _BasicBlock): (ops: Array<Operation>, index: Int)
     let loaded = push<Operation>(acc.ops, LabelOperation(Dict(), $"$case${acc.index + 1}"))
         |> (built) => fold(sortedStackVars(block.live), built,
-            (loads: Array<Operation>, variable: RValue) => pushAll<Operation>(loads,
+            (loads: Array<Operation>, variable: StackVariable) => pushAll<Operation>(loads,
                 _loadVar(variable, _stateParam, stateName, layout)))
     let extracted = match(block.result)
       (register: StackVariable) => push<Operation>(loaded,
@@ -1148,7 +1137,7 @@ fun _createStateMachineFunc(function: Function, stateName: String, subtype: Stri
   # activation.
   fun entryCase(ops: Array<Operation>): Array<Operation>
     fun loadedOnce(acc: (ops: Array<Operation>, loaded: Set<String>),
-        variable: RValue): (ops: Array<Operation>, loaded: Set<String>)
+        variable: StackVariable): (ops: Array<Operation>, loaded: Set<String>)
       let name = stackVarName(variable)
       ret contains(acc.loaded, name) ? acc
           : (ops = pushAll<Operation>(acc.ops, _loadVar(variable, _stateParam, stateName, layout)),
@@ -1210,14 +1199,14 @@ fun _pruneUnreachablePhiSources(ops: Array<Operation>): Array<Operation>
     if length(acc.current) == 0
       ret acc.predecessors
     ret match(acc.previous)
-      (previous: Operation) if fallsThrough(previous) => added(acc.predecessors, label, acc.current)
+      (previous: Operation) if previous.fallsThrough() => added(acc.predecessors, label, acc.current)
       () => acc.predecessors
 
   # The branch edges out of the current block.
   fun branched(acc: _Edges, op: Operation): Dict<String, Set<String>>
     if length(acc.current) == 0
       ret acc.predecessors
-    ret fold(branchTargets(op), acc.predecessors, (edges, target) => added(edges, target, acc.current))
+    ret fold(op.branchTargets(), acc.predecessors, (edges, target) => added(edges, target, acc.current))
 
   fun edged(acc: _Edges, op: Operation): _Edges
     ret match(op)
@@ -1259,7 +1248,7 @@ fun _hasParkingLoop(ops: Array<Operation>): Bool
     if index >= size(ops)
       ret false
     let op = ops[index]
-    if any(branchTargets(op), (name) => (get(labels, name) ?? parks) < parks)
+    if any(op.branchTargets(), (name) => (get(labels, name) ?? parks) < parks)
       ret true
     let marked = match(op)
       (label: LabelOperation) => put(labels, label.name, parks)
@@ -1353,8 +1342,8 @@ fun _zeroInitUnwrittenSaves(function: Function): Function
   let entry = computeEntrySets(function)
 
   # A Move of a local not yet written into a field of $state.
-  fun noted(acc: (offenders: Dict<String, RValue>, index: Int),
-      op: Operation): (offenders: Dict<String, RValue>, index: Int)
+  fun noted(acc: (offenders: Dict<String, StackVariable>, index: Int),
+      op: Operation): (offenders: Dict<String, StackVariable>, index: Int)
     let offenders = match(get(entry, acc.index), op)
       (written: Set<String>,
           :MoveOperation(target = :ObjectField(pointer = state: StackVariable),
@@ -1363,11 +1352,11 @@ fun _zeroInitUnwrittenSaves(function: Function): Function
       () => acc.offenders
     ret (offenders = offenders, index = acc.index + 1)
 
-  let offenders = fold(function.operations, (offenders = Dict<String, RValue>(), index = 0), noted).offenders
+  let offenders = fold(function.operations, (offenders = Dict<String, StackVariable>(), index = 0), noted).offenders
   if isEmpty(offenders)
     ret function
   let inits = fold(sortedStackVars(offenders), Array<Operation>(),
-      (ops: Array<Operation>, variable: RValue) => push<Operation>(ops,
+      (ops: Array<Operation>, variable: StackVariable) => push<Operation>(ops,
           MoveOperation(Dict(), variable, _zeroVal(variable.getType()), false)))
   ret with function(operations = pushAll<Operation>(inits, function.operations))
 
@@ -1376,10 +1365,10 @@ fun _zeroInitUnwrittenSaves(function: Function): Function
 # so the sets mean nothing further — and read as saves they made a
 # construction's first store publish its own object (fast_stores).
 fun _withoutSavedVars(function: Function): Function
-  if !any(function.operations, (op) => !isEmpty(op.opSavedVars))
+  if !any(function.operations, (op) => !isEmpty(op.savedVariables()))
     ret function
   ret with function(operations = map(function.operations,
-      (op) => isEmpty(op.opSavedVars) ? op : with op(opSavedVars = Dict())))
+      (op) => isEmpty(op.savedVariables()) ? op : op.withSavedVariables(Dict())))
 
 
 # ══ the driver ══════════════════════════════════════════════════════════════

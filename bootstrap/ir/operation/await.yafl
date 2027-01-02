@@ -1,0 +1,36 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Realises a deferred call's result: the suspension point the call no longer
+# is. source holds the result as returned (task-carrying shape), which
+# the collector reads as a reference to its task (gc_ref, yafl.h). Parks on
+# the task while still running, else takes the value into register.
+# Lives only inside async_lower; never reaches C.
+# returned: it realises for a Return of the whole value, so the hot path
+# hands source to the caller unawaited (the state machine, whose task
+# the caller already holds, parks as usual).
+class AwaitOperation(saved: Dict<String, StackVariable>, register: LValue, source: RValue, returned: Bool): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(source)
+
+  fun targets(): List<LValue>
+    ret listOf(register)
+
+  fun rewritten(read: (:RValue): RValue, place: (:LValue): LValue, _relabel: (:String): String): Operation
+    ret with this(register = place(register), source = read(source))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret (text = "", cache = cache) # unreachable: async_lower replaces every Await

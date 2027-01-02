@@ -14,6 +14,7 @@ import System::Containers
 import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -39,7 +40,7 @@ fun _coalesceCopies(function: Function): Function
   let ops = function.operations
   # Read counts; saved_vars count as reads.
   let reads = fold(ops, Dict<String, Int>(),
-      (counts, op) => fold(values(op.opSavedVars), fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount),
+      (counts, op) => fold(values(op.savedVariables()), fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount),
           countLocal))
 
   fun named(param: RValue, name: String): Bool
@@ -93,7 +94,7 @@ fun _coalesceCopies(function: Function): Function
   fun isBoundary(op: Operation): Bool
     ret match(op)
       (:LabelOperation) => true
-      () => !fallsThrough(op) || !isEmpty(branchTargets(op))
+      () => !op.fallsThrough() || !isEmpty(op.branchTargets())
 
   # The kept ops with their renames applied, less each removed non-self
   # copy's SOURCE local.

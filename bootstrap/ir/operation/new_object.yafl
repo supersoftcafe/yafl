@@ -1,0 +1,42 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Codegen::Tools
+import Bootstrap::Interfaces
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+import Bootstrap::StdlibCandidates
+
+# Creates an object of a class. `size` is the number of values in its array field, if it has one. With `pinned` the
+# garbage collector cannot move it from the start.
+class NewObjectOperation(saved: Dict<String, StackVariable>, name: String, register: LValue, size: RValue|None,
+    pinned: Bool): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOfSome(size)
+
+  fun targets(): List<LValue>
+    ret listOf(register)
+
+  fun rewritten(read: (:RValue): RValue, place: (:LValue): LValue, _relabel: (:String): String): Operation
+    ret with this(register = place(register), size = size ?> (present: RValue) => read(present))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    let isPinned = pinned ? "true" : "false"
+    ret match(size)
+      (present: RValue) => present.toC(cache)
+          |> (sizeC) => register.toCStore(sizeC.cache,
+              $"array_create(obj_{mangleName(name)}, {sizeC.text}, {isPinned})")
+      () => register.toCStore(cache, $"object_new(obj_{mangleName(name)}, {isPinned})")
+
+  fun ownReferences(): References
+    ret References(Set(), add(Set<String>(), name), Set())

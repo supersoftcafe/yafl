@@ -21,6 +21,7 @@ import System::Containers
 import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -55,8 +56,8 @@ fun _withoutUnusedLocals(function: Function): Function
 
   fun mentioned(names: Set<String>, op: Operation): Set<String>
     ret fold(allParams(op), names, (acc, param) => fold(flatten(param, true), acc, addLocal))
-        |> (reads) => fold(values(op.opSavedVars), reads, addLocal)
-        |> (saved) => fold(targets(op), saved, addLocal)
+        |> (reads) => fold(values(op.savedVariables()), reads, addLocal)
+        |> (saved) => fold(op.targets(), saved, addLocal)
 
   let used = fold(function.operations,
       fold(structFieldsOrEmpty(function.parameters), Set<String>(), (names, field) => add(names, field.name)),
@@ -95,7 +96,7 @@ fun _simplifyControlFlow(function: Function): Function
 
   # Remove labels that no jump targets any more.
   let ops = fixpoint(function.operations)
-  let referenced = fold(ops, Set<String>(), (labels, op) => fold(branchTargets(op), labels, add))
+  let referenced = fold(ops, Set<String>(), (labels, op) => fold(op.branchTargets(), labels, add))
   ret with function(operations = filter(ops, (op) => match(op)
     (label: LabelOperation) => contains(referenced, label.name)
     () => true))

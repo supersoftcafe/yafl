@@ -1,0 +1,28 @@
+# The Python compiler's version is in codegen/ops.py.
+namespace Bootstrap::Ir::Operation
+
+import System
+import System::Containers
+
+import Bootstrap::Interfaces
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Ir::Value
+
+# Follows a call proven sync: its result must not be a task. Aborts in a
+# debug build, compiled away in an optimised one (YAFL_ASSERT_NOT_TASK).
+class AssertNotTaskOperation(saved: Dict<String, StackVariable>, condition: RValue): Operation
+  fun savedVariables(): Dict<String, StackVariable>
+    ret saved
+
+  fun withSavedVariables(variables: Dict<String, StackVariable>): Operation
+    ret with this(saved = variables)
+
+  fun reads(): List<RValue>
+    ret listOf(condition)
+
+  fun rewritten(read: (:RValue): RValue, _place: (:LValue): LValue, _relabel: (:String): String): Operation
+    ret with this(condition = read(condition))
+
+  fun toC(cache: TypeCache): (text: String, cache: TypeCache)
+    ret around(condition, "    YAFL_ASSERT_NOT_TASK(", ");\n", cache)

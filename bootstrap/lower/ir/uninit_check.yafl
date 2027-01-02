@@ -12,8 +12,10 @@ namespace Bootstrap::Lower::Ir::UninitCheck
 import System
 import System::Containers
 
+import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -40,13 +42,13 @@ fun computeEntrySets(function: Function): Dict<Int, Set<String>>
 
   # The branch targets first, then the fall-through.
   fun successors(op: Operation, index: Int): List<Int>
-    let targets = fold(branchTargets(op), List<Int>(), (found, target) => match(get(labels, target))
+    let targets = fold(op.branchTargets(), List<Int>(), (found, target) => match(get(labels, target))
       (at: Int) => append(found, at)
       () => found)
-    ret fallsThrough(op) && index + 1 < size(ops) ? append(targets, index + 1) : targets
+    ret op.fallsThrough() && index + 1 < size(ops) ? append(targets, index + 1) : targets
 
   fun isBranchTarget(op: Operation, successor: Int): Bool
-    ret any(branchTargets(op), (target) => match(get(labels, target))
+    ret any(op.branchTargets(), (target) => match(get(labels, target))
       (at: Int) => at == successor
       () => false)
 
@@ -110,13 +112,13 @@ fun _reads(op: Operation): List<String>
     () => stackVarNames(opGetLiveVars(op).reads)
 
 fun _writes(op: Operation): List<String>
-  ret stackVarNames(targets(op))
+  ret stackVarNames(asValues(op.targets()))
 
 # opGetLiveVars does not report IfTask's task_lhs / call_id_lhs: they land
 # only on the branch taken.
 fun _branchOnlyWrites(op: Operation): List<String>
   ret match(op)
-    (task: IfTaskOperation) => stackVarNames(listOf(task.taskLhs, task.callIdLhs))
+    (task: IfTaskOperation) => stackVarNames(listOf<RValue>(task.taskLhs, task.callIdLhs))
     () => List()
 
 
@@ -162,7 +164,7 @@ fun _checkPhiSources(function: Function, entry: Dict<Int, Set<String>>): List<St
   # control here if it wasn't a terminator, with exit set entry[i-1] |
   # writes(prev).
   fun fallEdge(edges: List<_PhiEdge>, current: String, label: LabelOperation, index: Int): List<_PhiEdge>
-    if !contains(phiBlocks, label.name) || length(current) == 0 || index == 0 || !fallsThrough(ops[index - 1])
+    if !contains(phiBlocks, label.name) || length(current) == 0 || index == 0 || !ops[index - 1].fallsThrough()
       ret edges
     ret match(get(entry, index - 1))
       (names: Set<String>) => append(edges, _PhiEdge(current, label.name, fold(_writes(ops[index - 1]), names, add)))
@@ -173,7 +175,7 @@ fun _checkPhiSources(function: Function, entry: Dict<Int, Set<String>>): List<St
       ret edges
     ret match(get(entry, index))
       (names: Set<String>) => fold(_writes(op), names, add)
-          |> (exit) => fold(branchTargets(op), edges,
+          |> (exit) => fold(op.branchTargets(), edges,
               (found, target) => contains(phiBlocks, target) ? append(found, _PhiEdge(current, target, exit)) : found)
       () => edges
 

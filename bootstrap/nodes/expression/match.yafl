@@ -17,6 +17,7 @@ import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::GenerateStmt
 import Bootstrap::Frontend::MatchCoverage
 import Bootstrap::Interfaces
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::Value
@@ -216,7 +217,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
     fun finish(emission: ArmEmission): OperationBundle
       let label = LabelOperation(Dict(), _matchEndLabel)
 
-      fun joined(value: RValue): OperationBundle
+      fun joined(value: LValue): OperationBundle
         if isEmpty(emission.armResults)
           let abort = AbortOperation(Dict(), "unreachable match join: every arm transferred control")
           ret bundleJoin(emission.bundle, bundleOps(arrayOf<Operation>(label, abort)))
@@ -227,7 +228,7 @@ class MatchExpression(lineRef: LineRef, subject: Expression, arms: List<MatchArm
         ret bundleJoin(emission.bundle, bundleFull(listOf<RValue>(value), arrayOf<Operation>(label, phi), value))
 
       ret match(result)
-        (value: RValue) => joined(value)
+        (value: LValue) => joined(value)
         () => bundleJoin(emission.bundle, bundleOp1(label))
 
     let arms = fold(this.arms, (index = 0, emission = _emAdd(_emptyEmit, subject)),
@@ -518,7 +519,7 @@ enum MatchStep
   # members): each entry's stages in turn, the first to pass joining the
   # others, and `bsTarget`, if the pattern binds, defined once by a Phi over
   # the entries' values. None passing falls through to the next arm.
-  enum BranchStep(bsEntries: List<Entry>, bsTarget: RValue|None)
+  enum BranchStep(bsEntries: List<Entry>, bsTarget: LValue|None)
 
 fun _emStep(st: ArmEmission, s: MatchStep, label: String, nextLabel: String): ArmEmission
   fun test(computed: ArmEmission, guards: List<RValue>|None): ArmEmission
@@ -562,7 +563,7 @@ fun _emStep(st: ArmEmission, s: MatchStep, label: String, nextLabel: String): Ar
         (acc, e) => (k = acc.k + 1, st = emEntry(acc.st, e, label, acc.k, joinLabel))).st
     let joined = _emOp1(_emOp1(entered, JumpOperation(Dict(), nextLabel)), LabelOperation(Dict(), joinLabel))
     ret match(bs.bsTarget)
-      (target: RValue) => _emAdd(joined,
+      (target: LValue) => _emAdd(joined,
           OperationBundle(listOf<RValue>(target),
               arrayOf<Operation>(PhiOperation(Dict(), target, entrySources(bs.bsEntries, label))), None, List(),
               List()))
@@ -650,7 +651,7 @@ fun _patternSteps(p: MatchPattern, value: RValue, valueType: TypeSpec, resolver:
               None, List(), List()), bindingScopeAt(p, bt, resolver))
       () => None
 
-  fun patVar(bt: TypeSpec): RValue
+  fun patVar(bt: TypeSpec): LValue
     ret StackVariable(bt.generate(resolver), patUniqueName(p))
 
   # Through the union's representation — one entry tested and bound, several

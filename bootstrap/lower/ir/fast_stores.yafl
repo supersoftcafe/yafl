@@ -44,6 +44,7 @@ import System::Containers
 import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Value
 import Bootstrap::Lower::Ir::Escapes
@@ -83,7 +84,7 @@ fun _step(op: Operation, fresh: Set<String>): Set<String>
   # opGetLiveVars, so it needs naming here.
   fun written(): List<RValue>
     ret match(op)
-      (task: IfTaskOperation) => concat(listOf(task.taskLhs), listOf(task.callIdLhs))
+      (task: IfTaskOperation) => listOf<RValue>(task.taskLhs, task.callIdLhs)
       () => opGetLiveVars(op).writes
 
   fun removeLocal(names: Set<String>, param: RValue): Set<String>
@@ -130,8 +131,8 @@ fun _arriving(ops: Array<Operation>, universe: Set<String>): Dict<String, Set<St
   fun sweepOp(arriving: Dict<String, Set<String>>, op: Operation,
       entered: Set<String>): (fact: Set<String>, arriving: Dict<String, Set<String>>)
     let after = _step(op, entered)
-    ret (fact = fallsThrough(op) ? after : universe, # unreachable until the next Label
-        arriving = fold(branchTargets(op), arriving, (known, target) => narrowed(known, target, after)))
+    ret (fact = op.fallsThrough() ? after : universe, # unreachable until the next Label
+        arriving = fold(op.branchTargets(), arriving, (known, target) => narrowed(known, target, after)))
 
   fun sweep(arriving: Dict<String, Set<String>>): Dict<String, Set<String>>
     ret fold(ops, (fact = Set<String>(), arriving = arriving), # function entry owns nothing
@@ -188,5 +189,5 @@ fun _rewrite(function: Function, addProven: Bool): Function
   let rewritten = fold(ops, (ops = Array<Operation>(), fact = Set<String>()),
       (acc, op) => _entered(op, acc.fact, arriving)
           |> (entered) => (ops = push(acc.ops, decided(op, entered)),
-              fact = fallsThrough(op) ? _step(op, entered) : universe))
+              fact = op.fallsThrough() ? _step(op, entered) : universe))
   ret with function(operations = rewritten.ops)

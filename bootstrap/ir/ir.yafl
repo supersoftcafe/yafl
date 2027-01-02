@@ -13,6 +13,7 @@ import System::Containers
 
 import Bootstrap::Codegen::Tools
 import Bootstrap::Interfaces
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -92,7 +93,7 @@ fun toCImplement(function: Function, cache: TypeCache): (text: String, cache: Ty
   let variables = _declareVars(structFieldsOrEmpty(function.stackVariables), "    ", ";\n", cache)
   let prototype = _prototype(function, variables.cache)
   fun emitted(acc: (text: String, cache: TypeCache), op: Operation): (text: String, cache: TypeCache)
-    let opC = opToC(op, acc.cache)
+    let opC = op.toC(acc.cache)
     ret (text = acc.text + opC.text, cache = opC.cache)
 
   let body = fold(function.operations, (text = "", cache = prototype.cache), emitted)
@@ -165,7 +166,7 @@ fun lowerPhis(function: Function): Function
         () => NullPointer()
 
     ret fold(get(phisAt, label) ?? List(), ops,
-        (moved, phi) => push(moved, MoveOperation(Dict(), phi.target, sourceFrom(phi), false)))
+        (moved, phi) => push<Operation>(moved, MoveOperation(Dict(), phi.target, sourceFrom(phi), false)))
 
   fun lowered(acc: _Lowered, op: Operation): _Lowered
     ret match(op)
@@ -174,7 +175,7 @@ fun lowerPhis(function: Function): Function
       (jump: JumpOperation) => with acc(ops = push(moves(acc.ops, jump.name, acc.current), op), fallsIn = false)
       (label: LabelOperation) => _Lowered(push(acc.fallsIn ? moves(acc.ops, label.name, acc.current) : acc.ops, op),
           label.name, true)
-      () => with acc(ops = push(acc.ops, op), fallsIn = fallsThrough(op))
+      () => with acc(ops = push(acc.ops, op), fallsIn = op.fallsThrough())
 
   ret with function(operations = fold(function.operations, _Lowered(Array<Operation>(), "", false), lowered).ops)
 
@@ -207,8 +208,8 @@ fun [tail] _reachable(ops: Array<Operation>, labels: Dict<String, Int>, worklist
     ret seen
   let index = head(worklist) ?? 0
   let op = ops[index]
-  let targets = map(branchTargets(op), (target) => get(labels, target) ?? -1)
-  let successors = index + 1 < size(ops) && fallsThrough(op) ? append(targets, index + 1) : targets
+  let targets = map(op.branchTargets(), (target) => get(labels, target) ?? -1)
+  let successors = index + 1 < size(ops) && op.fallsThrough() ? append(targets, index + 1) : targets
   let fresh = filter(successors, (successor) => !contains(seen, successor))
   ret _reachable(ops, labels, concat(fresh, dropOne(worklist)), fold(fresh, seen, add))
 
@@ -239,7 +240,7 @@ fun blockPredecessors(function: Function): Dict<String, Set<String>>
   fun step(acc: (current: String, previous: Operation|None, preds: Dict<String, Set<String>>),
       op: Operation): (current: String, previous: Operation|None, preds: Dict<String, Set<String>>)
     let entered = match(op, acc.previous)
-      (label: LabelOperation, previous: Operation) if fallsThrough(previous) => added(acc.preds, label.name,
+      (label: LabelOperation, previous: Operation) if previous.fallsThrough() => added(acc.preds, label.name,
           acc.current)
       () => acc.preds
     let current = match(op)
@@ -249,7 +250,7 @@ fun blockPredecessors(function: Function): Dict<String, Set<String>>
       (label: LabelOperation) => put(entered, label.name, get(entered, label.name) ?? Set<String>())
       () => entered
     ret (current = current, previous = op,
-        preds = fold(branchTargets(op), labelled, (preds, target) => added(preds, target, current)))
+        preds = fold(op.branchTargets(), labelled, (preds, target) => added(preds, target, current)))
 
   let none: Operation|None = None
   ret fold(function.operations, (current = "", previous = none, preds = Dict<String, Set<String>>()), step).preds

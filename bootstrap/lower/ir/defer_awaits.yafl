@@ -32,6 +32,7 @@ import System::Containers
 import Bootstrap::Interfaces
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Operation
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -49,7 +50,7 @@ fun deferAwaits(app: Application): Application
 
 # A root: a may-suspend call's result (or a pending join's target) and the
 # pending source that holds it in the task-carrying shape.
-class _Root(variable: RValue, pending: RValue)
+class _Root(variable: RValue, pending: LValue)
 # A marked variable: its root and the field path from the root to it.
 class _Mark(variable: RValue, root: RValue, path: List<String>)
 
@@ -92,7 +93,7 @@ fun _roots(ops: Array<Operation>, reads: Dict<String, Int>, result: CType): List
 
   fun rootAt(op: Operation, index: Int): _Root|None
     ret match(op)
-      (call: CallOperation(register = register: StackVariable)) if maySuspend(call)
+      (call: CallOperation(register = register: StackVariable)) if call.maySuspend()
           && countOf(reads, register.name) > 0
           && !tailCalled(register, index) => _rootFor(register)
       () => None
@@ -262,7 +263,7 @@ fun _emitOne(op: Operation, context: _Context, acc: _Emitted): _Emitted
   ret match(op)
     (:PhiOperation) => with acc(ops = push(acc.ops, op))
     (label: LabelOperation) => match(acc.last)
-      (last: Operation) if fallsThrough(last) => _emitPlain(op, context, _edge(label.name, context, acc), label.name)
+      (last: Operation) if last.fallsThrough() => _emitPlain(op, context, _edge(label.name, context, acc), label.name)
       () => _emitPlain(op, context, acc, label.name)
     (jump: JumpOperation) => _emitPlain(op, context, _edge(jump.name, context, acc), "")
     () => _emitPlain(op, context, acc, "")
@@ -314,7 +315,7 @@ fun _emitPlain(op: Operation, context: _Context, acc: _Emitted, label: String): 
   let realised = _realise(opGetLiveVars(op).reads, returned, context, acc)
   let renamed = isEmpty(realised.renames) ? op : opRenameVars(op, realised.renames)
   let emitted = match(renamed)
-    (call: CallOperation(register = register: RValue)) => match(get(context.rootIndex, stackVarName(register)))
+    (call: CallOperation(register = register: LValue)) => match(get(context.rootIndex, stackVarName(register)))
       (root: _Root) => with call(register = root.pending, deferred = true)
       () => renamed
     () => renamed
@@ -325,7 +326,7 @@ fun _emitPlain(op: Operation, context: _Context, acc: _Emitted, label: String): 
 # renaming that points the reads at them.
 class _Realised(emitted: _Emitted, renames: Dict<String, String>)
 # A root's awaited variable and its number.
-class _Awaited(variable: RValue, number: Int)
+class _Awaited(variable: LValue, number: Int)
 
 fun _realise(parameters: List<RValue>, returned: Bool, context: _Context, acc: _Emitted): _Realised
   fun projected(state: _Realised, mark: _Mark, awaited: _Awaited): _Realised
