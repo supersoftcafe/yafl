@@ -37,12 +37,20 @@ have not read is a guess.
    one concept or was it possible from a few simple definitions? Don't count comments towards this. Big comments are
    counterproductive. Example is to use interfaces to demonstrate the shape of different ideas and concepts in the
    program separate from implementation.
-10. **Functions on interfaces.** For each function that a PR adds to an interface, ask whether it truly belongs there.
-    It does if it asks a general question about the thing, such as its type, its children or its C, even if only one
-    place asks it today. It does not if it does the work of a single lowering step: that splits the step over many
-    files, and makes the interface depend on it. Such work stays in the step, even as a long `match`. Signs of it are
-    parameters or results of a type that only the step uses, private helpers of the step made public, and an answer
-    that makes sense only to that step.
+10. **Functions on interfaces.** For each function that a PR adds to an interface, ask whether it is truly part of the
+    contract. There are three answers, and the line between them is fine:
+    - **Keep it** if it asks a general question about the thing, such as its type, its children or its C, even if only
+      one place asks it today. Many implementations that each depend closely on their own class are a sign of this.
+    - **Replace it with something more general** if the need is real but the function is made to fit its caller. Look
+      for this before you suggest moving it. `childrenThatAlwaysRun`, which states a fact about a node, replaced a
+      function that returned a copy cut down to suit its callers. `withName`, which goes with `declaredName`, replaced one
+      that added the parser's prefix.
+    - **Move it to its caller** if it does the work of a single lowering step and has no useful general form. On the
+      interface it splits that step over many files. In the step, even a long `match` is better.
+
+    Signs that a function does not belong as it is: parameters or results of a type that only one step uses, private
+    helpers of a step made public, an answer that makes sense only to one caller, a default that is never right, and
+    another step that has to work around what it returns.
 11. **Private class members.** Look for functions of a class that only the class itself calls and that no interface
     declares. They are private, and their names start with `_`, as in `_place`.
 
